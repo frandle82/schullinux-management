@@ -1,0 +1,8 @@
+[Unit]
+Description=SchulLinux Profilruecksetzung
+After=local-fs.target
+Before=lightdm.service
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/schulprofil boot
+RemainAfterExit=yes
