@@ -1,6 +1,6 @@
 # SchulLinux Management Center
 
-Version **0.3.4** enthält die geprüfte SFTP-Grundfunktion zur Dateiverteilung. SQLite, Nutzer, Räume, Geräte sowie Nginx-, TLS- und Veyon-Einstellungen bleiben erhalten.
+Version **0.4.0** ergänzt eine bedienbare Dateiverwaltung: Mehrfach-Upload mit Drag-and-drop, Auswahl von Geräten und Räumen, SFTP-Verteilung sowie Einsammeln der Abgaben in einem ZIP-Archiv. SQLite, Nutzer, Räume, Geräte sowie Nginx-, TLS- und Veyon-Einstellungen bleiben erhalten.
 
 ## Installation
 
@@ -22,7 +22,7 @@ Die verwendeten API-Aufrufe entsprechen der Veyon-WebAPI: `POST/DELETE /api/v1/a
 Der vorhandene Deploy-Key-Launcher lädt ausschließlich signierte/benannte Release-Tags. Ein Update wird so ausgeführt:
 
 ```bash
-sudo schullinux-update v0.3.4
+sudo schullinux-update v0.4.0
 ```
 
 Der Installer installiert den Launcher nach `/usr/local/sbin/schullinux-update`. Existiert der bereits verwendete Deploy-Key `/root/.ssh/schullinux_github`, legt er außerdem den schreibgeschützten Checkout unter `/opt/schullinux-repository` an. Fehlt der Schlüssel, wird die Installation nicht unsicher umgangen; der Hinweis nennt die noch notwendige Bereitstellung.
@@ -55,9 +55,11 @@ SFTP-Chroot werden einmal pro Minute mit `/home/schueler/Unterricht/` bzw.
 `/home/schueler/Abgabe/` synchronisiert.
 
 Der SFTP-Datentransfer wurde mit einem Xubuntu-Testclient praktisch geprüft.
-Die Verteilung über die Weboberfläche und das Einsammeln von Abgaben müssen vor
-einem produktiven Einsatz weiterhin mit echten Schülergeräten abgenommen werden.
+Nach dem Update erscheint in der Seitenleiste der Bereich **Dateien**. Dort
+können Lehrkräfte Dateien hochladen, Empfänger nach Raum oder Gerät auswählen,
+verteilen und Abgaben als ZIP-Archiv herunterladen. Die Originaldateien im
+Schülerordner werden nicht gelöscht.
 
 ## Erforderliche Praxistests
 
-Vor dem Einsatz müssen ein echtes Veyon-4.11.7-Schülergerät und die Schul-PKI geprüft werden: Schlüsselauthentifizierung, TLS-Zertifikatskette, Bildschirmbild, Sperren/Entsperren, Nachricht, Start von erlaubtem Programm/HTTPS-URL sowie Neustart/Herunterfahren. Diese Funktionen lassen sich ohne ein reales Veyon-Endgerät nicht aussagekräftig automatisiert bestätigen.
+Vor dem Einsatz müssen ein echtes Veyon-4.11.7-Schülergerät und die Schul-PKI geprüft werden: Schlüsselauthentifizierung, TLS-Zertifikatskette, Bildschirmbild, Sperren/Entsperren, Nachricht, Start von erlaubtem Programm/HTTPS-URL sowie Neustart/Herunterfahren. Die Dateiverwaltung muss zusätzlich mit mehreren Geräten, großen Dateien und einem automatischen Schülerprofil-Reset abgenommen werden. Diese Funktionen lassen sich ohne reale Endgeräte nicht aussagekräftig automatisiert bestätigen.

@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """SchulLinux Management Center – sichere WSGI-Anwendung für Veyon 4.11.7."""
-import base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, sqlite3, ssl, subprocess, time, uuid, zipfile
+import base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, sqlite3, ssl, subprocess, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from http import cookies
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+from wsgiref.util import FileWrapper
 
-VERSION="0.3.4"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.4.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None)}
@@ -161,9 +162,23 @@ def sftp(host,commands):
  if run.returncode:raise RuntimeError(run.stderr.decode(errors="replace")[-400:])
  return run.stdout.decode(errors="replace")
 def transfer_to_device(host,local,remote="unterricht"):
- sftp(host,[f"put {local} {remote}/{safe_filename(local.name)}"])
+ sftp(host,[f"put {shlex.quote(str(local))} {shlex.quote(remote+'/'+safe_filename(local.name))}"])
+def collection_files(host):
+ """Listet ausschließlich sichere Abgabedateien im SFTP-Chroot."""
+ output=sftp(host,["ls -1 abgabe"]); files=[]
+ for line in output.splitlines():
+  try: files.append(safe_filename(line.strip().rsplit("/",1)[-1]))
+  except ValueError: LOG.warning("Ignoriere unsicheren SFTP-Dateinamen von %s: %r",host,line)
+ return sorted(set(files))
+def collect_from_device(device,target):
+ files=collection_files(device["host"]); received=[]
+ for filename in files:
+  local=target/f"{device['id']}-{filename}"
+  sftp(device["host"],[f"get {shlex.quote('abgabe/'+filename)} {shlex.quote(str(local))}"])
+  received.append((filename,local))
+ return received
 def save_upload(env):
- user=protect(env,True); length=int(env.get("CONTENT_LENGTH") or 0)
+ user=protect(env); length=int(env.get("CONTENT_LENGTH") or 0)
  if length<1 or length>MAX_UPLOAD:raise ValueError("Dateigröße ungültig")
  filename=safe_filename(env.get("HTTP_X_FILENAME","")); directory=DATA/"uploads";directory.mkdir(mode=0o700,parents=True,exist_ok=True)
  target=directory/f"{uuid.uuid4().hex}-{filename}";remaining=length
@@ -173,6 +188,16 @@ def save_upload(env):
    if not chunk:raise ValueError("Unvollständiger Upload")
    out.write(chunk);remaining-=len(chunk)
  os.chmod(target,0o600);return user,target,filename
+def device_ids(value):
+ if not isinstance(value,list) or not value or len(value)>100: raise ValueError("Empfängerauswahl ungültig")
+ try: ids=[int(x) for x in value]
+ except (TypeError,ValueError): raise ValueError("Empfängerauswahl ungültig")
+ if any(x<1 for x in ids): raise ValueError("Empfängerauswahl ungültig")
+ return list(dict.fromkeys(ids))
+def selected_devices(ids):
+ with con() as c:return [dict(x) for x in c.execute("SELECT id,name,host FROM devices WHERE id IN (%s) AND enabled=1"%",".join("?"*len(ids)),ids)]
+def download(start,path,filename):
+ start("200 OK",[("Content-Type","application/zip"),("Content-Length",str(path.stat().st_size)), ("Content-Disposition",f'attachment; filename="{filename}"'),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff")]); return FileWrapper(path.open("rb"),65536)
 def api(env,start):
  path=env["PATH_INFO"]; method=env["REQUEST_METHOD"]
  if path=="/api/health":return respond(start,"200 OK",{"status":"ok","version":VERSION})
@@ -210,11 +235,12 @@ def api(env,start):
   user,stored,filename=save_upload(env)
   return respond(start,"201 Created",{"file_id":stored.name,"filename":filename,"bytes":stored.stat().st_size})
  if path=="/api/files/distribute" and method=="POST":
-  d=body(env);user=protect(env,True);file_id=str(d.get("file_id",""));ids=d.get("device_ids",[])
-  if not re.fullmatch(r"[0-9a-f]{32}-[A-Za-z0-9._ -]{1,120}",file_id) or not ids:raise ValueError("Datei oder Empfänger ungültig")
+  d=body(env);user=protect(env);file_id=str(d.get("file_id",""));ids=device_ids(d.get("device_ids",[]))
+  if not re.fullmatch(r"[0-9a-f]{32}-[A-Za-z0-9._ -]{1,120}",file_id):raise ValueError("Datei ungültig")
   local=(DATA/"uploads"/file_id).resolve();root=(DATA/"uploads").resolve()
   if root not in local.parents or not local.is_file():raise ValueError("Upload nicht gefunden")
-  with con() as c: devices=[dict(x) for x in c.execute("SELECT id,host FROM devices WHERE id IN (%s) AND enabled=1"%",".join("?"*len(ids)),ids)]
+  devices=selected_devices(ids)
+  if not devices:raise ValueError("Keine aktiven Empfänger ausgewählt")
   results=[]
   with ThreadPoolExecutor(max_workers=4) as pool:
    futures={pool.submit(transfer_to_device,x["host"],local):x for x in devices}
@@ -225,6 +251,37 @@ def api(env,start):
   job=uuid.uuid4().hex
   with con() as c:c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)",(job,now(),user["username"],"distribute",safe_filename(local.name.split("-",1)[1]),"completed",json.dumps(results)))
   audit(user,"dateiverteilung",ids,results);return respond(start,"200 OK",{"id":job,"results":results})
+ if path=="/api/files/collect" and method=="POST":
+  d=body(env);user=protect(env);ids=device_ids(d.get("device_ids",[]));devices=selected_devices(ids)
+  if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")
+  job=uuid.uuid4().hex; work=DATA/"collections"/job;work.mkdir(mode=0o700,parents=True,exist_ok=False);results=[]
+  with ThreadPoolExecutor(max_workers=4) as pool:
+   futures={pool.submit(collect_from_device,x,work):x for x in devices}
+   for future in as_completed(futures):
+    device=futures[future]
+    try:
+     received=future.result();results.append({"id":device["id"],"name":device["name"],"ok":True,"files":[x[0] for x in received]})
+    except Exception as e:
+     LOG.warning("Abgabeabruf von %s fehlgeschlagen: %s",device["host"],e);results.append({"id":device["id"],"name":device["name"],"ok":False,"error":str(e),"files":[]})
+  archive=DATA/"collections"/f"{job}.zip"
+  with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:
+   for result in results:
+    for filename in result["files"]:
+     source=work/f"{result['id']}-{filename}"
+     if source.is_file(): z.write(source,f"{safe_filename(result['name'])}-{result['id']}/{filename}")
+  for item in work.iterdir(): item.unlink()
+  work.rmdir();os.chmod(archive,0o600)
+  with con() as c:c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)",(job,now(),user["username"],"collect","abgaben.zip","completed",json.dumps(results)))
+  audit(user,"dateien_einsammeln",ids,results);return respond(start,"200 OK",{"id":job,"results":results,"download":f"/api/files/collections/{job}.zip"})
+ m=re.fullmatch(r"/api/files/collections/([0-9a-f]{32})\.zip",path)
+ if m and method=="GET":
+  user=current(env)
+  if not user:raise PermissionError("Anmeldung erforderlich")
+  with con() as c: entry=c.execute("SELECT username FROM transfers WHERE id=? AND kind='collect'",(m.group(1),)).fetchone()
+  if not entry or (user["role"]!="administrator" and entry["username"]!=user["username"]): return respond(start,"404 Not Found",{"error":"Archiv nicht gefunden"})
+  archive=(DATA/"collections"/f"{m.group(1)}.zip").resolve(); root=(DATA/"collections").resolve()
+  if root not in archive.parents or not archive.is_file():return respond(start,"404 Not Found",{"error":"Archiv nicht gefunden"})
+  return download(start,archive,"schullinux-abgaben.zip")
  d=body(env) if method=="POST" else {}
  if path=="/api/rooms" and method=="POST":
   protect(env,True)

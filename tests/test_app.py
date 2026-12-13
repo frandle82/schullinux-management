@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import io, json, os, tempfile, unittest
+import io, json, os, shlex, tempfile, unittest, zipfile
 from pathlib import Path
 TMP=tempfile.TemporaryDirectory(); os.environ['SCHULLINUX_DATA_DIR']=TMP.name; os.environ['SCHULLINUX_DB']=str(Path(TMP.name)/'db.sqlite'); os.environ['SCHULLINUX_INITIAL_PASSWORD']='SicheresTestpasswort!'
 import app
@@ -9,11 +9,13 @@ class AppTest(unittest.TestCase):
  def call(self,path,method='GET',data=None,headers={}):
   raw=json.dumps(data or {}).encode(); result=[]
   env={'REQUEST_METHOD':method,'PATH_INFO':path,'CONTENT_LENGTH':str(len(raw)),'wsgi.input':io.BytesIO(raw),'HTTP_COOKIE':headers.get('Cookie',''),'HTTP_X_CSRF_TOKEN':headers.get('X-CSRF-Token','')}
-  out=b''.join(app.application(env,lambda status,h:result.extend([status,h])))
+  response=app.application(env,lambda status,h:result.extend([status,h]));out=b''.join(response)
+  close=getattr(response,'close',None)
+  if close:close()
   try: payload=json.loads(out)
-  except json.JSONDecodeError: payload=out
+  except (json.JSONDecodeError,UnicodeDecodeError): payload=out
   return result[0],dict(result[1]),payload
- def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.3.4')
+ def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.4.0')
  def test_static_mime_and_csp(self):
   status,h,_=self.call('/'); self.assertEqual(status,'200 OK'); self.assertIn("style-src 'self'",h['Content-Security-Policy'])
   status,h,_=self.call('/static/style.css'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'text/css; charset=utf-8')
@@ -31,4 +33,22 @@ class AppTest(unittest.TestCase):
    finally: app.DB,app.DATA=old_db,old_data
  def test_host_validation(self):
   self.assertRaises(ValueError,app.host,'bad host!')
+ def test_collect_creates_authenticated_zip(self):
+  with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(99,'Test-PC','10.1.1.195',1)")
+  _,h,login=self.call('/api/login','POST',{'username':'admin','password':'SicheresTestpasswort!'})
+  original=app.sftp
+  def fake_sftp(_host,commands):
+   command=commands[0]
+   if command.startswith('ls '): return 'abgabe/abgabe-test.txt\n'
+   if command.startswith('get '):
+    local=Path(shlex.split(command)[2]);local.write_text('eingesammelt')
+    return ''
+   raise AssertionError(command)
+  try:
+   app.sftp=fake_sftp
+   _,_,result=self.call('/api/files/collect','POST',{'device_ids':[99]},{'Cookie':h['Set-Cookie'],'X-CSRF-Token':login['csrf']})
+   status,headers,data=self.call(result['download'],'GET',headers={'Cookie':h['Set-Cookie']})
+   self.assertEqual(status,'200 OK');self.assertEqual(headers['Content-Type'],'application/zip')
+   with zipfile.ZipFile(io.BytesIO(data)) as archive:self.assertEqual(archive.read('Test-PC-99/abgabe-test.txt'),b'eingesammelt')
+  finally: app.sftp=original
 if __name__=='__main__': unittest.main()
