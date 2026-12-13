@@ -4,8 +4,8 @@ set -Eeuo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 [[ $EUID == 0 || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Als root ausführen'; exit 1; }
 cd "$(dirname "$0")/.."
-[[ "$(cat VERSION)" == "0.3.1" ]] || { echo 'Dieses Update ist ausschließlich für 0.3.1'; exit 1; }
-[[ -f app.py && -f manage.py && -f static/index.html && -f static/style.css && -f static/app.js && -f systemd/schullinux.service ]] || { echo 'Release unvollständig'; exit 1; }
+[[ "$(cat VERSION)" == "0.3.2" ]] || { echo 'Dieses Update ist ausschließlich für 0.3.2'; exit 1; }
+[[ -f app.py && -f manage.py && -f static/index.html && -f static/style.css && -f static/app.js && -f client/install-transfer-client.sh && -f systemd/schullinux.service ]] || { echo 'Release unvollständig'; exit 1; }
 APP_DIR=${SCHULLINUX_APP_DIR:-/opt/schullinux}
 DATA_DIR=${SCHULLINUX_DATA_DIR:-/var/lib/schullinux}
 UNIT_FILE=${SCHULLINUX_UNIT_FILE:-/etc/systemd/system/schullinux.service}
@@ -36,6 +36,8 @@ mkdir -p "$backup/systemd"
 install -d -m 755 "$APP_DIR/static"
 install -m 644 app.py manage.py VERSION "$APP_DIR/"
 cp -a static/. "$APP_DIR/static/"
+install -d -m 755 "$APP_DIR/client"
+install -m 755 client/install-transfer-client.sh "$APP_DIR/client/install-transfer-client.sh"
 install -m 644 systemd/schullinux.service "$UNIT_FILE"
 [[ ${SCHULLINUX_FORCE_FAIL_AFTER_COPY:-0} != 1 ]]
 SCHULLINUX_DATA_DIR="$DATA_DIR" SCHULLINUX_DB="$DATA_DIR/db.sqlite" python3 "$APP_DIR/manage.py" migrate
@@ -44,10 +46,10 @@ if [[ ${SCHULLINUX_TEST_MODE:-0} != 1 ]]; then
  systemctl start schullinux
  ok=0
  for i in {1..20}; do
-  if systemctl is-active --quiet schullinux && curl -fsS --max-time 2 http://127.0.0.1:8000/api/health | grep -q '0.3.1'; then ok=1; break; fi
+  if systemctl is-active --quiet schullinux && curl -fsS --max-time 2 http://127.0.0.1:8000/api/health | grep -q '0.3.2'; then ok=1; break; fi
   sleep 1
  done
  [[ $ok == 1 ]]
 fi
 trap - ERR
-echo "Update 0.3.1 erfolgreich. Sicherung: $backup"
+echo "Update 0.3.2 erfolgreich. Sicherung: $backup"
