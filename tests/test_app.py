@@ -13,13 +13,22 @@ class AppTest(unittest.TestCase):
   try: payload=json.loads(out)
   except json.JSONDecodeError: payload=out
   return result[0],dict(result[1]),payload
- def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.2.2')
+ def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.2.3')
  def test_static_mime_and_csp(self):
   status,h,_=self.call('/'); self.assertEqual(status,'200 OK'); self.assertIn("style-src 'self'",h['Content-Security-Policy'])
   status,h,_=self.call('/static/style.css'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'text/css; charset=utf-8')
   status,h,_=self.call('/static/app.js'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'application/javascript; charset=utf-8')
  def test_login_and_inventory(self):
   status,h,x=self.call('/api/login','POST',{'username':'admin','password':'SicheresTestpasswort!'}); self.assertEqual(status,'200 OK'); self.assertIn('Secure',h['Set-Cookie']); self.assertEqual(self.call('/api/inventory',headers={'Cookie':h['Set-Cookie']})[0],'200 OK')
+ def test_legacy_name_hash_users_migrate_and_login(self):
+  old_db,old_data=app.DB,app.DATA
+  with tempfile.TemporaryDirectory() as directory:
+   try:
+    app.DATA=Path(directory); app.DB=Path(directory)/'db.sqlite'
+    with app.con() as c:c.execute('CREATE TABLE users(name TEXT PRIMARY KEY,hash TEXT,role TEXT)');c.execute('INSERT INTO users VALUES(?,?,?)',('altadmin',app.password_hash('AltesPasswort!123'),'administrator'))
+    app.init_db(); cols=app.columns(app.con(),'users'); self.assertTrue({'id','username','password'}<=cols)
+    status,_,payload=self.call('/api/login','POST',{'username':'altadmin','password':'AltesPasswort!123'}); self.assertEqual(status,'200 OK');self.assertEqual(payload['user']['role'],'administrator')
+   finally: app.DB,app.DATA=old_db,old_data
  def test_host_validation(self):
   self.assertRaises(ValueError,app.host,'bad host!')
 if __name__=='__main__': unittest.main()
