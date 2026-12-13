@@ -1,0 +1,20 @@
+#!/bin/bash
+set -Eeuo pipefail
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+[[ $EUID == 0 ]] || { echo "Als root ausführen"; exit 1; }
+export GIT_SSH_COMMAND="ssh -i /root/.ssh/schullinux_github -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+repo=/opt/schullinux-repository
+git -C "$repo" fetch --tags origin
+if [[ ${1:-} == --check ]]; then
+ git -C "$repo" tag --list 'v*' --sort=-version:refname
+ exit 0
+fi
+tag=${1:-}
+[[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Freigegebene Version angeben: schullinux-update vX.Y.Z"; exit 1; }
+commit=$(git -C "$repo" rev-parse --verify "refs/tags/$tag^{commit}")
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+git -C "$repo" archive "$commit" | tar -x -C "$stage"
+[[ -f "$stage/scripts/update.sh" && -f "$stage/VERSION" ]] || { echo "Release unvollständig"; exit 1; }
+[[ "$(cat "$stage/VERSION")" == "${tag#v}" ]] || { echo "Versionskonflikt"; exit 1; }
+bash "$stage/scripts/update.sh"
