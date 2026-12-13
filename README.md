@@ -1,6 +1,6 @@
 # SchulLinux Management Center
 
-Version **0.4.0** ergänzt eine bedienbare Dateiverwaltung: Mehrfach-Upload mit Drag-and-drop, Auswahl von Geräten und Räumen, SFTP-Verteilung sowie Einsammeln der Abgaben in einem ZIP-Archiv. SQLite, Nutzer, Räume, Geräte sowie Nginx-, TLS- und Veyon-Einstellungen bleiben erhalten.
+Version **0.4.1-rc.1** ist ein Testrelease mit bedienbarer Dateiverwaltung: Mehrfach-Upload mit Drag-and-drop, Auswahl von Geräten und Räumen, SFTP-Verteilung sowie Einsammeln der Abgaben in einem ZIP-Archiv. SQLite, Nutzer, Räume, Geräte sowie Nginx-, TLS- und Veyon-Einstellungen bleiben erhalten.
 
 ## Installation
 
@@ -22,8 +22,25 @@ Die verwendeten API-Aufrufe entsprechen der Veyon-WebAPI: `POST/DELETE /api/v1/a
 Der vorhandene Deploy-Key-Launcher lädt ausschließlich signierte/benannte Release-Tags. Ein Update wird so ausgeführt:
 
 ```bash
-sudo schullinux-update v0.4.0
+sudo schullinux-update v0.4.1-rc.1
 ```
+
+Bei einer vorhandenen Installation bis einschließlich v0.4.0 akzeptiert der
+bereits installierte Launcher noch keine RC-Tags. Einmalig als `root` den
+aktuellen Launcher aus dem signierten Tag laden und ausführen:
+
+```bash
+repo=/opt/schullinux-repository
+export GIT_SSH_COMMAND='ssh -i /root/.ssh/schullinux_github -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes'
+git -C "$repo" fetch --tags origin
+git -C "$repo" show v0.4.1-rc.1:scripts/schullinux-update >/tmp/schullinux-update-rc
+chmod 700 /tmp/schullinux-update-rc
+/tmp/schullinux-update-rc v0.4.1-rc.1
+rm -f /tmp/schullinux-update-rc
+```
+
+Der In-Place-Updater aktualisiert danach auch den Launcher; spätere RC-Tags
+können wieder direkt mit `schullinux-update` installiert werden.
 
 Der Installer installiert den Launcher nach `/usr/local/sbin/schullinux-update`. Existiert der bereits verwendete Deploy-Key `/root/.ssh/schullinux_github`, legt er außerdem den schreibgeschützten Checkout unter `/opt/schullinux-repository` an. Fehlt der Schlüssel, wird die Installation nicht unsicher umgangen; der Hinweis nennt die noch notwendige Bereitstellung.
 
@@ -36,6 +53,9 @@ python3 -m py_compile app.py manage.py
 python3 -m unittest -v tests/test_app.py
 SCHULLINUX_TEST_MODE=1 bash tests/test_update.sh
 ```
+
+Das vollständige Testprotokoll und die noch erforderliche Praxisabnahme stehen
+in [TESTING.md](TESTING.md).
 
 ## SFTP-Testclient für Dateiverteilung
 

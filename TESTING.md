@@ -1,0 +1,52 @@
+# Testprotokoll v0.4.1-rc.1
+
+Stand: 13. Dezember 2026. Dieses Dokument beschreibt den Teststatus des
+Release-Candidates; es ist keine Freigabe als Produktivversion.
+
+## Automatisiert erfolgreich
+
+`bash scripts/test.sh` prüft:
+
+- Python-Syntax von Backend und Verwaltungswerkzeug;
+- 12 Backend-, Migrations-, Sicherheits- und Release-Tests;
+- CSP- und MIME-Header für externe CSS- und JavaScript-Dateien;
+- CSRF-Schutz der Dateisammlung sowie Zugriffsschutz auf fremde ZIP-Archive;
+- Migrationspfad einer 0.1-Datenbank mit `name`/`hash` und Gerätefeld `ip`;
+- Update-Kompatibilität, Daten-/Raumerhalt und automatischen Rollback,
+  einschließlich neu angelegter Anwendungsdateien und des Update-Launchers;
+- Chromium-Browsertest für Anmeldung, Geräteauswahl und Dateiverwaltung;
+- Syntax der Debian-/Updater-/Xubuntu-Skripte.
+
+## Kompatibilitätsprüfung
+
+- Debian 13: standardbibliotheksbasiertes Python, systemd-Unit und
+  `schullinux-update` wurden statisch und im isolierten Update-Test geprüft.
+- Xubuntu: das Client-Skript verwendet Bash, systemd, OpenSSH `internal-sftp`
+  und einen eingeschränkten Transferbenutzer. Die SFTP-Verteilung und der
+  Abgabeabruf wurden zuvor mit dem Xubuntu-Testclient praktisch geprüft.
+- Veyon 4.11.7: der Code verwendet die zentrale WebAPI
+  `http://127.0.0.1:11080/api/v1`, `authentication/{host}`, den unveränderten
+  Endpunkt `framebuffer`, `Connection-Uid` und Feature-Aufrufe. Ohne eine
+  laufende Veyon-Instanz ist kein automatisierter Live-Integrationstest möglich.
+
+## Erforderliche Praxisabnahme
+
+Vor einer stabilen Freigabe auf dem Debian-Testserver und mit echten
+Xubuntu-Schülergeräten prüfen: Login über HTTPS:8443, Veyon-Bildschirmabruf,
+Sperren/Entsperren, Nachrichten, Programm-/Webstart, Energieaktionen,
+Dateiverteilung und -sammlung mit mehreren Geräten, großen Dateien und nach
+einem Schülerprofil-Reset. Nginx, TLS, Veyon-Schlüssel und die SQLite-Datenbank
+werden vom Update nicht verändert.
+
+## Installation des Release-Candidates
+
+```bash
+sudo schullinux-update v0.4.1-rc.1
+```
+
+Das Update legt vor Änderungen eine Sicherung unter `/var/backups/schullinux-*`
+an und stellt sie bei einem Fehler automatisch wieder her.
+
+Bei einem bereits installierten Launcher aus v0.4.0 zunächst den in der
+README beschriebenen RC-Bootstrap ausführen. Er lädt den Launcher direkt aus
+dem Tag; das eigentliche Update bleibt unverändert gesichert und rollbackfähig.

@@ -4,12 +4,16 @@ set -Eeuo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 [[ $EUID == 0 || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Als root ausführen'; exit 1; }
 cd "$(dirname "$0")/.."
-[[ "$(cat VERSION)" == "0.4.0" ]] || { echo 'Dieses Update ist ausschließlich für 0.4.0'; exit 1; }
-[[ -f app.py && -f manage.py && -f static/index.html && -f static/style.css && -f static/app.js && -f client/install-transfer-client.sh && -f systemd/schullinux.service ]] || { echo 'Release unvollständig'; exit 1; }
+[[ "$(cat VERSION)" == "0.4.1-rc.1" ]] || { echo 'Dieses Update ist ausschließlich für 0.4.1-rc.1'; exit 1; }
+[[ -f app.py && -f manage.py && -f static/index.html && -f static/style.css && -f static/app.js && -f client/install-transfer-client.sh && -f systemd/schullinux.service && -f scripts/schullinux-update ]] || { echo 'Release unvollständig'; exit 1; }
 APP_DIR=${SCHULLINUX_APP_DIR:-/opt/schullinux}
 DATA_DIR=${SCHULLINUX_DATA_DIR:-/var/lib/schullinux}
 UNIT_FILE=${SCHULLINUX_UNIT_FILE:-/etc/systemd/system/schullinux.service}
 BACKUP_BASE=${SCHULLINUX_BACKUP_BASE:-/var/backups}
+UPDATER_BIN=${SCHULLINUX_UPDATER_BIN:-/usr/local/sbin/schullinux-update}
+[[ "$APP_DIR" == /opt/schullinux || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Ungültiges Anwendungsverzeichnis'; exit 1; }
+[[ "$DATA_DIR" == /var/lib/schullinux || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Ungültiges Datenverzeichnis'; exit 1; }
+[[ "$UPDATER_BIN" == /usr/local/sbin/schullinux-update || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Ungültiger Updater-Pfad'; exit 1; }
 [[ -f "$APP_DIR/app.py" && -f "$DATA_DIR/db.sqlite" ]] || { echo 'Bestehende 0.1-Installation fehlt'; exit 1; }
 python3 -m py_compile app.py manage.py
 SCHULLINUX_APP_DIR="$APP_DIR" SCHULLINUX_DATA_DIR="$DATA_DIR" SCHULLINUX_DB="$DATA_DIR/db.sqlite" python3 manage.py check-compatibility
@@ -20,9 +24,13 @@ restore() {
  trap - ERR
  echo "Update fehlgeschlagen; stelle Sicherung wieder her: $backup" >&2
  [[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || systemctl stop schullinux || true
+ # Entfernt auch Dateien, die erst durch den abgebrochenen Updateversuch entstanden sind.
+ while IFS= read -r -d '' item; do [[ -e "$backup/code/${item##*/}" ]] || rm -rf -- "$item"; done < <(find "$APP_DIR" -mindepth 1 -maxdepth 1 -print0)
+ while IFS= read -r -d '' item; do [[ -e "$backup/data/${item##*/}" ]] || rm -rf -- "$item"; done < <(find "$DATA_DIR" -mindepth 1 -maxdepth 1 -print0)
  cp -a "$backup/code/." "$APP_DIR/"
  cp -a "$backup/data/." "$DATA_DIR/"
  [[ -f "$backup/systemd/schullinux.service" ]] && cp -a "$backup/systemd/schullinux.service" "$UNIT_FILE"
+ if [[ -f "$backup/launcher/schullinux-update" ]]; then cp -a "$backup/launcher/schullinux-update" "$UPDATER_BIN"; else rm -f -- "$UPDATER_BIN"; fi
  [[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { systemctl daemon-reload; systemctl start schullinux; }
  exit 1
 }
@@ -32,6 +40,8 @@ cp -a "$APP_DIR" "$backup/code"
 cp -a "$DATA_DIR" "$backup/data"
 mkdir -p "$backup/systemd"
 [[ -f "$UNIT_FILE" ]] && cp -a "$UNIT_FILE" "$backup/systemd/schullinux.service"
+mkdir -p "$backup/launcher"
+[[ -f "$UPDATER_BIN" ]] && cp -a "$UPDATER_BIN" "$backup/launcher/schullinux-update"
 trap restore ERR
 # Nur Anwendung und Service-Unit werden aktualisiert. Vorhandene Nginx-/TLS-Konfiguration bleibt unverändert.
 install -d -m 755 "$APP_DIR/static"
@@ -40,6 +50,8 @@ cp -a static/. "$APP_DIR/static/"
 install -d -m 755 "$APP_DIR/client"
 install -m 755 client/install-transfer-client.sh "$APP_DIR/client/install-transfer-client.sh"
 install -m 644 systemd/schullinux.service "$UNIT_FILE"
+install -d -m 755 "$(dirname "$UPDATER_BIN")"
+install -m 755 scripts/schullinux-update "$UPDATER_BIN"
 [[ ${SCHULLINUX_FORCE_FAIL_AFTER_COPY:-0} != 1 ]]
 if [[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]]; then
  SCHULLINUX_DATA_DIR="$DATA_DIR" SCHULLINUX_DB="$DATA_DIR/db.sqlite" python3 "$APP_DIR/manage.py" migrate
@@ -52,10 +64,10 @@ if [[ ${SCHULLINUX_TEST_MODE:-0} != 1 ]]; then
  systemctl start schullinux
  ok=0
  for i in {1..20}; do
-  if systemctl is-active --quiet schullinux && curl -fsS --max-time 2 http://127.0.0.1:8000/api/health | grep -q '0.4.0'; then ok=1; break; fi
+  if systemctl is-active --quiet schullinux && curl -fsS --max-time 2 http://127.0.0.1:8000/api/health | grep -q '0.4.1-rc.1'; then ok=1; break; fi
   sleep 1
  done
  [[ $ok == 1 ]]
 fi
 trap - ERR
-echo "Update 0.4.0 erfolgreich. Sicherung: $backup"
+echo "Update 0.4.1-rc.1 erfolgreich. Sicherung: $backup"
