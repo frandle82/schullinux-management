@@ -1,44 +1,53 @@
 #!/bin/bash
+# In-Place-Update: keine Neuinstallation, keine Änderung an Nginx oder TLS.
 set -Eeuo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-[[ $EUID == 0 ]] || { echo 'Als root ausführen'; exit 1; }
+[[ $EUID == 0 || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Als root ausführen'; exit 1; }
 cd "$(dirname "$0")/.."
-[[ -f app.py && -f manage.py && -f static/index.html && -f VERSION && -f systemd/schullinux.service && -f nginx/schullinux.conf ]] || { echo 'Release unvollständig'; exit 1; }
-[[ -f /opt/schullinux/app.py && -f /var/lib/schullinux/db.sqlite ]] || { echo 'Bestehende Installation fehlt'; exit 1; }
-exec 9>/run/lock/schullinux-update.lock
-flock -n 9
+[[ "$(cat VERSION)" == "0.2.1" ]] || { echo 'Dieses Update ist ausschließlich für 0.2.1'; exit 1; }
+[[ -f app.py && -f manage.py && -f static/index.html && -f systemd/schullinux.service ]] || { echo 'Release unvollständig'; exit 1; }
+APP_DIR=${SCHULLINUX_APP_DIR:-/opt/schullinux}
+DATA_DIR=${SCHULLINUX_DATA_DIR:-/var/lib/schullinux}
+UNIT_FILE=${SCHULLINUX_UNIT_FILE:-/etc/systemd/system/schullinux.service}
+BACKUP_BASE=${SCHULLINUX_BACKUP_BASE:-/var/backups}
+[[ -f "$APP_DIR/app.py" && -f "$DATA_DIR/db.sqlite" ]] || { echo 'Bestehende 0.1-Installation fehlt'; exit 1; }
 python3 -m py_compile app.py manage.py
-backup=$(mktemp -d /var/backups/schullinux-XXXXXXXX)
+SCHULLINUX_APP_DIR="$APP_DIR" SCHULLINUX_DATA_DIR="$DATA_DIR" SCHULLINUX_DB="$DATA_DIR/db.sqlite" python3 manage.py check-compatibility
+mkdir -p "$BACKUP_BASE"
+backup=$(mktemp -d "$BACKUP_BASE/schullinux-XXXXXXXX")
 chmod 700 "$backup"
-systemctl stop schullinux
-if ! cp -a /opt/schullinux "$backup/code" || ! cp -a /var/lib/schullinux "$backup/data"; then
- systemctl start schullinux
- exit 1
-fi
-rollback() {
+restore() {
  trap - ERR
- echo "Update fehlgeschlagen; stelle Sicherung wieder her: $backup"
- systemctl stop schullinux || true
- cp -a "$backup/code/." /opt/schullinux/
- cp -a "$backup/data/." /var/lib/schullinux/
- systemctl start schullinux
+ echo "Update fehlgeschlagen; stelle Sicherung wieder her: $backup" >&2
+ [[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || systemctl stop schullinux || true
+ cp -a "$backup/code/." "$APP_DIR/"
+ cp -a "$backup/data/." "$DATA_DIR/"
+ [[ -f "$backup/systemd/schullinux.service" ]] && cp -a "$backup/systemd/schullinux.service" "$UNIT_FILE"
+ [[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { systemctl daemon-reload; systemctl start schullinux; }
  exit 1
 }
-trap rollback ERR
-install -m 644 app.py manage.py VERSION /opt/schullinux/
-cp -r static/. /opt/schullinux/static/
-install -m 644 systemd/schullinux.service /etc/systemd/system/schullinux.service
-install -m 644 nginx/schullinux.conf /etc/nginx/sites-available/schullinux
-ln -sfn /etc/nginx/sites-available/schullinux /etc/nginx/sites-enabled/schullinux
-systemctl daemon-reload
-nginx -t
-systemctl start schullinux
-ok=0
-for i in {1..20}; do
- if systemctl is-active --quiet schullinux && curl -fsS --max-time 2 http://127.0.0.1:8000/api/health >/dev/null; then ok=1; break; fi
- sleep 1
-done
-[[ $ok == 1 ]]
-systemctl reload nginx
+trap restore ERR
+[[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || systemctl stop schullinux
+cp -a "$APP_DIR" "$backup/code"
+cp -a "$DATA_DIR" "$backup/data"
+mkdir -p "$backup/systemd"
+[[ -f "$UNIT_FILE" ]] && cp -a "$UNIT_FILE" "$backup/systemd/schullinux.service"
+# Nur Anwendung und Service-Unit werden aktualisiert. Vorhandene Nginx-/TLS-Konfiguration bleibt unverändert.
+install -d -m 755 "$APP_DIR/static"
+install -m 644 app.py manage.py VERSION "$APP_DIR/"
+cp -a static/. "$APP_DIR/static/"
+install -m 644 systemd/schullinux.service "$UNIT_FILE"
+[[ ${SCHULLINUX_FORCE_FAIL_AFTER_COPY:-0} != 1 ]]
+SCHULLINUX_DATA_DIR="$DATA_DIR" SCHULLINUX_DB="$DATA_DIR/db.sqlite" python3 "$APP_DIR/manage.py" migrate
+if [[ ${SCHULLINUX_TEST_MODE:-0} != 1 ]]; then
+ systemctl daemon-reload
+ systemctl start schullinux
+ ok=0
+ for i in {1..20}; do
+  if systemctl is-active --quiet schullinux && curl -fsS --max-time 2 http://127.0.0.1:8000/api/health | grep -q '0.2.1'; then ok=1; break; fi
+  sleep 1
+ done
+ [[ $ok == 1 ]]
+fi
 trap - ERR
-echo "Update erfolgreich. Sicherung: $backup"
+echo "Update 0.2.1 erfolgreich. Sicherung: $backup"

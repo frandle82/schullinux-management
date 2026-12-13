@@ -10,7 +10,7 @@ class AppTest(unittest.TestCase):
   raw=json.dumps(data or {}).encode(); result=[]
   env={'REQUEST_METHOD':method,'PATH_INFO':path,'CONTENT_LENGTH':str(len(raw)),'wsgi.input':io.BytesIO(raw),'HTTP_COOKIE':headers.get('Cookie',''),'HTTP_X_CSRF_TOKEN':headers.get('X-CSRF-Token','')}
   out=b''.join(app.application(env,lambda status,h:result.extend([status,h]))); return result[0],dict(result[1]),json.loads(out)
- def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.2.0')
+ def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.2.1')
  def test_login_and_inventory(self):
   status,h,x=self.call('/api/login','POST',{'username':'admin','password':'SicheresTestpasswort!'}); self.assertEqual(status,'200 OK'); self.assertIn('Secure',h['Set-Cookie']); self.assertEqual(self.call('/api/inventory',headers={'Cookie':h['Set-Cookie']})[0],'200 OK')
  def test_host_validation(self):

@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-VERSION="0.2.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TTL=28800
+VERSION="0.2.1"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TTL=28800
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None)}
 def now(): return datetime.now(timezone.utc).isoformat()
 def con():
@@ -15,23 +15,45 @@ def con():
 def init_db():
  DATA.mkdir(parents=True,exist_ok=True)
  with con() as c:
-  c.executescript("CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT UNIQUE NOT NULL,password TEXT NOT NULL,role TEXT NOT NULL CHECK(role IN ('lehrkraft','administrator')),created_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS rooms(id INTEGER PRIMARY KEY,name TEXT UNIQUE NOT NULL,created_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS devices(id INTEGER PRIMARY KEY,name TEXT NOT NULL,host TEXT UNIQUE NOT NULL,room_id INTEGER REFERENCES rooms(id) ON DELETE SET NULL,enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL); CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,csrf TEXT NOT NULL,expires_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,at TEXT NOT NULL,username TEXT NOT NULL,action TEXT NOT NULL,targets TEXT NOT NULL,result TEXT NOT NULL);")
+  migrate(c)
   pw=os.getenv("SCHULLINUX_INITIAL_PASSWORD")
   if pw and not c.execute("SELECT 1 FROM users").fetchone(): c.execute("INSERT INTO users(username,password,role,created_at) VALUES(?,?,?,?)",("admin",password_hash(pw),"administrator",now()))
+def columns(c,table): return {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
+def migrate(c):
+ """Nicht-destruktive Migration der 0.1-Tabellen; IDs und Nutzdaten bleiben erhalten."""
+ c.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)")
+ c.executescript("CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT UNIQUE NOT NULL,password TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'lehrkraft',created_at TEXT NOT NULL DEFAULT ''); CREATE TABLE IF NOT EXISTS rooms(id INTEGER PRIMARY KEY,name TEXT UNIQUE NOT NULL,created_at TEXT NOT NULL DEFAULT ''); CREATE TABLE IF NOT EXISTS devices(id INTEGER PRIMARY KEY,name TEXT NOT NULL,host TEXT UNIQUE NOT NULL,room_id INTEGER REFERENCES rooms(id) ON DELETE SET NULL,enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL DEFAULT ''); CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,csrf TEXT NOT NULL,expires_at INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,at TEXT NOT NULL,username TEXT NOT NULL,action TEXT NOT NULL,targets TEXT NOT NULL,result TEXT NOT NULL);")
+ dcols=columns(c,"devices")
+ if "room_id" not in dcols: c.execute("ALTER TABLE devices ADD COLUMN room_id INTEGER")
+ if "enabled" not in dcols: c.execute("ALTER TABLE devices ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
+ if "created_at" not in dcols: c.execute("ALTER TABLE devices ADD COLUMN created_at TEXT NOT NULL DEFAULT ''")
+ if "room" in dcols:
+  for row in c.execute("SELECT DISTINCT room FROM devices WHERE room IS NOT NULL AND trim(room)<>''"):
+   c.execute("INSERT OR IGNORE INTO rooms(name,created_at) VALUES(?,?)",(row[0],now()))
+  c.execute("UPDATE devices SET room_id=(SELECT id FROM rooms WHERE rooms.name=devices.room) WHERE room_id IS NULL AND room IS NOT NULL")
+ ucols=columns(c,"users")
+ if "role" not in ucols: c.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'lehrkraft'")
+ if "created_at" not in ucols: c.execute("ALTER TABLE users ADD COLUMN created_at TEXT NOT NULL DEFAULT ''")
+ c.execute("INSERT OR REPLACE INTO schema_migrations(version,applied_at) VALUES('0.2.1',?)",(now(),))
 def password_hash(pw,salt=None):
  salt=salt or secrets.token_bytes(16); return base64.b64encode(salt+hashlib.pbkdf2_hmac("sha256",pw.encode(),salt,310000)).decode()
 def password_ok(pw,stored):
  raw=base64.b64decode(stored); return hmac.compare_digest(raw[16:],hashlib.pbkdf2_hmac("sha256",pw.encode(),raw[:16],310000))
 def config():
- try: return json.loads(CFG.read_text())
- except FileNotFoundError: return {"scheme":"https","port":11080,"key_name":"default","key_file":"/etc/veyon/keys/private/default/key","verify_tls":True}
+ default={"api_url":"http://127.0.0.1:11080/api/v1","key_name":"users","key_file":"/etc/veyon/keys/private/users/key"}
+ try:
+  loaded=json.loads(CFG.read_text())
+  # Alte 0.2.0-Konfigurationen enthielten Ziel-Schema/Port und würden Clients direkt ansprechen.
+  return loaded if "api_url" in loaded else default
+ except FileNotFoundError: return default
 class Veyon:
  def __init__(self,host): self.host=host; self.cfg=config(); self.uid=None
  def request(self,method,path,body=None,binary=False):
   headers={"Accept":"application/json"}; data=None if body is None else json.dumps(body).encode()
   if self.uid: headers["Connection-Uid"]=self.uid
   if data: headers["Content-Type"]="application/json"
-  ctx=None if self.cfg.get("verify_tls",True) else ssl._create_unverified_context(); url=f"{self.cfg.get('scheme','https')}://{self.host}:{int(self.cfg.get('port',11080))}/api/v1/{path}"
+  # Veyon 4.11.7: die zentrale WebAPI steuert das Ziel über authentication/<host>.
+  ctx=None; url=f"{self.cfg.get('api_url','http://127.0.0.1:11080/api/v1').rstrip('/')}/{path}"
   try:
    with urlopen(Request(url,data=data,headers=headers,method=method),timeout=5,context=ctx) as r:
     raw=r.read(); return raw if binary else json.loads(raw or b"{}")

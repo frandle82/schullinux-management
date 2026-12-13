@@ -3,12 +3,12 @@ Description=SchulLinux Management Center
 After=network.target
 [Service]
 Type=simple
-User=schullinux
-Group=schullinux
+User=root
+Group=root
 WorkingDirectory=/opt/schullinux
 Environment=SCHULLINUX_DATA_DIR=/var/lib/schullinux
 Environment=SCHULLINUX_CONFIG=/etc/schullinux/veyon.json
-ExecStart=/usr/bin/python3 /opt/schullinux/app.py
+ExecStart=/usr/bin/python3 /opt/schullinux/manage.py serve --bind 127.0.0.1 --port 8000
 Restart=on-failure
 NoNewPrivileges=true
 PrivateTmp=true

@@ -1,6 +1,6 @@
 # SchulLinux Management Center
 
-Installierbare Version **0.2.0** für Debian 13. Die Anwendung verwaltet Räume und Geräte in einer erhaltenen SQLite-Datenbank, authentifiziert Lehrkräfte und Administratoren mit rollenbasierten Rechten und steuert Veyon-Geräte über deren WebAPI.
+Korrigierte Update-Version **0.2.1** für Debian 13. Sie migriert eine bestehende 0.1-Installation ohne Neuinstallation und erhält SQLite, Nutzer, Räume und Geräte.
 
 ## Installation
 
@@ -11,9 +11,9 @@ sudo bash scripts/install.sh
 sudo /opt/schullinux/manage.py create-admin ADMINNAME
 ```
 
-Die Oberfläche ist danach über `https://SERVERNAME/` erreichbar. Der Installer erzeugt zunächst ein selbstsigniertes Zertifikat unter `/etc/schullinux/tls/`; dieses muss vor dem Produktiveinsatz durch ein vertrauenswürdiges Zertifikat ersetzt werden.
+Für die bestehende Infrastruktur ist die Oberfläche über `https://10.1.1.26:8443/` erreichbar. Das Update ändert weder Nginx noch TLS; es behält `/etc/schullinux/tls.crt` und `/etc/schullinux/tls.key` unverändert bei.
 
-Veyon 4.11.7 muss auf jedem Schülergerät mit aktivierter HTTPS-WebAPI, einem vertrauenswürdigen Management-Schlüssel und einem passenden Zertifikat laufen. `/etc/schullinux/veyon.json` enthält nur Zielparameter und den Pfad zum privaten Veyon-Schlüssel; der Schlüssel selbst wird weder in SQLite noch im Webbrowser gespeichert.
+Die Veyon-4.11.7-Anbindung verwendet verbindlich die zentrale lokale WebAPI `http://127.0.0.1:11080/api/v1`. Die Zielmaschine (beispielsweise `10.1.1.195`) wird über `authentication/{host}` ausgewählt. Als Schlüssel werden `users` und `/etc/veyon/keys/private/users/key` verwendet; der Schlüssel selbst wird weder in SQLite noch im Browser gespeichert.
 
 Die verwendeten API-Aufrufe entsprechen der Veyon-WebAPI: `POST/DELETE /api/v1/authentication/{host}`, `GET /api/v1/framebuffer` und `PUT /api/v1/feature/{UUID}` mit `active` und `arguments`. Die UUIDs für Sperren, Energie, Textnachricht, Programm und Website sind im Veyon-Quellcode/der offiziellen WebAPI-Referenz geprüft.
 
@@ -22,18 +22,19 @@ Die verwendeten API-Aufrufe entsprechen der Veyon-WebAPI: `POST/DELETE /api/v1/a
 Der vorhandene Deploy-Key-Launcher lädt ausschließlich signierte/benannte Release-Tags. Ein Update wird so ausgeführt:
 
 ```bash
-sudo schullinux-update v0.2.0
+sudo schullinux-update v0.2.1
 ```
 
 Der Installer installiert den Launcher nach `/usr/local/sbin/schullinux-update`. Existiert der bereits verwendete Deploy-Key `/root/.ssh/schullinux_github`, legt er außerdem den schreibgeschützten Checkout unter `/opt/schullinux-repository` an. Fehlt der Schlüssel, wird die Installation nicht unsicher umgangen; der Hinweis nennt die noch notwendige Bereitstellung.
 
-`scripts/update.sh` prüft Python und Nginx vor dem Neustart, sichert Code und `/var/lib/schullinux` nach `/var/backups/schullinux-*` und stellt bei Fehlern automatisch beides wieder her. Die SQLite-Datenbank bleibt bei Installation und Update erhalten.
+`scripts/update.sh` prüft zuerst die bestehende Anwendung und SQLite-Datenbank (`PRAGMA integrity_check`), migriert die 0.1-Tabellen nicht destruktiv und sichert Code, Datenbank und die geänderte Systemd-Unit nach `/var/backups/schullinux-*`. Bei Fehlern stellt es alles automatisch wieder her. Nginx- und TLS-Dateien werden nicht angefasst.
 
 ## Tests
 
 ```bash
 python3 -m py_compile app.py manage.py
 python3 -m unittest -v tests/test_app.py
+SCHULLINUX_TEST_MODE=1 bash tests/test_update.sh
 ```
 
 ## Erforderliche Praxistests

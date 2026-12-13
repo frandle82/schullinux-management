@@ -1,11 +1,32 @@
 #!/usr/bin/env python3
-"""Verwaltungswerkzeuge: initiale Datenbank und Administrator anlegen."""
-import argparse, getpass, os
+"""Verwaltungswerkzeuge und WSGI-Startpunkt für bestehende Installationen."""
+import argparse, getpass, os, sqlite3
+from pathlib import Path
 os.environ.setdefault("SCHULLINUX_DATA_DIR", "/var/lib/schullinux")
-from app import con, init_db, now, password_hash
-p=argparse.ArgumentParser(); s=p.add_subparsers(dest="cmd",required=True); a=s.add_parser("create-admin"); a.add_argument("username")
-args=p.parse_args(); init_db()
-if args.cmd=="create-admin":
- pw=getpass.getpass("Passwort (mind. 12 Zeichen): ")
+from app import application, con, init_db, now, password_hash
+
+def compatibility_check():
+    app_dir=Path(os.getenv("SCHULLINUX_APP_DIR","/opt/schullinux")); data_dir=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux"))
+    required=(app_dir/"app.py", data_dir/"db.sqlite")
+    missing=[str(x) for x in required if not x.exists()]
+    if missing: raise RuntimeError("Bestehende Installation unvollständig: "+", ".join(missing))
+    with sqlite3.connect(data_dir/"db.sqlite") as c:
+        if c.execute("PRAGMA integrity_check").fetchone()[0] != "ok": raise RuntimeError("SQLite-Integritätsprüfung fehlgeschlagen")
+        tables={x[0] for x in c.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if not {"users","devices"} <= tables: raise RuntimeError("0.1-Datenbank enthält Benutzer- oder Gerätetabelle nicht")
+
+p=argparse.ArgumentParser(); s=p.add_subparsers(dest="cmd",required=True)
+a=s.add_parser("create-admin"); a.add_argument("username")
+s.add_parser("migrate"); s.add_parser("check-compatibility")
+serve=s.add_parser("serve"); serve.add_argument("--bind",default="127.0.0.1"); serve.add_argument("--port",default=8000,type=int)
+args=p.parse_args()
+if args.cmd=="check-compatibility": compatibility_check(); print("Kompatibilität OK")
+elif args.cmd=="migrate": init_db(); print("Migration 0.2.1 OK")
+elif args.cmd=="create-admin":
+ init_db(); pw=getpass.getpass("Passwort (mind. 12 Zeichen): ")
  if len(pw)<12: p.error("Passwort muss mindestens 12 Zeichen haben")
  with con() as c:c.execute("INSERT INTO users(username,password,role,created_at) VALUES(?,?,?,?)",(args.username,password_hash(pw),"administrator",now()))
+elif args.cmd=="serve":
+ init_db()
+ from wsgiref.simple_server import make_server
+ make_server(args.bind,args.port,application).serve_forever()
