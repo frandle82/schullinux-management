@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """SchulLinux Management Center – sichere WSGI-Anwendung für Veyon 4.11.7."""
-import base64, hashlib, hmac, json, os, re, secrets, sqlite3, ssl, time
+import base64, hashlib, hmac, json, mimetypes, os, re, secrets, sqlite3, ssl, time
 from datetime import datetime, timezone
 from http import cookies
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-VERSION="0.2.1"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TTL=28800
+VERSION="0.2.2"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TTL=28800
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None)}
 def now(): return datetime.now(timezone.utc).isoformat()
 def con():
@@ -34,7 +34,7 @@ def migrate(c):
  ucols=columns(c,"users")
  if "role" not in ucols: c.execute("ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'lehrkraft'")
  if "created_at" not in ucols: c.execute("ALTER TABLE users ADD COLUMN created_at TEXT NOT NULL DEFAULT ''")
- c.execute("INSERT OR REPLACE INTO schema_migrations(version,applied_at) VALUES('0.2.1',?)",(now(),))
+ c.execute("INSERT OR REPLACE INTO schema_migrations(version,applied_at) VALUES('0.2.2',?)",(now(),))
 def password_hash(pw,salt=None):
  salt=salt or secrets.token_bytes(16); return base64.b64encode(salt+hashlib.pbkdf2_hmac("sha256",pw.encode(),salt,310000)).decode()
 def password_ok(pw,stored):
@@ -81,6 +81,10 @@ def veyon(host,name=None,payload=None,screen=False):
  finally: v.close()
 def respond(start,status,value,headers=()):
  raw=json.dumps(value,ensure_ascii=False).encode(); start(status,[("Content-Type","application/json; charset=utf-8"),("Content-Length",str(len(raw))),("Cache-Control","no-store")]+list(headers)); return [raw]
+def session_cookie(token,max_age=None):
+ secure="" if os.getenv("SCHULLINUX_TEST_INSECURE_COOKIE")=="1" else "; Secure"
+ age="" if max_age is None else "; Max-Age=0"
+ return f"slmc_session={token}{age}; HttpOnly{secure}; SameSite=Strict; Path=/"
 def body(env):
  n=int(env.get("CONTENT_LENGTH") or 0)
  if n>200000: raise ValueError("Anfrage zu groß")
@@ -114,7 +118,13 @@ def api(env,start):
    u=c.execute("SELECT * FROM users WHERE username=?",(d.get("username",""),)).fetchone()
    if not u or not password_ok(d.get("password",""),u["password"]):return respond(start,"401 Unauthorized",{"error":"Anmeldung fehlgeschlagen"})
    token,csrf=secrets.token_urlsafe(32),secrets.token_urlsafe(24); c.execute("INSERT INTO sessions VALUES(?,?,?,?)",(token,u["id"],csrf,int(time.time())+TTL))
-  return respond(start,"200 OK",{"user":{"username":u["username"],"role":u["role"]},"csrf":csrf},[("Set-Cookie",f"slmc_session={token}; HttpOnly; Secure; SameSite=Strict; Path=/")])
+  return respond(start,"200 OK",{"user":{"username":u["username"],"role":u["role"]},"csrf":csrf},[("Set-Cookie",session_cookie(token))])
+ if path=="/api/logout" and method=="POST":
+  protect(env)
+  jar=cookies.SimpleCookie(env.get("HTTP_COOKIE","")); token=jar.get("slmc_session")
+  if token:
+   with con() as c:c.execute("DELETE FROM sessions WHERE token=?",(token.value,))
+  return respond(start,"200 OK",{"ok":True},[("Set-Cookie",session_cookie("",0))])
  if path=="/api/me":
   u=current(env);return respond(start,"200 OK",{"user":dict(u) if u else None})
  if path=="/api/inventory" and method=="GET":
@@ -155,9 +165,16 @@ def api(env,start):
   except RuntimeError as e:return respond(start,"502 Bad Gateway",{"error":str(e)})
   start("200 OK",[("Content-Type","image/jpeg"),("Content-Length",str(len(raw))),("Cache-Control","no-store")]);return [raw]
  return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
+STATIC_TYPES={".css":"text/css; charset=utf-8",".js":"application/javascript; charset=utf-8",".html":"text/html; charset=utf-8",".svg":"image/svg+xml",".png":"image/png",".jpg":"image/jpeg",".jpeg":"image/jpeg"}
+def static_file(path,start):
+ root=(Path(__file__).parent/"static").resolve(); target=(root/path.removeprefix("/static/")).resolve()
+ if root not in target.parents or not target.is_file(): return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
+ raw=target.read_bytes(); typ=STATIC_TYPES.get(target.suffix.lower(),"application/octet-stream")
+ start("200 OK",[("Content-Type",typ),("Content-Length",str(len(raw))),("X-Content-Type-Options","nosniff"),("Cache-Control","no-store")]); return [raw]
 def application(env,start):
  try:
   if env["PATH_INFO"].startswith("/api/"):return api(env,start)
+  if env["PATH_INFO"].startswith("/static/"): return static_file(env["PATH_INFO"],start)
   if env["PATH_INFO"] in ("/","/index.html"):
    raw=(Path(__file__).parent/"static/index.html").read_bytes();start("200 OK",[("Content-Type","text/html; charset=utf-8"),("Content-Length",str(len(raw))),("Content-Security-Policy","default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'")]);return [raw]
   return respond(start,"404 Not Found",{"error":"Nicht gefunden"})

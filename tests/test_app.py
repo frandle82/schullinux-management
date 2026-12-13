@@ -9,8 +9,15 @@ class AppTest(unittest.TestCase):
  def call(self,path,method='GET',data=None,headers={}):
   raw=json.dumps(data or {}).encode(); result=[]
   env={'REQUEST_METHOD':method,'PATH_INFO':path,'CONTENT_LENGTH':str(len(raw)),'wsgi.input':io.BytesIO(raw),'HTTP_COOKIE':headers.get('Cookie',''),'HTTP_X_CSRF_TOKEN':headers.get('X-CSRF-Token','')}
-  out=b''.join(app.application(env,lambda status,h:result.extend([status,h]))); return result[0],dict(result[1]),json.loads(out)
- def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.2.1')
+  out=b''.join(app.application(env,lambda status,h:result.extend([status,h])))
+  try: payload=json.loads(out)
+  except json.JSONDecodeError: payload=out
+  return result[0],dict(result[1]),payload
+ def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.2.2')
+ def test_static_mime_and_csp(self):
+  status,h,_=self.call('/'); self.assertEqual(status,'200 OK'); self.assertIn("style-src 'self'",h['Content-Security-Policy'])
+  status,h,_=self.call('/static/style.css'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'text/css; charset=utf-8')
+  status,h,_=self.call('/static/app.js'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'application/javascript; charset=utf-8')
  def test_login_and_inventory(self):
   status,h,x=self.call('/api/login','POST',{'username':'admin','password':'SicheresTestpasswort!'}); self.assertEqual(status,'200 OK'); self.assertIn('Secure',h['Set-Cookie']); self.assertEqual(self.call('/api/inventory',headers={'Cookie':h['Set-Cookie']})[0],'200 OK')
  def test_host_validation(self):

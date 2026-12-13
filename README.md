@@ -1,6 +1,6 @@
 # SchulLinux Management Center
 
-Korrigierte Update-Version **0.2.1** für Debian 13. Sie migriert eine bestehende 0.1-Installation ohne Neuinstallation und erhält SQLite, Nutzer, Räume und Geräte.
+Version **0.2.2** behebt die CSP-konform ausgelieferte Weboberfläche für bestehende Debian-13-Installationen. SQLite, Nutzer, Räume, Geräte sowie Nginx-, TLS- und Veyon-Einstellungen bleiben erhalten.
 
 ## Installation
 
@@ -22,12 +22,12 @@ Die verwendeten API-Aufrufe entsprechen der Veyon-WebAPI: `POST/DELETE /api/v1/a
 Der vorhandene Deploy-Key-Launcher lädt ausschließlich signierte/benannte Release-Tags. Ein Update wird so ausgeführt:
 
 ```bash
-sudo schullinux-update v0.2.1
+sudo schullinux-update v0.2.2
 ```
 
 Der Installer installiert den Launcher nach `/usr/local/sbin/schullinux-update`. Existiert der bereits verwendete Deploy-Key `/root/.ssh/schullinux_github`, legt er außerdem den schreibgeschützten Checkout unter `/opt/schullinux-repository` an. Fehlt der Schlüssel, wird die Installation nicht unsicher umgangen; der Hinweis nennt die noch notwendige Bereitstellung.
 
-`scripts/update.sh` prüft zuerst die bestehende Anwendung und SQLite-Datenbank (`PRAGMA integrity_check`), migriert die 0.1-Tabellen nicht destruktiv und sichert Code, Datenbank und die geänderte Systemd-Unit nach `/var/backups/schullinux-*`. Bei Fehlern stellt es alles automatisch wieder her. Nginx- und TLS-Dateien werden nicht angefasst.
+`scripts/update.sh` prüft zuerst die bestehende Anwendung und SQLite-Datenbank (`PRAGMA integrity_check`), migriert Tabellen nicht destruktiv und sichert Code, Datenbank und die geänderte Systemd-Unit nach `/var/backups/schullinux-*`. Bei Fehlern stellt es alles automatisch wieder her. Nginx- und TLS-Dateien werden nicht angefasst.
 
 ## Tests
 
