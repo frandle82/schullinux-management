@@ -1,0 +1,28 @@
+#!/bin/bash
+set -Eeuo pipefail
+[[ $EUID == 0 ]]
+u=schueler
+h=/home/schueler
+m=/opt/schule/musterprofil
+[[ $(getent passwd "$u" | cut -d: -f6) == "$h" && -d "$h" && ! -L "$h" && -d "$m" && ! -L "$m" ]]
+case ${1:-} in
+ sichern|reset)
+ [[ $(findmnt -n -o FSTYPE /) != overlay ]]
+ ! pgrep -u "$u" >/dev/null || { echo 'Schueler abmelden'; exit 1; }
+ if findmnt -rn -o TARGET | grep -q "^$h/"; then echo 'Eingehängte Dateisysteme im Home'; exit 1; fi
+ if [[ $1 == sichern ]]; then
+  rm -f /opt/schule/profil-bereit
+  rsync -ax --delete --delete-excluded --exclude='/.cache/' --exclude='/.local/share/Trash/' --exclude='/.ssh/' --exclude='/.gnupg/' --exclude='/.local/share/keyrings/' --exclude='/Downloads/' --exclude='/Abgabe/' --exclude='/Unterricht/' --exclude='/.Xauthority' --exclude='/.ICEauthority' "$h/" "$m/"
+  touch /opt/schule/profil-bereit
+ else
+  [[ -f /opt/schule/profil-bereit ]]
+  rsync -ax --delete --chown="$u:$(id -gn "$u")" "$m/" "$h/"
+  chown "$u:$(id -gn "$u")" "$h"; chmod 700 "$h"
+  install -d -o "$u" -g "$(id -gn "$u")" -m 700 "$h/Unterricht" "$h/Abgabe"
+ fi;;
+ an) [[ -f /opt/schule/profil-bereit ]]; touch /etc/schulprofil-aktiv;;
+ aus) rm -f /etc/schulprofil-aktiv;;
+ boot) [[ ! -f /etc/schulprofil-aktiv ]] || exec "$0" reset;;
+ status) if [[ -f /etc/schulprofil-aktiv ]]; then echo aktiv; else echo inaktiv; fi; systemctl status schulprofil.service --no-pager || true;;
+ *) echo 'schulprofil {sichern|reset|an|aus|status}'; exit 2;;
+esac
