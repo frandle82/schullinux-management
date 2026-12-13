@@ -19,6 +19,17 @@ class ReleaseTest(unittest.TestCase):
  def test_install_has_safety_measures(self):
   install=(ROOT/'scripts/install.sh').read_text(); update=(ROOT/'scripts/update.sh').read_text()
   self.assertIn('Debian',install); self.assertIn('schullinux.service',install); self.assertIn('keine Änderung an Nginx oder TLS',update); self.assertIn('restore()',update); self.assertIn('/var/lib/schullinux',update)
+ def test_non_root_service_and_tls(self):
+  unit=(ROOT/'systemd/schullinux.service').read_text()
+  nginx=(ROOT/'nginx/schullinux.conf').read_text()
+  self.assertIn('User=schullinux',unit)
+  self.assertNotIn('User=root',unit)
+  for value in ('listen 8443 ssl;', '/etc/schullinux/tls.crt','/etc/schullinux/tls.key','client_max_body_size 100m;'):
+   self.assertIn(value,nginx)
+ def test_transfer_helper_compiles(self):
+  source=(ROOT/'client/install-transfer-client.sh').read_text()
+  helper=source.split("cat >/usr/local/libexec/schullinux-transfer-sync <<'EOF'\n",1)[1].split('\nEOF',1)[0]
+  compile(helper,'transfer-sync','exec')
  def test_verified_veyon_api_shape(self):
   app=(ROOT/'app.py').read_text()
   for endpoint in ('http://127.0.0.1:11080/api/v1','authentication/{self.host}','"framebuffer"','feature/{uid}','Connection-Uid'):
