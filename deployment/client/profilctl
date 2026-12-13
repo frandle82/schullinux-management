@@ -16,6 +16,15 @@ case ${1:-} in
   touch /opt/schule/profil-bereit
  else
   [[ -f /opt/schule/profil-bereit ]]
+  # Serialize reset and synchronization. Preserve collected submissions on server
+  # before reset; local exchange cache must not leak into the next session.
+  exec 9>/run/lock/schullinux-transfer.lock
+  flock -x 9
+  for d in /srv/schullinux-transfer/unterricht /srv/schullinux-transfer/abgabe; do
+   if [[ -d "$d" && ! -L "$d" ]]; then
+    runuser -u slmc-transfer -- find "$d" -mindepth 1 -maxdepth 1 -type f -delete
+   fi
+  done
   rsync -ax --delete --chown="$u:$(id -gn "$u")" "$m/" "$h/"
   chown "$u:$(id -gn "$u")" "$h"; chmod 700 "$h"
   install -d -o "$u" -g "$(id -gn "$u")" -m 700 "$h/Unterricht" "$h/Abgabe"
