@@ -13,7 +13,7 @@ class AppTest(unittest.TestCase):
   try: payload=json.loads(out)
   except json.JSONDecodeError: payload=out
   return result[0],dict(result[1]),payload
- def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.2.3')
+ def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.3.0')
  def test_static_mime_and_csp(self):
   status,h,_=self.call('/'); self.assertEqual(status,'200 OK'); self.assertIn("style-src 'self'",h['Content-Security-Policy'])
   status,h,_=self.call('/static/style.css'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'text/css; charset=utf-8')
@@ -25,9 +25,9 @@ class AppTest(unittest.TestCase):
   with tempfile.TemporaryDirectory() as directory:
    try:
     app.DATA=Path(directory); app.DB=Path(directory)/'db.sqlite'
-    with app.con() as c:c.execute('CREATE TABLE users(name TEXT PRIMARY KEY,hash TEXT,role TEXT)');c.execute('INSERT INTO users VALUES(?,?,?)',('altadmin',app.password_hash('AltesPasswort!123'),'administrator'))
+    with app.con() as c:c.execute('CREATE TABLE users(name TEXT PRIMARY KEY,hash TEXT,role TEXT)');c.execute('CREATE TABLE devices(id INTEGER PRIMARY KEY,name TEXT,ip TEXT,room TEXT)');c.execute('INSERT INTO users VALUES(?,?,?)',('altadmin',app.password_hash('AltesPasswort!123'),'admin'));c.execute('INSERT INTO devices VALUES(1,"PC1","10.1.1.195","Raum 1")')
     app.init_db(); cols=app.columns(app.con(),'users'); self.assertTrue({'id','username','password'}<=cols)
-    status,_,payload=self.call('/api/login','POST',{'username':'altadmin','password':'AltesPasswort!123'}); self.assertEqual(status,'200 OK');self.assertEqual(payload['user']['role'],'administrator')
+    status,_,payload=self.call('/api/login','POST',{'username':'altadmin','password':'AltesPasswort!123'}); self.assertEqual(status,'200 OK');self.assertEqual(payload['user']['role'],'administrator');self.assertEqual(app.con().execute('SELECT host FROM devices WHERE id=1').fetchone()[0],'10.1.1.195')
    finally: app.DB,app.DATA=old_db,old_data
  def test_host_validation(self):
   self.assertRaises(ValueError,app.host,'bad host!')

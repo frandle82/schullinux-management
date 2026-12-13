@@ -12,7 +12,7 @@ PY
 SCHULLINUX_TEST_MODE=1 SCHULLINUX_APP_DIR="$app" SCHULLINUX_DATA_DIR="$data" SCHULLINUX_UNIT_FILE="$unit" SCHULLINUX_BACKUP_BASE="$backup" bash scripts/update.sh
 python3 - "$data/db.sqlite" <<'PY'
 import sqlite3,sys
-c=sqlite3.connect(sys.argv[1]); assert c.execute("SELECT name FROM devices WHERE id=7").fetchone()[0]=='PC-7'; assert c.execute("SELECT name FROM rooms WHERE name='Raum 1'").fetchone(); assert c.execute("SELECT role FROM users WHERE id=1").fetchone()[0]=='lehrkraft'; assert c.execute("SELECT version FROM schema_migrations WHERE version='0.2.3'").fetchone()
+c=sqlite3.connect(sys.argv[1]); assert c.execute("SELECT name FROM devices WHERE id=7").fetchone()[0]=='PC-7'; assert c.execute("SELECT name FROM rooms WHERE name='Raum 1'").fetchone(); assert c.execute("SELECT role FROM users WHERE id=1").fetchone()[0]=='lehrkraft'; assert c.execute("SELECT version FROM schema_migrations WHERE version='0.3.0'").fetchone()
 PY
 [[ "$(cat "$root/nginx.conf")" == 'nginx und tls bleiben extern' ]]
 printf 'old application\n' > "$app/app.py"; printf 'old unit\n' > "$unit"
