@@ -1,0 +1,17 @@
+name: Stabilisierung
+on:
+  push:
+    branches: [stabilisierung-0.4.1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m py_compile app.py manage.py
+      - run: python3 -m unittest -v tests/test_app.py tests/test_release.py
+      - run: bash -n scripts/install.sh scripts/update.sh scripts/schullinux-update client/install-transfer-client.sh deployment/client/profilctl
+      - run: SCHULLINUX_TEST_MODE=1 bash tests/test_update.sh
+      - run: node --check static/app.js
