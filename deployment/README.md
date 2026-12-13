@@ -1,0 +1,52 @@
+# SchulLinux – zentrale Installations- und Betriebsanleitung
+
+Stand: 13.12.2026. Referenz: Debian 13, Xubuntu XFCE/X11, Veyon 4.11.7, Terra Mobile 1416. Die Skripte in deployment sind aus den früheren Testpaketen weiterentwickelt, aber noch nicht auf einem physischen Terra abgenommen. Kein Produktionsrelease.
+
+## Server
+Bestehender Server 10.1.1.26: HTTPS 8443, Backend 127.0.0.1:8000, zentrale Veyon-WebAPI 127.0.0.1:11080/api/v1. TLS-Dateien /etc/schullinux/tls.crt und tls.key. Dienst schullinux, Datenbank /var/lib/schullinux/db.sqlite. Veyon-Schlüssel users; privater Schlüssel nur auf Server, Gruppe veyon-lehrer, Dienstkonto schullinux. WebAPI nicht im Schülernetz freigeben.
+
+Als root (su -) im Repository:
+```bash
+apt-get install sqlite3 jq openssh-client
+bash deployment/server/diagnose.sh
+bash deployment/server/backup.sh
+schullinux-update --check
+```
+Nur nach Abnahme einen konkreten Release-Tag installieren. Der vorhandene Launcher verwendet den Deploy-Key /root/.ssh/schullinux_github und Checkout /opt/schullinux-repository. Benannte Tags sind nicht automatisch kryptografisch verifiziert. Backup enthält private Schlüssel und muss geschützt bleiben. Wiederherstellung nur bei gestopptem Dienst aus passendem Backup; vorher aktuelles System sichern, Archivinhalt mit tar -tzf prüfen, Datenbank und Eigentümer kontrollieren, daemon-reload, Dienst starten, nginx -t und Health prüfen.
+
+**Neuinstallation:** scripts/install.sh ist der bestehende Installer, nicht auf dem laufenden Server erneut ausführen. Stand 0.4.0 erzeugt er abweichende TLS-Pfade und überschreibt Nginx; außerdem ist die Standard-Veyon-Konfiguration veraltet. Vor einer Neuinstallation korrigieren und testen. Veyon über Configurator mit Schlüsseldatei-Authentifizierung und WebAPI aktivieren; Port 11080 nur lokal bzw. per Firewall schützen. Servicekonto zur Schlüsselgruppe hinzufügen und Dienst neu starten. Keine privaten Schlüssel in Git.
+
+## Client
+Xubuntu LTS minimal installieren, schuladmin als Administrator, XFCE X11, schueler ohne sudo. Snapshot/Backup erstellen. Repository-Dateien auf Client kopieren, keine GitHub-Deploy-Schlüssel auf Schülergeräten.
+```bash
+cd deployment/client
+sudo bash setup.sh basis
+sudo bash setup.sh informatik
+sudo bash setup.sh veyon
+# optional:
+sudo bash setup.sh wine
+sudo bash setup.sh localsend /pfad/LocalSend.deb
+```
+Paketnamen auf Zielversion prüfen; keine erzwungenen Paketüberschreibungen. JavaEditor/GuiPy und IoStick-Ersatz separat testen. Als schueler im grafischen Terminal bash desktop.sh starten. XFCE-Leiste unten, Whisker-Menü links, Fensterknöpfe, Status und Uhr rechts. Optional sudo bash panel-sperre.sh (betrifft auch Admin). LocalSend eindeutiger Gerätename, Empfangsbestätigung, Verschlüsselung, kein Auto-Accept. Veyon Configurator: nur öffentlichen users-Schlüssel importieren; TCP 11100 nur vom berechtigten Server/Lehrer zulassen, Demo-Port 11400 bei Bedarf; LocalSend 53317 TCP/UDP nur im erlaubten Netz. Keine pauschalen Firewallfreigaben. Testclient 10.1.1.195 im Management Center registrieren.
+
+## Profilreset (destruktiv)
+Vorher alle Schülerdateien sichern. Kein Overlayroot verwenden; findmnt / prüfen. Schüler abmelden, auf Textkonsole als schuladmin anmelden.
+```bash
+sudo systemctl stop lightdm
+sudo bash setup.sh profil
+sudo schulprofil sichern
+sudo schulprofil an
+sudo reboot
+```
+LightDM-Autologin bei Bedarf separat in /etc/lightdm/lightdm.conf.d/50-schule.conf konfigurieren: [Seat:*], autologin-user=schueler, autologin-user-timeout=0. Reset löscht Änderungen im Schülerhome einschließlich Abgabe und Unterricht. Keine echten Zugangsdaten im Muster. Wartung: schulprofil aus, neu starten, Muster bearbeiten, abmelden, LightDM stoppen, erneut sichern und aktivieren. Rettung: schulprofil aus; systemctl restart schulprofil; systemctl restart lightdm. Kein vollständiger Festplattenschutz. Vor Klonen individuelle Hostnamen, SSH-Hostkeys, machine-id, LocalSend-Identität und Netzwerkzuordnung planen. Keine privaten Veyon-Schlüssel klonen.
+
+## Dateitransfer (0.4.0)
+Server: bash deployment/server/transfer-key.sh erzeugt bei Bedarf einen separaten SFTP-Schlüssel und transfer.json. Bestehende Konfiguration bleibt erhalten. Nur die .pub-Datei auf Clients übertragen. Hostschlüssel über lokale Clientkonsole (ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub) verifizieren; ssh-keyscan-Ausgabe erst nach Fingerprintvergleich in die konfigurierte known_hosts aufnehmen. StrictHostKeyChecking nicht deaktivieren.
+
+Client: vorhandenes client/install-transfer-client.sh ist die Implementierung des Releases. Vor produktivem Einsatz muss dessen root-Synchronisation gegen Symlink-/Race-Angriffe abgesichert werden; außerdem müssen alte Abgaben und Unterrichtsdateien im persistenten SFTP-Chroot beim Profilreset berücksichtigt werden. Bis dahin nur isolierte Test-VM, kein Schülerbetrieb. openssh-server vorab installieren; öffentlichen Schlüssel lokal bereitstellen; sudo bash client/install-transfer-client.sh /root/slmc-transfer.pub. Prüfen: sshd -t, systemctl status ssh schullinux-transfer-sync.timer. TCP 22 nur vom Managementserver zulassen. Übertragung kann bis zu einer Minute dauern. Abgaben vor Neustart einsammeln; keine automatische Löschung ohne abgestimmte Aufbewahrungsregeln.
+
+## Abnahme
+Anmeldung, tatsächliches Livebild, Sperren/Entsperren, Nachricht, Webseite, Programm, Screenshot, Vollbild, Dateiverteilung und Einsammeln, Neustart/Herunterfahren zuletzt. HTTP 200 allein ist kein Ausführungsnachweis. Test mit mehreren Geräten, Profilreset, Offline-Client, großen Dateien, fehlerhaften Dateinamen, Backup/Restore. Vor 20–50 Geräten Lasttest und physischer Pilot. Prüfungsmodus separat entwickeln. Diagnose: bash deployment/client/diagnose.sh bzw. deployment/server/diagnose.sh.
+
+## Historische Reparaturen
+0.2.3 benötigte lokal Benutzer-ID- und Rollenreparatur, Migration ip -> host, framebuffer ohne Query, PNG-Erkennung, 30s Timeout, 2s nach Login und 5s nach Aktion, Nachrichtenargument text, Traceback-Protokollierung. Diese Referenz nicht blind auf neuere Versionen anwenden. Release-Migration und Funktionsregression separat prüfen.
