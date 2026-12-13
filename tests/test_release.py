@@ -6,7 +6,7 @@ class ReleaseTest(unittest.TestCase):
  def test_release_layout(self):
   for f in ('VERSION','app.py','manage.py','static/index.html','scripts/install.sh','scripts/update.sh','systemd/schullinux.service','nginx/schullinux.conf'):
    self.assertTrue((ROOT/f).is_file(),f)
-  self.assertEqual((ROOT/'VERSION').read_text().strip(),'0.3.0')
+  self.assertEqual((ROOT/'VERSION').read_text().strip(),'0.3.1')
  def test_ui_has_required_controls(self):
   ui=(ROOT/'static/index.html').read_text()
   for text in ('/static/style.css','/static/app.js','Bildschirme aktualisieren','Sperren','Entsperren','Nachricht','Programm starten','Webseite öffnen','Neustarten','Herunterfahren','Alle auswählen'):

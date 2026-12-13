@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """SchulLinux Management Center – sichere WSGI-Anwendung für Veyon 4.11.7."""
-import base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, sqlite3, ssl, time
+import base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, sqlite3, ssl, subprocess, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from http import cookies
@@ -8,7 +8,7 @@ from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-VERSION="0.3.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TTL=28800
+VERSION="0.3.1"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None)}
@@ -25,7 +25,7 @@ def columns(c,table): return {r[1] for r in c.execute(f"PRAGMA table_info({table
 def migrate(c):
  """Nicht-destruktive Migration der 0.1-Tabellen; IDs und Nutzdaten bleiben erhalten."""
  c.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version TEXT PRIMARY KEY, applied_at TEXT NOT NULL)")
- c.executescript("CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT UNIQUE NOT NULL,password TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'lehrkraft',created_at TEXT NOT NULL DEFAULT ''); CREATE TABLE IF NOT EXISTS rooms(id INTEGER PRIMARY KEY,name TEXT UNIQUE NOT NULL,created_at TEXT NOT NULL DEFAULT ''); CREATE TABLE IF NOT EXISTS devices(id INTEGER PRIMARY KEY,name TEXT NOT NULL,host TEXT UNIQUE NOT NULL,room_id INTEGER REFERENCES rooms(id) ON DELETE SET NULL,enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL DEFAULT ''); CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,at TEXT NOT NULL,username TEXT NOT NULL,action TEXT NOT NULL,targets TEXT NOT NULL,result TEXT NOT NULL);")
+ c.executescript("CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,username TEXT UNIQUE NOT NULL,password TEXT NOT NULL,role TEXT NOT NULL DEFAULT 'lehrkraft',created_at TEXT NOT NULL DEFAULT ''); CREATE TABLE IF NOT EXISTS rooms(id INTEGER PRIMARY KEY,name TEXT UNIQUE NOT NULL,created_at TEXT NOT NULL DEFAULT ''); CREATE TABLE IF NOT EXISTS devices(id INTEGER PRIMARY KEY,name TEXT NOT NULL,host TEXT UNIQUE NOT NULL,room_id INTEGER REFERENCES rooms(id) ON DELETE SET NULL,enabled INTEGER NOT NULL DEFAULT 1,created_at TEXT NOT NULL DEFAULT ''); CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,at TEXT NOT NULL,username TEXT NOT NULL,action TEXT NOT NULL,targets TEXT NOT NULL,result TEXT NOT NULL); CREATE TABLE IF NOT EXISTS transfers(id TEXT PRIMARY KEY,created_at TEXT NOT NULL,username TEXT NOT NULL,kind TEXT NOT NULL,filename TEXT NOT NULL,status TEXT NOT NULL,details TEXT NOT NULL);")
  dcols=columns(c,"devices")
  if "host" not in dcols: c.execute("ALTER TABLE devices ADD COLUMN host TEXT")
  if "ip" in dcols: c.execute("UPDATE devices SET host=ip WHERE host IS NULL OR host=''" )
@@ -146,6 +146,33 @@ def host(x):
  return x
 def audit(u,act,ids,result):
  with con() as c:c.execute("INSERT INTO audit(at,username,action,targets,result) VALUES(?,?,?,?,?)",(now(),u["username"],act,json.dumps(ids),json.dumps(result)))
+def safe_filename(value):
+ value=Path(str(value)).name
+ if not value or value in (".","..") or not re.fullmatch(r"[A-Za-z0-9._ -]{1,120}",value):raise ValueError("Unsicherer Dateiname")
+ return value
+def transfer_config():
+ try: return json.loads(TRANSFER_CFG.read_text())
+ except FileNotFoundError: raise RuntimeError("Dateiübertragung ist nicht konfiguriert")
+def sftp(host,commands):
+ cfg=transfer_config(); key=Path(cfg["identity_file"]); known=Path(cfg["known_hosts"])
+ if not key.is_file() or not known.is_file():raise RuntimeError("SFTP-Schlüssel oder known_hosts fehlt")
+ args=["sftp","-q","-b","-","-i",str(key),"-oBatchMode=yes","-oStrictHostKeyChecking=yes",f"-oUserKnownHostsFile={known}",f"-oConnectTimeout={int(cfg.get('connect_timeout',10))}",f"{cfg.get('user','slmc-transfer')}@{host}"]
+ run=subprocess.run(args,input=("\n".join(commands)+"\n").encode(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=int(cfg.get("timeout",60)))
+ if run.returncode:raise RuntimeError(run.stderr.decode(errors="replace")[-400:])
+ return run.stdout.decode(errors="replace")
+def transfer_to_device(host,local,remote="unterricht"):
+ sftp(host,[f"put {local} {remote}/{safe_filename(local.name)}"])
+def save_upload(env):
+ user=protect(env,True); length=int(env.get("CONTENT_LENGTH") or 0)
+ if length<1 or length>MAX_UPLOAD:raise ValueError("Dateigröße ungültig")
+ filename=safe_filename(env.get("HTTP_X_FILENAME","")); directory=DATA/"uploads";directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+ target=directory/f"{uuid.uuid4().hex}-{filename}";remaining=length
+ with target.open("xb") as out:
+  while remaining:
+   chunk=env["wsgi.input"].read(min(65536,remaining))
+   if not chunk:raise ValueError("Unvollständiger Upload")
+   out.write(chunk);remaining-=len(chunk)
+ os.chmod(target,0o600);return user,target,filename
 def api(env,start):
  path=env["PATH_INFO"]; method=env["REQUEST_METHOD"]
  if path=="/api/health":return respond(start,"200 OK",{"status":"ok","version":VERSION})
@@ -179,6 +206,25 @@ def api(env,start):
    for future in as_completed([pool.submit(check,d) for d in devices]):
     key,value=future.result();results[key]=value
   return respond(start,"200 OK",{"devices":results})
+ if path=="/api/files/upload" and method=="POST":
+  user,stored,filename=save_upload(env)
+  return respond(start,"201 Created",{"file_id":stored.name,"filename":filename,"bytes":stored.stat().st_size})
+ if path=="/api/files/distribute" and method=="POST":
+  d=body(env);user=protect(env,True);file_id=str(d.get("file_id",""));ids=d.get("device_ids",[])
+  if not re.fullmatch(r"[0-9a-f]{32}-[A-Za-z0-9._ -]{1,120}",file_id) or not ids:raise ValueError("Datei oder Empfänger ungültig")
+  local=(DATA/"uploads"/file_id).resolve();root=(DATA/"uploads").resolve()
+  if root not in local.parents or not local.is_file():raise ValueError("Upload nicht gefunden")
+  with con() as c: devices=[dict(x) for x in c.execute("SELECT id,host FROM devices WHERE id IN (%s) AND enabled=1"%",".join("?"*len(ids)),ids)]
+  results=[]
+  with ThreadPoolExecutor(max_workers=4) as pool:
+   futures={pool.submit(transfer_to_device,x["host"],local):x for x in devices}
+   for future in as_completed(futures):
+    device=futures[future]
+    try:future.result();results.append({"id":device["id"],"ok":True})
+    except Exception as e:results.append({"id":device["id"],"ok":False,"error":str(e)})
+  job=uuid.uuid4().hex
+  with con() as c:c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)",(job,now(),user["username"],"distribute",safe_filename(local.name.split("-",1)[1]),"completed",json.dumps(results)))
+  audit(user,"dateiverteilung",ids,results);return respond(start,"200 OK",{"id":job,"results":results})
  d=body(env) if method=="POST" else {}
  if path=="/api/rooms" and method=="POST":
   protect(env,True)
