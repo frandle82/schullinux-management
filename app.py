@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """SchulLinux Management Center – sichere WSGI-Anwendung für Veyon 4.11.7."""
-import base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, sqlite3, ssl, subprocess, time, uuid, zipfile
+import socket, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, sqlite3, ssl, subprocess, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from http import cookies
@@ -42,7 +42,9 @@ def migrate(c):
  # Die reale 0.1-Datenbank verwendete name/hash statt username/password und keine numerische ID.
  if "id" not in ucols:
   c.execute("ALTER TABLE users ADD COLUMN id INTEGER")
-  c.execute("UPDATE users SET id=rowid WHERE id IS NULL")
+ c.execute("UPDATE users SET id=rowid WHERE id IS NULL")
+ c.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_id_unique ON users(id)")
+ c.execute("CREATE TRIGGER IF NOT EXISTS users_assign_id AFTER INSERT ON users WHEN NEW.id IS NULL BEGIN UPDATE users SET id=(SELECT COALESCE(MAX(id),0)+1 FROM users) WHERE rowid=NEW.rowid; END")
  if "username" not in ucols: c.execute("ALTER TABLE users ADD COLUMN username TEXT")
  if "password" not in ucols: c.execute("ALTER TABLE users ADD COLUMN password TEXT")
  if "name" in ucols: c.execute("UPDATE users SET username=name WHERE username IS NULL OR username=''" )
@@ -224,8 +226,8 @@ def api(env,start):
   with con() as c: devices=[dict(x) for x in c.execute("SELECT id,host FROM devices WHERE enabled=1")]
   def check(d):
    try:
-    v=Veyon(d["host"]); data=v.request("GET",f"hoststate/{d['host']}"); return d["id"],{"online":bool(data)}
-   except RuntimeError as e:return d["id"],{"online":False,"error":str(e)}
+    with socket.create_connection((d["host"],11100),timeout=2): return d["id"],{"online":True}
+   except OSError:return d["id"],{"online":False}
   results={}
   with ThreadPoolExecutor(max_workers=8) as pool:
    for future in as_completed([pool.submit(check,d) for d in devices]):
