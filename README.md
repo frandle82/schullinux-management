@@ -1,6 +1,6 @@
 # SchulLinux Management Center
 
-Version **0.2.2** behebt die CSP-konform ausgelieferte Weboberfläche für bestehende Debian-13-Installationen. SQLite, Nutzer, Räume, Geräte sowie Nginx-, TLS- und Veyon-Einstellungen bleiben erhalten.
+Version **0.3.3** enthält die geprüfte SFTP-Grundfunktion zur Dateiverteilung. SQLite, Nutzer, Räume, Geräte sowie Nginx-, TLS- und Veyon-Einstellungen bleiben erhalten.
 
 ## Installation
 
@@ -22,7 +22,7 @@ Die verwendeten API-Aufrufe entsprechen der Veyon-WebAPI: `POST/DELETE /api/v1/a
 Der vorhandene Deploy-Key-Launcher lädt ausschließlich signierte/benannte Release-Tags. Ein Update wird so ausgeführt:
 
 ```bash
-sudo schullinux-update v0.2.2
+sudo schullinux-update v0.3.3
 ```
 
 Der Installer installiert den Launcher nach `/usr/local/sbin/schullinux-update`. Existiert der bereits verwendete Deploy-Key `/root/.ssh/schullinux_github`, legt er außerdem den schreibgeschützten Checkout unter `/opt/schullinux-repository` an. Fehlt der Schlüssel, wird die Installation nicht unsicher umgangen; der Hinweis nennt die noch notwendige Bereitstellung.
@@ -36,6 +36,27 @@ python3 -m py_compile app.py manage.py
 python3 -m unittest -v tests/test_app.py
 SCHULLINUX_TEST_MODE=1 bash tests/test_update.sh
 ```
+
+## SFTP-Testclient für Dateiverteilung
+
+Auf jedem Xubuntu-Testclient den öffentlichen Schlüssel des Managementservers
+beispielsweise nach `/root/slmc-transfer.pub` kopieren und dann ausführen:
+
+```bash
+sudo bash /opt/schullinux/client/install-transfer-client.sh /root/slmc-transfer.pub
+```
+
+Das Skript richtet ausschließlich den Benutzer `slmc-transfer` für `internal-sftp`
+ein. Sein Schlüssel liegt in `/etc/ssh/authorized_keys/slmc-transfer`; die Datei
+gehört dem Transferkonto, damit `sshd` sie beim Schlüsseltest lesen kann. Das
+Elternverzeichnis bleibt root-kontrolliert. Passwortlogin, Terminal und
+Weiterleitungen bleiben deaktiviert. Die Ordner `unterricht` und `abgabe` im
+SFTP-Chroot werden einmal pro Minute mit `/home/schueler/Unterricht/` bzw.
+`/home/schueler/Abgabe/` synchronisiert.
+
+Der SFTP-Datentransfer wurde mit einem Xubuntu-Testclient praktisch geprüft.
+Die Verteilung über die Weboberfläche und das Einsammeln von Abgaben müssen vor
+einem produktiven Einsatz weiterhin mit echten Schülergeräten abgenommen werden.
 
 ## Erforderliche Praxistests
 

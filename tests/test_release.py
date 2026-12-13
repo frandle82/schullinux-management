@@ -6,7 +6,12 @@ class ReleaseTest(unittest.TestCase):
  def test_release_layout(self):
   for f in ('VERSION','app.py','manage.py','static/index.html','scripts/install.sh','scripts/update.sh','systemd/schullinux.service','nginx/schullinux.conf'):
    self.assertTrue((ROOT/f).is_file(),f)
-  self.assertEqual((ROOT/'VERSION').read_text().strip(),'0.3.2')
+  self.assertEqual((ROOT/'VERSION').read_text().strip(),'0.3.3')
+ def test_transfer_client_keeps_authorized_key_readable(self):
+  client=(ROOT/'client/install-transfer-client.sh').read_text()
+  self.assertIn('AuthorizedKeysFile /etc/ssh/authorized_keys/slmc-transfer',client)
+  self.assertIn('chown slmc-transfer:slmc-transfer /etc/ssh/authorized_keys/slmc-transfer',client)
+  self.assertIn('PasswordAuthentication no',client)
  def test_ui_has_required_controls(self):
   ui=(ROOT/'static/index.html').read_text()
   for text in ('/static/style.css','/static/app.js','Bildschirme aktualisieren','Sperren','Entsperren','Nachricht','Programm starten','Webseite öffnen','Neustarten','Herunterfahren','Alle auswählen'):
