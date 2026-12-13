@@ -31,6 +31,22 @@ class AppTest(unittest.TestCase):
     app.init_db(); cols=app.columns(app.con(),'users'); self.assertTrue({'id','username','password'}<=cols)
     status,_,payload=self.call('/api/login','POST',{'username':'altadmin','password':'AltesPasswort!123'}); self.assertEqual(status,'200 OK');self.assertEqual(payload['user']['role'],'administrator');self.assertEqual(app.con().execute('SELECT host FROM devices WHERE id=1').fetchone()[0],'10.1.1.195')
    finally: app.DB,app.DATA=old_db,old_data
+ def test_legacy_insert_assigns_id(self):
+  old_db,old_data=app.DB,app.DATA
+  with tempfile.TemporaryDirectory() as directory:
+   try:
+    app.DATA=Path(directory); app.DB=Path(directory)/'db.sqlite'
+    with app.con() as c:
+     c.execute('CREATE TABLE users(name TEXT PRIMARY KEY,hash TEXT,role TEXT,id INTEGER,username TEXT,password TEXT)')
+     c.execute("INSERT INTO users(name,id,username,role) VALUES('old',1,'old','admin')")
+    app.init_db()
+    with app.con() as c:
+     c.execute("INSERT INTO users(username,password,role) VALUES(?,?,?)",('new',app.password_hash('Testpasswort123!'),'administrator'))
+     self.assertIsNotNone(c.execute("SELECT id FROM users WHERE username='new'").fetchone()[0])
+    self.assertEqual(self.call('/api/login','POST',{'username':'new','password':'Testpasswort123!'})[0],'200 OK')
+   finally: app.DB,app.DATA=old_db,old_data
+ def test_status_requires_login(self):
+  self.assertNotEqual(self.call('/api/devices/status')[0],'200 OK')
  def test_host_validation(self):
   self.assertRaises(ValueError,app.host,'bad host!')
  def test_collect_creates_authenticated_zip(self):
