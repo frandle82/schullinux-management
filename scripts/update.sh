@@ -26,12 +26,13 @@ restore() {
  [[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { systemctl daemon-reload; systemctl start schullinux; }
  exit 1
 }
-trap restore ERR
 [[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || systemctl stop schullinux
+trap '[[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || systemctl start schullinux' ERR
 cp -a "$APP_DIR" "$backup/code"
 cp -a "$DATA_DIR" "$backup/data"
 mkdir -p "$backup/systemd"
 [[ -f "$UNIT_FILE" ]] && cp -a "$UNIT_FILE" "$backup/systemd/schullinux.service"
+trap restore ERR
 # Nur Anwendung und Service-Unit werden aktualisiert. Vorhandene Nginx-/TLS-Konfiguration bleibt unverändert.
 install -d -m 755 "$APP_DIR/static"
 install -m 644 app.py manage.py VERSION "$APP_DIR/"
@@ -40,7 +41,12 @@ install -d -m 755 "$APP_DIR/client"
 install -m 755 client/install-transfer-client.sh "$APP_DIR/client/install-transfer-client.sh"
 install -m 644 systemd/schullinux.service "$UNIT_FILE"
 [[ ${SCHULLINUX_FORCE_FAIL_AFTER_COPY:-0} != 1 ]]
-SCHULLINUX_DATA_DIR="$DATA_DIR" SCHULLINUX_DB="$DATA_DIR/db.sqlite" python3 "$APP_DIR/manage.py" migrate
+if [[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]]; then
+ SCHULLINUX_DATA_DIR="$DATA_DIR" SCHULLINUX_DB="$DATA_DIR/db.sqlite" python3 "$APP_DIR/manage.py" migrate
+else
+ chown -R schullinux:schullinux "$DATA_DIR"
+ runuser -u schullinux -- env SCHULLINUX_DATA_DIR="$DATA_DIR" SCHULLINUX_DB="$DATA_DIR/db.sqlite" python3 "$APP_DIR/manage.py" migrate
+fi
 if [[ ${SCHULLINUX_TEST_MODE:-0} != 1 ]]; then
  systemctl daemon-reload
  systemctl start schullinux
