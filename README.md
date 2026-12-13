@@ -1,6 +1,6 @@
 # SchulLinux Management Center
 
-Version **0.3.3** enthält die geprüfte SFTP-Grundfunktion zur Dateiverteilung. SQLite, Nutzer, Räume, Geräte sowie Nginx-, TLS- und Veyon-Einstellungen bleiben erhalten.
+Version **0.3.4** enthält die geprüfte SFTP-Grundfunktion zur Dateiverteilung. SQLite, Nutzer, Räume, Geräte sowie Nginx-, TLS- und Veyon-Einstellungen bleiben erhalten.
 
 ## Installation
 
@@ -22,7 +22,7 @@ Die verwendeten API-Aufrufe entsprechen der Veyon-WebAPI: `POST/DELETE /api/v1/a
 Der vorhandene Deploy-Key-Launcher lädt ausschließlich signierte/benannte Release-Tags. Ein Update wird so ausgeführt:
 
 ```bash
-sudo schullinux-update v0.3.3
+sudo schullinux-update v0.3.4
 ```
 
 Der Installer installiert den Launcher nach `/usr/local/sbin/schullinux-update`. Existiert der bereits verwendete Deploy-Key `/root/.ssh/schullinux_github`, legt er außerdem den schreibgeschützten Checkout unter `/opt/schullinux-repository` an. Fehlt der Schlüssel, wird die Installation nicht unsicher umgangen; der Hinweis nennt die noch notwendige Bereitstellung.

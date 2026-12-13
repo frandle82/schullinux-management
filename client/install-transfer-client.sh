@@ -21,7 +21,7 @@ chown -R schueler:schueler /home/schueler/Unterricht /home/schueler/Abgabe
 install -d -m 755 -o root -g root /etc/ssh/authorized_keys
 if [[ -n "$key_file" ]]; then
  install -m 600 -o slmc-transfer -g slmc-transfer "$key_file" /etc/ssh/authorized_keys/slmc-transfer
-else
+elif [[ ! -e /etc/ssh/authorized_keys/slmc-transfer ]]; then
  install -m 600 -o slmc-transfer -g slmc-transfer /dev/null /etc/ssh/authorized_keys/slmc-transfer
 fi
 # sshd prüft diese Datei mit den Rechten des Transferkontos. Daher muss sie
@@ -63,7 +63,7 @@ systemctl enable --now schullinux-transfer-sync.timer
 sshd -t
 systemctl reload ssh
 if [[ -z "$key_file" ]]; then
- echo 'Öffentlichen Management-Schlüssel installieren: sudo install -m 600 -o slmc-transfer -g slmc-transfer KEYDATEI /etc/ssh/authorized_keys/slmc-transfer'
+ echo 'Vorhandener Schlüssel wurde beibehalten. Für eine Ersteinrichtung: sudo install -m 600 -o slmc-transfer -g slmc-transfer KEYDATEI /etc/ssh/authorized_keys/slmc-transfer'
 else
  echo 'SFTP-Transferkonto und Schlüsselzugang eingerichtet.'
 fi
