@@ -27,6 +27,8 @@ sudo bash setup.sh veyon
 sudo bash setup.sh wine
 sudo bash setup.sh localsend /pfad/LocalSend.deb
 ```
+Das Modul basis fragt das gemeinsame Schülerpasswort verdeckt zweimal ab. Für bestehende Clients genügt sudo bash setup.sh passwort. Das vereinbarte Passwort wird nicht in Git gespeichert. Die bestehende Sitzung bleibt erhalten; die lokale Bildschirmsperre kann mit dem Schülerpasswort aufgehoben werden. Autologin und Veyon-Sperre sind davon unabhängig. Schülerkonto ohne sudo belassen.
+
 Paketnamen auf Zielversion prüfen; keine erzwungenen Paketüberschreibungen. JavaEditor/GuiPy und IoStick-Ersatz separat testen. Als schueler im grafischen Terminal bash desktop.sh starten. XFCE-Leiste unten, Whisker-Menü links, Fensterknöpfe, Status und Uhr rechts. Optional sudo bash panel-sperre.sh (betrifft auch Admin). LocalSend eindeutiger Gerätename, Empfangsbestätigung, Verschlüsselung, kein Auto-Accept. Veyon Configurator: nur öffentlichen users-Schlüssel importieren; TCP 11100 nur vom berechtigten Server/Lehrer zulassen, Demo-Port 11400 bei Bedarf; LocalSend 53317 TCP/UDP nur im erlaubten Netz. Keine pauschalen Firewallfreigaben. Testclient 10.1.1.195 im Management Center registrieren.
 
 ## Profilreset (destruktiv)
