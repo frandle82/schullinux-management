@@ -16,8 +16,10 @@ install -d -m 750 -o slmc-transfer -g slmc-transfer /srv/schullinux-transfer/unt
  useradd --system --home /srv/schullinux-transfer --shell /usr/sbin/nologin slmc-transfer
  install -d -m 750 -o slmc-transfer -g slmc-transfer /srv/schullinux-transfer/unterricht /srv/schullinux-transfer/abgabe
 }
+[[ ! -L /home/schueler && ! -L /home/schueler/Unterricht && ! -L /home/schueler/Abgabe ]] || { echo "Unsichere Verzeichnisse"; exit 1; }
+! pgrep -u schueler >/dev/null || { echo "Schüler vor Installation abmelden"; exit 1; }
 install -d -m 755 /home/schueler/Unterricht /home/schueler/Abgabe
-chown -R schueler:schueler /home/schueler/Unterricht /home/schueler/Abgabe
+chown -h schueler:schueler /home/schueler/Unterricht /home/schueler/Abgabe
 install -d -m 755 -o root -g root /etc/ssh/authorized_keys
 if [[ -n "$key_file" ]]; then
  install -m 600 -o slmc-transfer -g slmc-transfer "$key_file" /etc/ssh/authorized_keys/slmc-transfer
@@ -28,12 +30,54 @@ fi
 # diesem Konto gehören, während das Elternverzeichnis root-kontrolliert bleibt.
 chown slmc-transfer:slmc-transfer /etc/ssh/authorized_keys/slmc-transfer
 chmod 600 /etc/ssh/authorized_keys/slmc-transfer
+install -d -m 755 /usr/local/libexec
 cat >/usr/local/libexec/schullinux-transfer-sync <<'EOF'
-#!/bin/bash
-set -Eeuo pipefail
-install -d -m 755 /home/schueler/Unterricht /home/schueler/Abgabe
-find /srv/schullinux-transfer/unterricht -maxdepth 1 -type f -print0 | while IFS= read -r -d '' f; do install -m 640 -o schueler -g schueler "$f" "/home/schueler/Unterricht/$(basename "$f")"; done
-find /home/schueler/Abgabe -maxdepth 1 -type f -print0 | while IFS= read -r -d '' f; do install -m 640 -o slmc-transfer -g slmc-transfer "$f" "/srv/schullinux-transfer/abgabe/$(basename "$f")"; done
+#!/usr/bin/python3
+# Open directories and files without following symlinks. Never write through
+# an existing destination inode; publish a new file by atomic rename.
+import os, stat, pwd, secrets, shutil, fcntl
+def directory(path):
+    fd=os.open("/",os.O_RDONLY|os.O_DIRECTORY)
+    try:
+        for part in path.strip("/").split("/"):
+            nxt=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
+            os.close(fd); fd=nxt
+        return fd
+    except BaseException:
+        os.close(fd); raise
+def copy(src,dst,owner):
+    a=directory(src); b=directory(dst)
+    try:
+        for name in os.listdir(a):
+            if name.startswith("."): continue
+            try:
+                fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=a)
+            except OSError: continue
+            with os.fdopen(fd,"rb") as inp:
+                st=os.fstat(inp.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_size>100*1024*1024: continue
+                tmp=".sync-"+secrets.token_hex(16)
+                try:
+                    out=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=b)
+                    with os.fdopen(out,"wb") as target:
+                        remaining=st.st_size
+                        while remaining:
+                            chunk=inp.read(min(remaining,1048576))
+                            if not chunk: break
+                            target.write(chunk); remaining-=len(chunk)
+                        if remaining: continue
+                        os.fchown(target.fileno(),owner.pw_uid,owner.pw_gid)
+                        os.fchmod(target.fileno(),0o640)
+                    os.replace(tmp,name,src_dir_fd=b,dst_dir_fd=b)
+                finally:
+                    try: os.unlink(tmp,dir_fd=b)
+                    except FileNotFoundError: pass
+    finally:
+        os.close(a); os.close(b)
+with open("/run/lock/schullinux-transfer.lock","a") as lock:
+    fcntl.flock(lock,fcntl.LOCK_EX)
+    copy("/srv/schullinux-transfer/unterricht","/home/schueler/Unterricht",pwd.getpwnam("schueler"))
+    copy("/home/schueler/Abgabe","/srv/schullinux-transfer/abgabe",pwd.getpwnam("slmc-transfer"))
 EOF
 chmod 750 /usr/local/libexec/schullinux-transfer-sync
 cat >/etc/systemd/system/schullinux-transfer-sync.service <<'EOF'
@@ -54,9 +98,11 @@ Match User slmc-transfer
   ForceCommand internal-sftp
   AuthorizedKeysFile /etc/ssh/authorized_keys/slmc-transfer
   PasswordAuthentication no
+  DisableForwarding yes
   AllowTcpForwarding no
   X11Forwarding no
   PermitTTY no
+Match all
 EOF
 systemctl daemon-reload
 systemctl enable --now schullinux-transfer-sync.timer
