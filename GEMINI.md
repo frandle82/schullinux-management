@@ -1,0 +1,2 @@
+# Gemini / Antigravity
+Read AGENTS.md and docs/HANDOVER.md before editing. Follow the same safety, worktree, testing and release rules as Claude Code. Use .agent/skills when supported; otherwise read the corresponding .claude/skills/SKILL.md files directly. Never assume Claude-specific tools or model routing are available.
