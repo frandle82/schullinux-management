@@ -1,0 +1,4 @@
+# Architektur
+Browser HTTPS :8443 → Nginx → WSGI 127.0.0.1:8000 → SQLite und zentrale Veyon-WebAPI http://127.0.0.1:11080/api/v1 → Client Veyon TCP 11100. Veyon-Authentifizierung über authentication/{host}, Schlüssel users, Connection-Uid; bewährte Wartezeiten nicht ohne Praxistest ändern.
+SFTP: dedizierter Transferbenutzer, Chroot, strikte Hostkey-Prüfung; Synchronisation zum Schülerprofil separat. Root-Synchronisation über schülerbeschreibbare Pfade ist ein offenes Sicherheitsrisiko. Profile vor LightDM zurücksetzen; Abgaben-Lebenszyklus ausdrücklich definieren.
+Server: /opt/schullinux, /var/lib/schullinux/db.sqlite, /etc/schullinux/tls.crt und tls.key. Keine Schlüsselbytes in Git.
