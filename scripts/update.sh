@@ -4,7 +4,7 @@ set -Eeuo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 [[ $EUID == 0 || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Als root ausführen'; exit 1; }
 cd "$(dirname "$0")/.."
-[[ "$(cat VERSION)" == "0.5.0-rc.2" ]] || { echo 'Dieses Update ist ausschließlich für 0.5.0-rc.2'; exit 1; }
+[[ "$(cat VERSION)" == "0.5.0-rc.3" ]] || { echo 'Dieses Update ist ausschließlich für 0.5.0-rc.3'; exit 1; }
 [[ -f app.py && -f manage.py && -f static/index.html && -f static/style.css && -f static/app.js && -f client/install-transfer-client.sh && -f systemd/schullinux.service && -f scripts/schullinux-update ]] || { echo 'Release unvollständig'; exit 1; }
 APP_DIR=${SCHULLINUX_APP_DIR:-/opt/schullinux}
 DATA_DIR=${SCHULLINUX_DATA_DIR:-/var/lib/schullinux}
@@ -64,10 +64,10 @@ if [[ ${SCHULLINUX_TEST_MODE:-0} != 1 ]]; then
  systemctl start schullinux
  ok=0
  for i in {1..20}; do
-  if systemctl is-active --quiet schullinux && curl -fsS --max-time 2 http://127.0.0.1:8000/api/health | grep -q '0.5.0-rc.2'; then ok=1; break; fi
+  if systemctl is-active --quiet schullinux && curl -fsS --max-time 2 http://127.0.0.1:8000/api/health | grep -q '0.5.0-rc.3'; then ok=1; break; fi
   sleep 1
  done
  [[ $ok == 1 ]]
 fi
 trap - ERR
-echo "Update 0.5.0-rc.2 erfolgreich. Sicherung: $backup"
+echo "Update 0.5.0-rc.3 erfolgreich. Sicherung: $backup"
