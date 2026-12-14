@@ -1,0 +1,13 @@
+# Änderungsprotokoll
+
+## v0.5.0-rc.1
+
+- Live-Bildschirmdialog per Doppelklick oder Gerätekarte, Vollbild und Einzel-Screenshot.
+- ZIP-Download für bis zu 50 ausgewählte Bildschirmbilder mit begrenzter Parallelität und Audit-Eintrag.
+- Einstellbare Aktualisierung (5, 10, 15, 30, 60 Sekunden); nur sichtbare Vorschauen werden aktualisiert.
+- Tatsächlicher Veyon-Dienststatus über Port 11100 und Rücksicht auf Raumfilter.
+- Keine browserbasierte Fernsteuerung: Veyon 4.11.7 WebAPI stellt dafür keine dokumentierte, sichere Eingabe-Schnittstelle bereit.
+
+## Bekannte Einschränkung
+
+Maus- und Tastatureingaben werden bewusst nicht simuliert. Für Fernsteuerung ist der native Veyon Master zu verwenden, bis eine offiziell dokumentierte und abgesicherte Veyon-WebAPI existiert.

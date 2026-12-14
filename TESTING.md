@@ -1,6 +1,6 @@
-# Testprotokoll v0.4.1-rc.1
+# Testprotokoll v0.5.0-rc.1
 
-Stand: 13. Dezember 2026. Dieses Dokument beschreibt den Teststatus des
+Stand: 14. Dezember 2026. Dieses Dokument beschreibt den Teststatus des
 Release-Candidates; es ist keine Freigabe als Produktivversion.
 
 ## Automatisiert erfolgreich
@@ -8,13 +8,14 @@ Release-Candidates; es ist keine Freigabe als Produktivversion.
 `bash scripts/test.sh` prüft:
 
 - Python-Syntax von Backend und Verwaltungswerkzeug;
-- 12 Backend-, Migrations-, Sicherheits- und Release-Tests;
+- 16 Backend-, Migrations-, Sicherheits- und Release-Tests;
 - CSP- und MIME-Header für externe CSS- und JavaScript-Dateien;
 - CSRF-Schutz der Dateisammlung sowie Zugriffsschutz auf fremde ZIP-Archive;
 - Migrationspfad einer 0.1-Datenbank mit `name`/`hash` und Gerätefeld `ip`;
 - Update-Kompatibilität, Daten-/Raumerhalt und automatischen Rollback,
   einschließlich neu angelegter Anwendungsdateien und des Update-Launchers;
 - Chromium-Browsertest für Anmeldung, Geräteauswahl und Dateiverwaltung;
+- Live-Dialog-, Screenshot- und ZIP-Regressionstests mit simulierten Geräten;
 - Syntax der Debian-/Updater-/Xubuntu-Skripte.
 
 ## Kompatibilitätsprüfung
@@ -28,6 +29,8 @@ Release-Candidates; es ist keine Freigabe als Produktivversion.
   `http://127.0.0.1:11080/api/v1`, `authentication/{host}`, den unveränderten
   Endpunkt `framebuffer`, `Connection-Uid` und Feature-Aufrufe. Ohne eine
   laufende Veyon-Instanz ist kein automatisierter Live-Integrationstest möglich.
+  Die dokumentierte WebAPI bietet keine sichere browserbasierte Eingabe- oder
+  Fernsteuerungsschnittstelle; daher wird Fernsteuerung nicht vorgetäuscht.
 
 ## Erforderliche Praxisabnahme
 
@@ -41,7 +44,7 @@ werden vom Update nicht verändert.
 ## Installation des Release-Candidates
 
 ```bash
-sudo schullinux-update v0.4.1-rc.1
+sudo schullinux-update v0.5.0-rc.1
 ```
 
 Das Update legt vor Änderungen eine Sicherung unter `/var/backups/schullinux-*`
