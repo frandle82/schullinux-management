@@ -1,0 +1,3 @@
+# Releases
+Phase 1: exakte stabile Version, Repo/HEAD/Worktree prüfen, Versionsstellen und Changelog abgleichen, Tests und Migration/Rollback prüfen, PR und CI nur mit Freigabe. Bericht mit SHA, Ergebnissen und offenen Praxistests. Kein Tag, keine Veröffentlichung.
+Phase 2: nur nach explizitem Auftrag für exakt diese Version und praktischer Abnahme des identischen main-SHA. Keine Tags überschreiben. Automatisierter Publish-Workflow ist noch nicht eingerichtet; bis dahin Veröffentlichung blockieren und fehlende Infrastruktur melden. Keine manuelle Umgehung. Serverupdate ist separate Freigabe.
