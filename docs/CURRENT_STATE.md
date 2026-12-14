@@ -1,0 +1,3 @@
+# Stand 0.4.0
+Main: Basissteuerung, Live-Vorschau, Datei-Upload/Verteilung/ZIP-Abholung, Inventar-API. Admin-Oberflächen unvollständig. Online-Anzeige und Raumauswahl fehlerhaft; Installer-Konfiguration widerspricht Bestandsinstallation; SFTP-Sync benötigt Sicherheitsreview.
+Separater Zweig stabilisierung-0.4.1 enthält erste ungetestete Änderungen an app.py und static/app.js. Nicht als freigegeben behandeln. Keine aktuelle praktische Abnahme durch diese Dokumentationsänderung.
