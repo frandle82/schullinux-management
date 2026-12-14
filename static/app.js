@@ -18,7 +18,8 @@ function renderTransferDevices(){
 }
 async function load(){try{const data=await api("/api/inventory");devices=data.devices;for(const id of [...selectedIds])if(!devices.some(d=>Number(d.id)===id))selectedIds.delete(id);for(const select of [$("#room-filter"),$("#transfer-room-filter")]){const before=select.value;select.replaceChildren(new Option("Alle Räume",""));data.rooms.forEach(r=>select.add(new Option(text(r.name),r.id)));select.value=before;}render();renderTransferDevices();}catch(e){message(e.message,true);}}
 async function screenBlob(id){const r=await fetch(screenUrl(id),{headers:{"X-CSRF-Token":csrf},cache:"no-store",credentials:"same-origin"});if(!r.ok){let detail="Bildschirmabruf fehlgeschlagen (HTTP "+r.status+")";try{detail=(await r.json()).error||detail;}catch(_){}throw Error(detail);}return r.blob();}
-async function setPreview(image,id){try{const old=image.dataset.objectUrl;const url=URL.createObjectURL(await screenBlob(id));image.dataset.objectUrl=url;image.src=url;if(old)URL.revokeObjectURL(old);}catch(e){image.removeAttribute("src");message(e.message,true);}}
+function imageDataUrl(blob){return new Promise((ok,no)=>{const reader=new FileReader();reader.onload=()=>ok(reader.result);reader.onerror=()=>no(reader.error);reader.readAsDataURL(blob);});}
+async function setPreview(image,id){try{image.src=await imageDataUrl(await screenBlob(id));}catch(e){image.removeAttribute("src");message(e.message,true);}}
 function refreshScreens(){if(document.hidden||$("#dashboard").classList.contains("hidden")||$("#live-dialog").open)return;document.querySelectorAll("img[data-id]").forEach(i=>setPreview(i,i.dataset.id));message("Bildschirmvorschauen aktualisiert");}
 async function refreshStatus(){try{const r=await api("/api/devices/status");for(const d of devices)d.online=r.devices[d.id]?.online;for(const img of document.querySelectorAll("img[data-id]")){const d=devices.find(x=>String(x.id)===img.dataset.id);const badge=img.parentElement.querySelector(".badge");if(d&&badge)badge.textContent=d.enabled?(d.online===true?"● Online":d.online===false?"○ Nicht erreichbar":"? Unbekannt"):"○ Deaktiviert";}$("#metric-online").textContent=devices.filter(x=>x.enabled&&x.online===true).length;}catch(e){message("Statusabfrage: "+e.message,true);}}
 function autoRefresh(){clearInterval(timer);if($("#auto-refresh").checked)timer=setInterval(()=>{refreshScreens();refreshStatus();},Number($("#refresh-interval").value)*1000);}
@@ -37,7 +38,7 @@ $("#upload-files").addEventListener("change",e=>receiveFiles(e.target.files));$(
 
 let liveDevice=null,liveTimer=null,liveBusy=false;
 function screenUrl(id){return "/api/devices/"+encodeURIComponent(id)+"/screen?t="+Date.now();}
-async function liveRefresh(){if(!liveDevice||liveBusy)return;liveBusy=true;const image=$("#live-image");try{const old=image.dataset.objectUrl;const url=URL.createObjectURL(await screenBlob(liveDevice.id));image.dataset.objectUrl=url;image.src=url;if(old)URL.revokeObjectURL(old);$("#live-error").textContent="";}catch(e){$("#live-error").textContent=e.message;}finally{liveBusy=false;}}
+async function liveRefresh(){if(!liveDevice||liveBusy)return;liveBusy=true;const image=$("#live-image");try{image.src=await imageDataUrl(await screenBlob(liveDevice.id));$("#live-error").textContent="";}catch(e){$("#live-error").textContent=e.message;}finally{liveBusy=false;}}
 function openLive(d){liveDevice=d;$("#live-title").textContent=d.name;$("#live-dialog").showModal();liveRefresh();liveTimer=setInterval(liveRefresh,5000);}
 $("#live-close").addEventListener("click",()=>$("#live-dialog").close());
 $("#live-dialog").addEventListener("close",()=>{clearInterval(liveTimer);liveDevice=null;liveBusy=false;$("#live-image").removeAttribute("src");});
