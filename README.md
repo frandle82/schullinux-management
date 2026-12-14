@@ -2,6 +2,18 @@
 
 Version **0.4.0** ergänzt eine bedienbare Dateiverwaltung: Mehrfach-Upload mit Drag-and-drop, Auswahl von Geräten und Räumen, SFTP-Verteilung sowie Einsammeln der Abgaben in einem ZIP-Archiv. SQLite, Nutzer, Räume, Geräte sowie Nginx-, TLS- und Veyon-Einstellungen bleiben erhalten.
 
+## Entwicklung mit Claude Code und Antigravity
+
+```bash
+git clone https://github.com/frandle82/schullinux-management.git
+cd schullinux-management
+git status --short --branch
+```
+
+Privates Repository: GitHub-Anmeldung mit Entwicklungsberechtigung erforderlich. Produktions-Deploy-Key nicht verwenden. Ordner in Antigravity öffnen oder im Terminal `claude` starten. Einstieg: [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [GEMINI.md](GEMINI.md), [Übergabe](docs/HANDOVER.md). Graphify optional separat einrichten. Stabilisierung-Zweig vor Weiterarbeit mit main abgleichen. Keine Produktionsinstallation aus dem Entwicklungscheckout.
+
+**Sicherheitshinweis:** Neuinstaller und SFTP-Synchronisation haben offene Risiken (siehe deployment/README.md und docs/CURRENT_STATE.md). Keine Produktionsfreigabe. Eine kryptografische Signaturprüfung des Release-Launchers ist nicht bestätigt.
+
 ## Installation
 
 Auf dem Managementserver das freigegebene Release entpacken und als root ausführen:
@@ -19,7 +31,7 @@ Die verwendeten API-Aufrufe entsprechen der Veyon-WebAPI: `POST/DELETE /api/v1/a
 
 ## Update und Rollback
 
-Der vorhandene Deploy-Key-Launcher lädt ausschließlich signierte/benannte Release-Tags. Ein Update wird so ausgeführt:
+Der vorhandene Deploy-Key-Launcher lädt benannte Release-Tags. Ein Update wird so ausgeführt:
 
 ```bash
 sudo schullinux-update v0.4.0
