@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from wsgiref.util import FileWrapper
 
-VERSION="0.5.0-rc.1"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.5.0-rc.2"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None)}
@@ -342,7 +342,7 @@ def api(env,start):
   audit(u,act,ids,result);return respond(start,"200 OK",{"results":result})
  m=re.fullmatch(r"/api/devices/(\d+)/screen",path)
  if m and method=="GET":
-  if not current(env):raise PermissionError("Anmeldung erforderlich")
+  protect(env)
   with con() as c:x=c.execute("SELECT * FROM devices WHERE id=? AND enabled=1",(m.group(1),)).fetchone()
   if not x:return respond(start,"404 Not Found",{"error":"Gerät nicht gefunden"})
   try:raw=veyon(x["host"],screen=True)

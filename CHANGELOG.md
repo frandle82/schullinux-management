@@ -1,5 +1,11 @@
 # Änderungsprotokoll
 
+## v0.5.0-rc.2
+
+- Korrigiert den Live-Bildabruf hinter HTTPS: Bildschirmbilder werden jetzt
+  per authentifiziertem `fetch` mit CSRF-Header geladen, nicht mehr über ein
+  nicht authentifiziertes `<img>`-Element.
+
 ## v0.5.0-rc.1
 
 - Live-Bildschirmdialog per Doppelklick oder Gerätekarte, Vollbild und Einzel-Screenshot.
