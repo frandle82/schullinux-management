@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """SchulLinux Management Center – sichere WSGI-Anwendung für Veyon 4.11.7."""
-import socket, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, sqlite3, ssl, subprocess, time, uuid, zipfile
+import tempfile, socket, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, sqlite3, ssl, subprocess, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from http import cookies
@@ -217,10 +217,40 @@ def api(env,start):
    with con() as c:c.execute("DELETE FROM sessions WHERE token=?",(token.value,))
   return respond(start,"200 OK",{"ok":True},[("Set-Cookie",session_cookie("",0))])
  if path=="/api/me":
-  u=current(env);return respond(start,"200 OK",{"user":dict(u) if u else None})
+  u=current(env);return respond(start,"200 OK",{"user":{"username":u["username"],"role":u["role"]} if u else None})
  if path=="/api/inventory" and method=="GET":
   if not current(env):raise PermissionError("Anmeldung erforderlich")
   with con() as c:return respond(start,"200 OK",{"rooms":[dict(x) for x in c.execute("SELECT * FROM rooms ORDER BY name")],"devices":[dict(x) for x in c.execute("SELECT d.*,r.name room FROM devices d LEFT JOIN rooms r ON r.id=d.room_id ORDER BY room,name")]})
+ if path=="/api/screenshots" and method=="POST":
+  user=protect(env); ids=device_ids(body(env).get("device_ids",[]))
+  if not ids or len(ids)>50:raise ValueError("1 bis 50 Geräte auswählen")
+  devices=selected_devices(ids)
+  if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")
+  archive=tempfile.TemporaryFile()
+  errors=[]
+  def capture(d):
+   raw=veyon(d["host"],screen=True); kind=image_type(raw)
+   if not kind or len(raw)>20*1024*1024:raise RuntimeError("Ungültiges Bildschirmformat")
+   return raw,kind
+  try:
+   with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_STORED) as z:
+    with ThreadPoolExecutor(max_workers=4) as pool:
+     for offset in range(0,len(devices),4):
+      futures={pool.submit(capture,d):d for d in devices[offset:offset+4]}
+      for future in as_completed(futures):
+       d=futures[future]
+       try:
+        raw,kind=future.result()
+        filename=re.sub(r"[^a-zA-Z0-9_-]","_",d["name"])[:80]
+        z.writestr(f"{d['id']}-{filename}.{kind}",raw)
+       except Exception:errors.append({"id":d["id"],"name":d["name"],"error":"Bildschirm nicht verfügbar"})
+    z.writestr("Ergebnis.json",json.dumps({"errors":errors},ensure_ascii=False))
+   audit(user,"screenshots",ids,{"errors":errors})
+   size=archive.tell();archive.seek(0)
+   start("200 OK",[("Content-Type","application/zip"),("Content-Length",str(size)),("Content-Disposition",'attachment; filename="SchulLinux-Screenshots.zip"'),("Cache-Control","no-store")])
+   return FileWrapper(archive,65536)
+  except BaseException:
+   archive.close();raise
  if path=="/api/devices/status" and method=="GET":
   if not current(env):raise PermissionError("Anmeldung erforderlich")
   with con() as c: devices=[dict(x) for x in c.execute("SELECT id,host FROM devices WHERE enabled=1")]
