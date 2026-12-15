@@ -2,6 +2,12 @@
 
 ## Unveröffentlicht
 
+- Neue Dashboard-Aktionen: Eingaben sperren/freigeben, angemeldeten Benutzer abmelden (mit Bestätigung), Geräte per Wake-on-LAN einschalten und angemeldete Benutzer anzeigen. Die Veyon-UUIDs stammen aus dem Quellcode 4.11.7; die Wirkung von Eingabesperre und Abmelden über die WebAPI ist noch am echten Client zu bestätigen.
+- Geräte erhalten eine optionale MAC-Adresse (additive Migration, Spalte `mac`). Wake-on-LAN sendet das Magic Packet vom Server (Konfiguration `wol_broadcast`, `wol_port` in `veyon.json`), da die Veyon-WebAPI ohne MAC-Adresse nichts senden kann.
+- Protokoll-Ansicht für Administratoren (`GET /api/audit`) mit Filter und Limit.
+- Jeder Benutzer kann das eigene Passwort ändern (`POST /api/me/password`); andere Sitzungen des Kontos werden beendet.
+- Der Rollback-Testhaken in `scripts/update.sh` löst jetzt auch unter macOS-Bash 3.2 den Fehler-Trap aus.
+
 ## v0.5.0
 
 - Echter Online-Status in der Oberfläche (20-Sekunden-Abfrage, Online/Offline/Deaktiviert), „Ohne Raum“-Filter, raumbezogene Auswahl.

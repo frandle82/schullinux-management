@@ -53,7 +53,7 @@ for f in install-maintenance-client.sh schullinux-maint schullinux-maint-gate; d
 install -m 644 systemd/schullinux.service "$UNIT_FILE"
 install -d -m 755 "$(dirname "$UPDATER_BIN")"
 install -m 755 scripts/schullinux-update "$UPDATER_BIN"
-[[ ${SCHULLINUX_FORCE_FAIL_AFTER_COPY:-0} != 1 ]]
+[[ ${SCHULLINUX_FORCE_FAIL_AFTER_COPY:-0} != 1 ]] || false # Testhaken; "|| false" löst auch in Bash 3.2 (macOS) den ERR-Trap aus
 if [[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]]; then
  SCHULLINUX_DATA_DIR="$DATA_DIR" SCHULLINUX_DB="$DATA_DIR/db.sqlite" python3 "$APP_DIR/manage.py" migrate
 else

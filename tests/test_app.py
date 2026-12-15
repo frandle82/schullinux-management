@@ -7,8 +7,8 @@ class AppTest(unittest.TestCase):
  @classmethod
  def setUpClass(cls): app.init_db()
  def call(self,path,method='GET',data=None,headers={}):
-  raw=json.dumps(data or {}).encode(); result=[]
-  env={'REQUEST_METHOD':method,'PATH_INFO':path,'CONTENT_LENGTH':str(len(raw)),'wsgi.input':io.BytesIO(raw),'HTTP_COOKIE':headers.get('Cookie',''),'HTTP_X_CSRF_TOKEN':headers.get('X-CSRF-Token','')}
+  raw=json.dumps(data or {}).encode(); result=[]; path,_,query=path.partition('?')
+  env={'REQUEST_METHOD':method,'PATH_INFO':path,'QUERY_STRING':query,'CONTENT_LENGTH':str(len(raw)),'wsgi.input':io.BytesIO(raw),'HTTP_COOKIE':headers.get('Cookie',''),'HTTP_X_CSRF_TOKEN':headers.get('X-CSRF-Token','')}
   response=app.application(env,lambda status,h:result.extend([status,h]));out=b''.join(response)
   close=getattr(response,'close',None)
   if close:close()
@@ -248,4 +248,86 @@ class AppTest(unittest.TestCase):
    for bad in ('rm -rf /','status;id','','STATUS'):self.assertRaises(ValueError,app.maint_ssh,'pc1.local',bad)
    R.stdout=b'kein json';self.assertRaises(RuntimeError,app.maint_ssh,'pc1.local','status')
   finally: app.MAINT_CFG,app.subprocess.run=old_cfg,old_run
+ def test_own_password_change_and_audit_view(self):
+  head=self.admin_session()
+  with app.con() as c:c.execute("INSERT OR IGNORE INTO users(username,password,role,created_at) VALUES(?,?,?,?)",('lehrer-pw',app.password_hash('AltesLehrerPasswort1'),'lehrkraft',app.now()))
+  login=lambda pw:self.call('/api/login','POST',{'username':'lehrer-pw','password':pw})
+  _,h1,l1=login('AltesLehrerPasswort1');t1={'Cookie':h1['Set-Cookie'],'X-CSRF-Token':l1['csrf']}
+  _,h2,l2=login('AltesLehrerPasswort1');t2={'Cookie':h2['Set-Cookie'],'X-CSRF-Token':l2['csrf']}
+  url='/api/me/password'
+  self.assertEqual(self.call(url,'POST',{'current_password':'x','new_password':'NeuesLehrerPasswort2'})[0],'403 Forbidden')
+  self.assertEqual(self.call(url,'POST',{'current_password':'AltesLehrerPasswort1','new_password':'NeuesLehrerPasswort2'},{'Cookie':t1['Cookie']})[0],'403 Forbidden')
+  self.assertEqual(self.call(url,'POST',{'current_password':'falsch','new_password':'NeuesLehrerPasswort2'},t1)[0],'403 Forbidden')
+  self.assertEqual(self.call(url,'POST',{'current_password':'AltesLehrerPasswort1','new_password':'kurz'},t1)[0],'400 Bad Request')
+  self.assertEqual(self.call(url,'POST',{'current_password':'AltesLehrerPasswort1','new_password':'AltesLehrerPasswort1'},t1)[0],'400 Bad Request')
+  self.assertEqual(self.call(url,'POST',{'current_password':1,'new_password':'NeuesLehrerPasswort2'},t1)[0],'400 Bad Request')
+  status,h3,r3=self.call(url,'POST',{'current_password':'AltesLehrerPasswort1','new_password':'NeuesLehrerPasswort2'},t1);self.assertEqual(status,'200 OK');self.assertIn('HttpOnly',h3['Set-Cookie']);self.assertNotEqual(r3['csrf'],l1['csrf'])
+  self.assertEqual(self.call('/api/inventory',headers=t1)[0],'403 Forbidden');self.assertEqual(self.call('/api/inventory',headers=t2)[0],'403 Forbidden')
+  t3={'Cookie':h3['Set-Cookie'],'X-CSRF-Token':r3['csrf']};self.assertEqual(self.call('/api/inventory',headers=t3)[0],'200 OK')
+  self.assertEqual(login('AltesLehrerPasswort1')[0],'401 Unauthorized');self.assertEqual(login('NeuesLehrerPasswort2')[0],'200 OK')
+  self.assertEqual(self.call('/api/audit',headers=t3)[0],'403 Forbidden')
+  status,_,payload=self.call('/api/audit?limit=5&action=eigenes_passwort',headers=head)
+  self.assertEqual(status,'200 OK');self.assertTrue(payload['entries']);self.assertTrue(all('eigenes_passwort' in x['action'] for x in payload['entries']));self.assertLessEqual(len(payload['entries']),5);self.assertNotIn('result',payload['entries'][0]);self.assertNotIn('targets',payload['entries'][0]);self.assertEqual(payload['entries'][0]['target_count'],1)
+  self.assertNotIn('NeuesLehrerPasswort2',json.dumps(payload))
+  self.assertEqual(self.call('/api/audit?action=%25_',headers=head)[2]['entries'],[])
+  self.assertEqual(self.call('/api/audit?limit=abc',headers=head)[0],'400 Bad Request')
+ def test_new_veyon_actions_wake_and_user_lookup(self):
+  head=self.admin_session()
+  with app.con() as c:
+   c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled,mac) VALUES(501,'Wk-1','wk1.local',1,'aa:bb:cc:dd:ee:01'),(502,'Wk-2','wk2.local',1,NULL),(503,'Wk-aus','wk3.local',0,'aa:bb:cc:dd:ee:03')")
+  self.assertEqual(self.call('/api/devices','POST',{'name':'X','host':'x1.local','mac':'kaputt'},head)[0],'400 Bad Request')
+  self.assertEqual(self.call('/api/devices','POST',{'name':'Mac-Neu','host':'mac-neu.local','mac':'AA-BB-CC-DD-EE-09'},head)[0],'201 Created')
+  with app.con() as c:self.assertEqual(c.execute("SELECT mac FROM devices WHERE host='mac-neu.local'").fetchone()[0],'aa:bb:cc:dd:ee:09');nid=c.execute("SELECT id FROM devices WHERE host='mac-neu.local'").fetchone()[0]
+  self.assertEqual(self.call(f'/api/devices/{nid}','PUT',{'name':'Mac-Neu','host':'mac-neu.local','enabled':True},head)[0],'200 OK')
+  with app.con() as c:self.assertEqual(c.execute("SELECT mac FROM devices WHERE id=?",(nid,)).fetchone()[0],'aa:bb:cc:dd:ee:09')
+  self.assertEqual(self.call(f'/api/devices/{nid}','PUT',{'name':'Mac-Neu','host':'mac-neu.local','mac':''},head)[0],'200 OK')
+  with app.con() as c:self.assertIsNone(c.execute("SELECT mac FROM devices WHERE id=?",(nid,)).fetchone()[0])
+  sent=[];old_wol,old_veyon,old_class=app.wake_on_lan,app.veyon,app.Veyon
+  try:
+   app.wake_on_lan=lambda mac:sent.append(mac)
+   status,_,payload=self.call('/api/wake','POST',{'device_ids':[501,502,503]},head)
+   self.assertEqual(status,'200 OK');self.assertEqual(sent,['aa:bb:cc:dd:ee:01']);res={x['id']:x for x in payload['results']};self.assertTrue(res[501]['ok']);self.assertFalse(res[502]['ok']);self.assertNotIn(503,res)
+   self.assertEqual(self.call('/api/wake','POST',{'device_ids':[501]},{'Cookie':head['Cookie']})[0],'403 Forbidden')
+   self.assertEqual(self.call('/api/wake','POST',{'device_ids':[]},head)[0],'400 Bad Request')
+   calls=[]
+   app.veyon=lambda host,name=None,payload=None,screen=False:calls.append((host,name))
+   self.assertEqual(self.call('/api/action','POST',{'action':'abmelden','device_ids':[501]},head)[0],'400 Bad Request');self.assertEqual(calls,[])
+   self.assertEqual(self.call('/api/action','POST',{'action':'sperren','device_ids':'x'},head)[0],'400 Bad Request')
+   for act in ('eingaben_sperren','eingaben_entsperren','abmelden'):self.assertEqual(self.call('/api/action','POST',{'action':act,'device_ids':[501],'confirm':True},head)[2]['results'][0]['ok'],True)
+   self.assertEqual([c[1] for c in calls],['eingaben_sperren','eingaben_entsperren','abmelden'])
+   self.assertEqual(app.FEATURES['eingaben_sperren'][0],app.FEATURES['eingaben_entsperren'][0]);self.assertNotEqual(app.FEATURES['abmelden'][0],app.FEATURES['sperren'][0])
+   class FakeVeyon:
+    def __init__(self,host):self.host=host
+    def login(self):pass
+    def close(self):pass
+    def request(self,method,path,body=None,binary=False):
+     if self.host=='wk2.local':raise RuntimeError('Veyon nicht erreichbar')
+     assert (method,path)==('GET','user');return {'login':'schueler1','fullName':'S. Eins'}
+   app.Veyon=FakeVeyon
+   status,_,payload=self.call('/api/devices/users','POST',{'device_ids':[501,502,503]},head)
+   res={x['id']:x for x in payload['results']};self.assertEqual(status,'200 OK');self.assertEqual(res[501]['login'],'schueler1');self.assertFalse(res[502]['ok']);self.assertNotIn(503,res)
+   self.assertEqual(self.call('/api/devices/users','POST',{'device_ids':[501]},{'Cookie':head['Cookie']})[0],'403 Forbidden')
+   audit=self.call('/api/audit?action=benutzer_abfrage',headers=head)[2]['entries'][0];self.assertEqual(audit['summary'],{'devices':2,'errors':1});self.assertNotIn('S. Eins',json.dumps(audit))
+   self.assertEqual(self.call('/api/devices/users','POST',{'device_ids':list(range(1,52))},head)[0],'400 Bad Request')
+   with app.con() as c:c.execute("INSERT OR IGNORE INTO users(username,password,role,created_at) VALUES(?,?,?,?)",('lehrer-mac',app.password_hash('LehrerPasswort123'),'lehrkraft',app.now()))
+   _,th,tl=self.call('/api/login','POST',{'username':'lehrer-mac','password':'LehrerPasswort123'})
+   self.assertNotIn('mac',self.call('/api/inventory',headers={'Cookie':th['Set-Cookie']})[2]['devices'][0]);self.assertIn('mac',self.call('/api/inventory',headers={'Cookie':head['Cookie']})[2]['devices'][0])
+  finally:app.wake_on_lan,app.veyon,app.Veyon=old_wol,old_veyon,old_class
+ def test_magic_packet(self):
+  class S:
+   def __enter__(self):return self
+   def __exit__(self,*a):pass
+   def setsockopt(self,*a):pass
+   def settimeout(self,t):pass
+   def sendto(self,data,addr):packets.append((data,addr))
+  packets=[];old=app.socket.socket
+  try:
+   app.socket.socket=lambda *a:S();app.wake_on_lan('aa:bb:cc:dd:ee:01')
+  finally:app.socket.socket=old
+  old_cfg=app.config
+  try:
+   app.config=lambda:{'wol_broadcast':'kein-ip','wol_port':9};self.assertRaises(RuntimeError,app.wake_on_lan,'aa:bb:cc:dd:ee:01')
+   app.config=lambda:{'wol_broadcast':'10.1.1.255','wol_port':70000};self.assertRaises(RuntimeError,app.wake_on_lan,'aa:bb:cc:dd:ee:01')
+  finally:app.config=old_cfg
+  data,addr=packets[0];self.assertEqual(len(data),102);self.assertEqual(data[:6],b'\xff'*6);self.assertEqual(data[6:12],bytes.fromhex('aabbccddee01'));self.assertEqual(addr,('255.255.255.255',9))
 if __name__=='__main__': unittest.main()
