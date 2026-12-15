@@ -214,7 +214,7 @@ class AppTest(unittest.TestCase):
   self.assertEqual(self.call('/api/maintenance',headers=thead)[0],'403 Forbidden')
   self.assertEqual(self.call('/api/maintenance','POST',{'action':'status','device_ids':[401]},thead)[0],'403 Forbidden')
   self.assertEqual(self.call('/api/maintenance','POST',{'action':'status','device_ids':[401]},{'Cookie':head['Cookie']})[0],'403 Forbidden')
-  old_cfg,old_ssh,old_spawn=app.MAINT_CFG,app.maint_ssh,app.spawn
+  old_cfg,old_ssh,old_spawn,old_sleep,old_wait=app.MAINT_CFG,app.maint_ssh,app.spawn,app.SLEEP,app.REBOOT_WAIT
   try:
    app.MAINT_CFG=Path(app.DATA)/'fehlt.json'
    self.assertEqual(self.call('/api/maintenance',headers=head)[2]['configured'],False)
@@ -251,9 +251,31 @@ class AppTest(unittest.TestCase):
    # Doppelstart: laufender Auftrag blockiert
    with app.con() as c:c.execute("INSERT INTO maintenance_runs(id,device_id,action,username,started_at,status) VALUES(?,402,'status','admin',?,'running')",('f'*32,int(time.time())))
    status,_,r=self.call('/api/maintenance','POST',{'action':'status','device_ids':[402]},head);self.assertEqual(r['started'],[]);self.assertEqual(len(r['skipped']),1)
+   # Neustart: Auftrag bleibt 'running' (Geraet gesperrt), bis der Client mit kleiner Laufzeit wieder antwortet
+   answers=[RuntimeError('offline'),{'ok':True,'uptime_seconds':100000},{'ok':True,'uptime_seconds':0}]
+   def fake_reboot(host,action):
+    if action=='reboot':return {'ok':True,'message':'Neustart in 10 Sekunden'}
+    a=answers.pop(0) if answers else {'ok':True,'uptime_seconds':999999}
+    if isinstance(a,Exception):raise a
+    return a
+   queued=[];app.SLEEP=lambda s:None;app.maint_ssh=fake_reboot;app.spawn=queued.append
+   self.assertEqual(self.call('/api/maintenance','POST',{'action':'reboot','device_ids':[401],'confirm':True},head)[0],'202 Accepted')
+   queued.pop(0)();self.assertEqual(len(queued),1)
+   run=lambda:next(d for d in self.call('/api/maintenance',headers=head)[2]['devices'] if d['id']==401)['runs']['reboot']
+   self.assertEqual(run()['status'],'running');self.assertEqual(run()['result']['phase'],'reboot')
+   status,_,r=self.call('/api/maintenance','POST',{'action':'status','device_ids':[401]},head);self.assertEqual(r['started'],[]);self.assertIn('Neustart läuft',r['skipped'][0]['error'])
+   status,_,r=self.call('/api/maintenance','POST',{'action':'reboot','device_ids':[401],'confirm':True},head);self.assertEqual(r['started'],[])
+   queued.pop(0)()
+   self.assertEqual(answers,[]);self.assertEqual(run()['status'],'ok');self.assertEqual(run()['result']['message'],'Neustart abgeschlossen')
+   self.assertEqual(self.call('/api/maintenance','POST',{'action':'status','device_ids':[401]},head)[0],'202 Accepted');queued.pop(0)()
+   # Client kommt nicht wieder: Auftrag endet nach der Wartezeit mit Fehler und gibt das Geraet frei
+   app.REBOOT_WAIT={'first':0,'every':0,'max':0}
+   self.call('/api/maintenance','POST',{'action':'reboot','device_ids':[401],'confirm':True},head);queued.pop(0)();queued.pop(0)()
+   self.assertEqual(run()['status'],'error');self.assertIn('nicht wieder erreichbar',run()['result']['error'])
+   self.assertEqual(self.call('/api/maintenance','POST',{'action':'status','device_ids':[401]},head)[0],'202 Accepted')
    # Neustart des Dienstes markiert laufende Auftraege als unterbrochen
    app.init_db();self.assertEqual(app.con().execute("SELECT status FROM maintenance_runs WHERE id=?",('f'*32,)).fetchone()[0],'interrupted')
-  finally: app.MAINT_CFG,app.maint_ssh,app.spawn=old_cfg,old_ssh,old_spawn
+  finally: app.MAINT_CFG,app.maint_ssh,app.spawn,app.SLEEP,app.REBOOT_WAIT=old_cfg,old_ssh,old_spawn,old_sleep,old_wait
  def test_maint_ssh_builds_restricted_command(self):
   key=Path(app.DATA)/'maint_key';known=Path(app.DATA)/'maint_known';key.write_text('k');known.write_text('h')
   cfg=Path(app.DATA)/'maint2.json';cfg.write_text(json.dumps({'identity_file':str(key),'known_hosts':str(known)}));seen=[];old_cfg,old_run=app.MAINT_CFG,app.subprocess.run

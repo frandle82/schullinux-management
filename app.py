@@ -312,9 +312,29 @@ def maint_ssh(host,action):
 def spawn(fn):threading.Thread(target=fn,daemon=True).start()
 def maint_finish(run_id,status,result):
  with con() as c:c.execute("UPDATE maintenance_runs SET status=?,finished_at=?,result=? WHERE id=?",(status,int(time.time()),json.dumps(result,ensure_ascii=False)[:20000],run_id))
+REBOOT_WAIT={"first":15,"every":10,"max":600}; SLEEP=time.sleep
+def maint_progress(run_id,result):
+ with con() as c:c.execute("UPDATE maintenance_runs SET result=? WHERE id=? AND status='running'",(json.dumps(result,ensure_ascii=False),run_id))
+def maint_reboot_wait(run_id,host,t0):
+ """Haelt den Neustart-Auftrag auf 'running', bis der Client mit kleinerer Laufzeit als seit dem Auftrag vergangen wieder antwortet (oder nach REBOOT_WAIT['max'] Sekunden). So bleibt das Geraet fuer weitere Wartung gesperrt und das Dashboard zeigt den Zustand."""
+ try:
+  SLEEP(REBOOT_WAIT["first"])
+  while time.time()<t0+REBOOT_WAIT["max"]:
+   try:
+    st=maint_ssh(host,"status");up=st.get("uptime_seconds")
+    if st.get("ok") and isinstance(up,int) and up<=time.time()-t0:
+     maint_finish(run_id,"ok",{"ok":True,"message":"Neustart abgeschlossen","seconds":int(time.time()-t0)});return
+   except Exception:pass
+   SLEEP(REBOOT_WAIT["every"])
+  maint_finish(run_id,"error",{"ok":False,"error":"Client nach dem Neustart nicht wieder erreichbar"})
+ except Exception as e:
+  LOG.warning("Neustart-Überwachung für %s fehlgeschlagen: %s",host,e);maint_finish(run_id,"error",{"ok":False,"error":"Überwachung des Neustarts fehlgeschlagen"})
 def maint_one(run_id,host,action):
  try:
-  result=maint_ssh(host,action);maint_finish(run_id,"ok" if result.get("ok") else "error",result)
+  result=maint_ssh(host,action)
+  if action=="reboot" and result.get("ok"):
+   t0=time.time();maint_progress(run_id,{"ok":True,"phase":"reboot","message":"Neustart ausgeführt, Client noch nicht wieder erreichbar","since":int(t0)});spawn(lambda:maint_reboot_wait(run_id,host,t0));return
+  maint_finish(run_id,"ok" if result.get("ok") else "error",result)
  except Exception as e:
   LOG.warning("Wartung %s auf %s fehlgeschlagen: %s",action,host,e);maint_finish(run_id,"error",{"ok":False,"error":str(e)})
 def maint_batch(jobs):
@@ -599,7 +619,8 @@ def api(env,start):
   jobs=[];skipped=[]
   with con() as c:
    for x in devices:
-    if c.execute("SELECT 1 FROM maintenance_runs WHERE device_id=? AND status='running'",(x["id"],)).fetchone():skipped.append({"id":x["id"],"error":"Auf diesem Gerät läuft bereits eine Wartung"});continue
+    busy=c.execute("SELECT action FROM maintenance_runs WHERE device_id=? AND status='running'",(x["id"],)).fetchone()
+    if busy:skipped.append({"id":x["id"],"error":"Neustart läuft, der Client ist noch nicht wieder erreichbar" if busy["action"]=="reboot" else "Auf diesem Gerät läuft bereits eine Wartung"});continue
     run_id=uuid.uuid4().hex;c.execute("INSERT INTO maintenance_runs(id,device_id,action,username,started_at,status) VALUES(?,?,?,?,?,'running')",(run_id,x["id"],act,u["username"],int(time.time())));jobs.append((run_id,x["host"],act))
   audit(u,"wartung_"+act,ids,{"started":len(jobs),"skipped":len(skipped)})
   if jobs:spawn(lambda:maint_batch(jobs))
