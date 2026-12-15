@@ -13,12 +13,13 @@ const kinds = {
   },
   devices: {
     noun: "Gerät", endpoint: "/api/devices",
-    head: ["Name", "Host", "Raum", "Status"],
-    rows: () => devices.map(d => ({ item: d, name: d.name, cells: [text(d.name), text(d.host), text(d.room || "Ohne Raum"), stateOf(d)[1]], mono: [1] })),
+    head: ["Name", "Host", "MAC-Adresse", "Raum", "Status"],
+    rows: () => devices.map(d => ({ item: d, name: d.name, cells: [text(d.name), text(d.host), text(d.mac || "–"), text(d.room || "Ohne Raum"), stateOf(d)[1]], mono: [1, 2] })),
     fields: item => [
       { name: "name", label: "Name", required: true, maxlength: 80 },
       { name: "host", label: "Hostname oder IP-Adresse", required: true, maxlength: 253, mono: true },
       { name: "room_id", label: "Raum", type: "select", options: [["", "Ohne Raum"], ...rooms.map(r => [String(r.id), text(r.name)])] },
+      { name: "mac", label: "MAC-Adresse für „Einschalten“ (optional, 00:11:22:33:44:55)", maxlength: 17, mono: true },
       ...(item ? [{ name: "enabled", label: "Gerät aktiv (Steuerung und Dateiübertragung erlaubt)", type: "checkbox" }] : [])
     ],
     empty: "Noch keine Geräte angelegt.",

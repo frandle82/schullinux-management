@@ -37,3 +37,11 @@ button.danger.small{padding:.35rem .6rem}#exam-note-dialog .quiet,#exam-end-dial
 @media(max-width:800px){.exam-layout{grid-template-columns:minmax(0,1fr)}}
 .tag{font-weight:600;color:#52627a}.tag.warn{color:#8a5a00}.maint-running{color:#0b57aa}.grid-table tr.muted{color:#52627a;background:#f1f4f9}.grid-table td .hint{margin:0;display:inline}
 #maintenance .actionbar{margin:.8rem 0}#maint-count{align-self:center}
+
+/* Protokoll, Passwort, angemeldete Benutzer */
+#password-dialog .quiet{color:#17233b;background:#e6ecf5}
+.device-card .who{color:#17233b;font-size:.85rem;margin:.25rem 0}
+#audit .controls input{border:1px solid #c9d4e4;border-radius:.45rem;padding:.6rem}
+#audit-count{align-self:center;margin:0}
+#user-info,#capture-selected{margin:0 .4rem .6rem 0}
+.account #change-password{font-size:.85rem}
