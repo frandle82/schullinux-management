@@ -14,6 +14,9 @@ Keine dangerously-skip-permissions-Option oder breite Allowlist. Lade passende S
 | Browser, Dashboard, Bedienung | dashboard |
 | Tests, CI, Review | quality-assurance |
 
-Sonnet medium koordiniert und implementiert; focused-researcher (Haiku low) sucht begrenzte Quellen; architecture-reviewer (Opus high) bewertet komplexe Migrationen und Sicherheitsrisiken read-only. Übergabe mit HEAD, konkreter Frage, Pfaden, Graphify-Evidenz, maximal vier Risiken und Tests. Keine Modellwahl als Ersatz für Tests.
+Sonnet medium koordiniert und implementiert Routineaufgaben. Delegiere spezialisierte Aufgaben gemäß `docs/AGENT_ROUTING.md` an die neun definierten Subagenten. REA ist für frontend-engineer zwingend. Keine experimentellen Agent Teams erforderlich. Übergabe mit HEAD, konkreter Frage, Pfaden, Graphify-Evidenz, maximal vier Risiken und Tests. Keine Modellwahl als Ersatz für Tests.
 Graphify nur im richtigen Worktree; prüfe Aktualität gegen HEAD und Diff, analysiere direkte/indirekte Aufrufer, verifiziere in Quellen, aktualisiere nach logischen Patches. Keine fremden Graphen oder lokalen Caches committen. Ohne Skill Quellcodeanalyse dokumentieren.
 Release: /prepare-release und /publish-release gemäß docs/RELEASING.md.
+
+## Agentenkoordination
+Verbindliche Aufgabenverteilung, Modellwahl, Dateiverantwortung, Parallelisierung und Review-Gates: `docs/AGENT_ROUTING.md`. Keine parallelen Schreibzugriffe auf dieselbe Datei.

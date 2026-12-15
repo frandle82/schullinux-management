@@ -11,3 +11,6 @@ Gilt für Claude Code, Codex, Gemini/Antigravity und Menschen. Kommunikation mit
 - Schülerprofil-Reset vor LightDM; SFTP-Chroot und Dateisynchronisation sind getrennte Sicherheitsgrenzen. Keine privilegierten Kopien über schülerkontrollierte Symlinks; keine stillen Löschungen von Abgaben.
 - Graphify: wenn offizieller allgemeiner Skill verfügbar, vor funktionalen Änderungen Graph/HEAD/Worktree prüfen, Abhängigkeiten und Tests analysieren, nach logischen Patches aktualisieren. Ergebnisse im Quellcode verifizieren. Ohne Graphify direkte Quellcodeanalyse und Hinweis. Keine globale Installation ohne Zustimmung.
 - Releases nur stabile MAJOR.MINOR.PATCH, zweiphasig gemäß docs/RELEASING.md. Vorbereitung ist keine Veröffentlichung.
+
+## Agentenkoordination
+Verbindliche Aufgabenverteilung, Modellwahl, Dateiverantwortung, Parallelisierung und Review-Gates: `docs/AGENT_ROUTING.md`. Keine parallelen Schreibzugriffe auf dieselbe Datei.
