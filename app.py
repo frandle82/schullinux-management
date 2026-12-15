@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """SchulLinux Management Center – sichere WSGI-Anwendung für Veyon 4.11.7."""
-import base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, socket, sqlite3, ssl, subprocess, time, uuid, zipfile
+import tempfile, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, socket, sqlite3, ssl, subprocess, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from http import cookies
@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from wsgiref.util import FileWrapper
 
-VERSION="0.4.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.5.0-rc.5"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None)}
@@ -42,7 +42,9 @@ def migrate(c):
  # Die reale 0.1-Datenbank verwendete name/hash statt username/password und keine numerische ID.
  if "id" not in ucols:
   c.execute("ALTER TABLE users ADD COLUMN id INTEGER")
-  c.execute("UPDATE users SET id=rowid WHERE id IS NULL")
+ c.execute("UPDATE users SET id=rowid WHERE id IS NULL")
+ c.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_id_unique ON users(id)")
+ c.execute("CREATE TRIGGER IF NOT EXISTS users_assign_id AFTER INSERT ON users WHEN NEW.id IS NULL BEGIN UPDATE users SET id=(SELECT COALESCE(MAX(id),0)+1 FROM users) WHERE rowid=NEW.rowid; END")
  if "username" not in ucols: c.execute("ALTER TABLE users ADD COLUMN username TEXT")
  if "password" not in ucols: c.execute("ALTER TABLE users ADD COLUMN password TEXT")
  if "name" in ucols: c.execute("UPDATE users SET username=name WHERE username IS NULL OR username=''" )
@@ -79,7 +81,9 @@ def config():
   loaded=json.loads(CFG.read_text())
   # Alte 0.2.0-Konfigurationen enthielten Ziel-Schema/Port und würden Clients direkt ansprechen.
   return loaded if "api_url" in loaded else default
- except FileNotFoundError: return default
+ except (FileNotFoundError,PermissionError):
+  LOG.warning("Veyon-Konfiguration %s nicht lesbar; verwende sichere Standardverbindung",CFG)
+  return default
 class Veyon:
  def __init__(self,host): self.host=host; self.cfg=config(); self.uid=None
  def request(self,method,path,body=None,binary=False):
@@ -227,6 +231,36 @@ def api(env,start):
  if path=="/api/users" and method=="GET":
   protect_read(env,True)
   with con() as c:return respond(start,"200 OK",{"users":[dict(x) for x in c.execute("SELECT id,username,role,created_at FROM users ORDER BY username")]})
+ if path=="/api/screenshots" and method=="POST":
+  user=protect(env); ids=device_ids(body(env).get("device_ids",[]))
+  if not ids or len(ids)>50:raise ValueError("1 bis 50 Geräte auswählen")
+  devices=selected_devices(ids)
+  if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")
+  archive=tempfile.TemporaryFile()
+  errors=[]
+  def capture(d):
+   raw=veyon(d["host"],screen=True); kind=image_type(raw)
+   if not kind or len(raw)>20*1024*1024:raise RuntimeError("Ungültiges Bildschirmformat")
+   return raw,kind
+  try:
+   with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_STORED) as z:
+    with ThreadPoolExecutor(max_workers=4) as pool:
+     for offset in range(0,len(devices),4):
+      futures={pool.submit(capture,d):d for d in devices[offset:offset+4]}
+      for future in as_completed(futures):
+       d=futures[future]
+       try:
+        raw,kind=future.result()
+        filename=re.sub(r"[^a-zA-Z0-9_-]","_",d["name"])[:80]
+        z.writestr(f"{d['id']}-{filename}.{kind}",raw)
+       except Exception:errors.append({"id":d["id"],"name":d["name"],"error":"Bildschirm nicht verfügbar"})
+    z.writestr("Ergebnis.json",json.dumps({"errors":errors},ensure_ascii=False))
+   audit(user,"screenshots",ids,{"errors":errors})
+   size=archive.tell();archive.seek(0)
+   start("200 OK",[("Content-Type","application/zip"),("Content-Length",str(size)),("Content-Disposition",'attachment; filename="SchulLinux-Screenshots.zip"'),("Cache-Control","no-store")])
+   return FileWrapper(archive,65536)
+  except BaseException:
+   archive.close();raise
  if path=="/api/devices/status" and method=="GET":
   if not current(env):raise PermissionError("Anmeldung erforderlich")
   with con() as c: devices=[dict(x) for x in c.execute("SELECT id,host FROM devices WHERE enabled=1")]
@@ -352,7 +386,7 @@ def api(env,start):
   audit(u,act,ids,result);return respond(start,"200 OK",{"results":result})
  m=re.fullmatch(r"/api/devices/(\d+)/screen",path)
  if m and method=="GET":
-  if not current(env):raise PermissionError("Anmeldung erforderlich")
+  protect(env)
   with con() as c:x=c.execute("SELECT * FROM devices WHERE id=? AND enabled=1",(m.group(1),)).fetchone()
   if not x:return respond(start,"404 Not Found",{"error":"Gerät nicht gefunden"})
   try:raw=veyon(x["host"],screen=True)

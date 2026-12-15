@@ -15,10 +15,10 @@ class AppTest(unittest.TestCase):
   try: payload=json.loads(out)
   except (json.JSONDecodeError,UnicodeDecodeError): payload=out
   return result[0],dict(result[1]),payload
- def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.4.0')
+ def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.5.0-rc.5')
  def test_static_mime_and_csp(self):
   status,h,_=self.call('/'); self.assertEqual(status,'200 OK'); self.assertIn("style-src 'self'",h['Content-Security-Policy'])
-  status,h,_=self.call('/static/style.css'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'text/css; charset=utf-8')
+  status,h,_=self.call('/static/style.css'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'text/css; charset=utf-8');self.assertEqual(h['X-Content-Type-Options'],'nosniff')
   status,h,_=self.call('/static/app.js'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'application/javascript; charset=utf-8')
  def test_login_and_inventory(self):
   status,h,x=self.call('/api/login','POST',{'username':'admin','password':'SicheresTestpasswort!'}); self.assertEqual(status,'200 OK'); self.assertIn('Secure',h['Set-Cookie']); self.assertEqual(self.call('/api/inventory',headers={'Cookie':h['Set-Cookie']})[0],'200 OK')
@@ -31,6 +31,22 @@ class AppTest(unittest.TestCase):
     app.init_db(); cols=app.columns(app.con(),'users'); self.assertTrue({'id','username','password'}<=cols)
     status,_,payload=self.call('/api/login','POST',{'username':'altadmin','password':'AltesPasswort!123'}); self.assertEqual(status,'200 OK');self.assertEqual(payload['user']['role'],'administrator');self.assertEqual(app.con().execute('SELECT host FROM devices WHERE id=1').fetchone()[0],'10.1.1.195')
    finally: app.DB,app.DATA=old_db,old_data
+ def test_legacy_insert_assigns_id(self):
+  old_db,old_data=app.DB,app.DATA
+  with tempfile.TemporaryDirectory() as directory:
+   try:
+    app.DATA=Path(directory); app.DB=Path(directory)/'db.sqlite'
+    with app.con() as c:
+     c.execute('CREATE TABLE users(name TEXT PRIMARY KEY,hash TEXT,role TEXT,id INTEGER,username TEXT,password TEXT)')
+     c.execute("INSERT INTO users(name,id,username,role) VALUES('old',1,'old','admin')")
+    app.init_db()
+    with app.con() as c:
+     c.execute("INSERT INTO users(username,password,role) VALUES(?,?,?)",('new',app.password_hash('Testpasswort123!'),'administrator'))
+     self.assertIsNotNone(c.execute("SELECT id FROM users WHERE username='new'").fetchone()[0])
+    self.assertEqual(self.call('/api/login','POST',{'username':'new','password':'Testpasswort123!'})[0],'200 OK')
+   finally: app.DB,app.DATA=old_db,old_data
+ def test_status_requires_login(self):
+  self.assertNotEqual(self.call('/api/devices/status')[0],'200 OK')
  def test_host_validation(self):
   self.assertRaises(ValueError,app.host,'bad host!')
  def test_collect_creates_authenticated_zip(self):
@@ -100,4 +116,22 @@ class AppTest(unittest.TestCase):
   self.assertEqual(self.call('/api/me',headers=thead)[2]['user'],None)
   self.assertEqual(self.call('/api/login','POST',{'username':'lehrer1','password':'NeuesPasswort1234'})[0],'200 OK')
   self.assertEqual(self.call(f"/api/users/{teacher['id']}",'DELETE',None,head)[0],'200 OK')
+ def test_file_collection_requires_csrf_and_hides_other_users_archive(self):
+  with app.con() as c:
+   c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(98,'Test-PC-2','10.1.1.196',1)")
+   c.execute("INSERT OR IGNORE INTO users(username,password,role,created_at) VALUES(?,?,?,?)",('lehrkraft',app.password_hash('SicheresLehrkraftPasswort!'),'lehrkraft',app.now()))
+  _,admin_headers,admin=self.call('/api/login','POST',{'username':'admin','password':'SicheresTestpasswort!'})
+  status,_,_=self.call('/api/files/collect','POST',{'device_ids':[98]},{'Cookie':admin_headers['Set-Cookie']})
+  self.assertEqual(status,'403 Forbidden')
+  original=app.sftp
+  def fake_sftp(_host,commands):
+   if commands[0].startswith('ls '): return 'abgabe/test.txt\n'
+   Path(shlex.split(commands[0])[2]).write_text('test');return ''
+  try:
+   app.sftp=fake_sftp
+   _,_,result=self.call('/api/files/collect','POST',{'device_ids':[98]},{'Cookie':admin_headers['Set-Cookie'],'X-CSRF-Token':admin['csrf']})
+   _,teacher_headers,_=self.call('/api/login','POST',{'username':'lehrkraft','password':'SicheresLehrkraftPasswort!'})
+   status,_,_=self.call(result['download'],'GET',headers={'Cookie':teacher_headers['Set-Cookie']})
+   self.assertEqual(status,'404 Not Found')
+  finally: app.sftp=original
 if __name__=='__main__': unittest.main()
