@@ -1,7 +1,7 @@
-# Testprotokoll v0.5.0-rc.1
+# Testprotokoll v0.5.0
 
-Stand: 14. Dezember 2026. Dieses Dokument beschreibt den Teststatus des
-Release-Candidates; es ist keine Freigabe als Produktivversion.
+Stand: 15. Dezember 2026. Dieses Dokument beschreibt den Teststatus des
+Stands v0.5.0 (noch nicht veröffentlicht); die praktische Abnahme am Testclient steht aus.
 
 ## Automatisiert erfolgreich
 
@@ -43,10 +43,10 @@ Dateiverteilung und -sammlung mit mehreren Geräten, großen Dateien und nach
 einem Schülerprofil-Reset. Nginx, TLS, Veyon-Schlüssel und die SQLite-Datenbank
 werden vom Update nicht verändert.
 
-## Installation des Release-Candidates
+## Installation
 
 ```bash
-sudo schullinux-update v0.5.0-rc.1
+sudo schullinux-update v0.5.0
 ```
 
 Das Update legt vor Änderungen eine Sicherung unter `/var/backups/schullinux-*`

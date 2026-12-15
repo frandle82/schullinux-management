@@ -2,12 +2,15 @@
 
 ## Unveröffentlicht
 
+## v0.5.0
+
 - Echter Online-Status in der Oberfläche (20-Sekunden-Abfrage, Online/Offline/Deaktiviert), „Ohne Raum“-Filter, raumbezogene Auswahl.
 - Geräte-, Raum- und Benutzerverwaltung mit Anlegen, Bearbeiten, Löschen.
 - Präsentationsmodus über die Veyon-Demo-Funktionen (nur gegen Mock getestet).
 - Zentrale Wartung (nur Administratoren): Zustand abfragen, Updates prüfen und installieren, Neustart über einen eingeschränkten SSH-Kanal mit vier festen Aktionen (nur gegen Attrappen getestet).
 - Prüfungsmodus: Prüfung starten (Dateien, Dauer, Nachricht), Aufsicht, Hinweise, Beenden mit Einsammeln und Sperre; Zustand in SQLite (nur gegen Mock getestet).
 - Gemeinsame Agentenregeln, Claude-Code-Skills und Antigravity-Vorbereitung.
+- Das Update installiert jetzt auch die Wartungs-Clientdateien (`install-maintenance-client.sh`, `schullinux-maint`, `schullinux-maint-gate`) nach `/opt/schullinux/client` und prüft die Gesundheitsabfrage genau auf `0.5.0`.
 
 ## v0.5.0-rc.2
 
