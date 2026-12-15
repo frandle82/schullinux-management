@@ -286,12 +286,15 @@ def exam_row(r,full=False):
 def maintenance_config():
  try:return json.loads(MAINT_CFG.read_text())
  except (FileNotFoundError,PermissionError):raise ValueError("Wartung ist nicht konfiguriert (siehe deployment/README.md)")
+def non_empty_file(path):
+ try:p=Path(str(path));return p.is_file() and p.stat().st_size>0
+ except OSError:return False
 def channel_state(cfg_path):
- """Gemeinsamer Verbindungsstatus eines SSH-Kanals: configured=Konfiguration lesbar, ready=Schlüssel und known_hosts vorhanden. Keine Pfade oder Schlüsselinhalte nach außen."""
+ """Gemeinsamer Verbindungsstatus eines SSH-Kanals: configured=Konfiguration lesbar, ready=Schlüssel und known_hosts vorhanden und nicht leer (leere known_hosts lässt jede Verbindung scheitern). Keine Pfade oder Schlüsselinhalte nach außen."""
  try:cfg=json.loads(Path(cfg_path).read_text())
  except (OSError,ValueError):return {"configured":False,"ready":False}
  if not isinstance(cfg,dict):return {"configured":False,"ready":False}
- ready=all(cfg.get(k) and Path(str(cfg[k])).is_file() for k in ("identity_file","known_hosts"))
+ ready=all(cfg.get(k) and non_empty_file(cfg[k]) for k in ("identity_file","known_hosts"))
  return {"configured":True,"ready":ready}
 def maint_ssh(host,action):
  """Fuehrt genau eine Whitelist-Aktion per SSH aus; der Client erzwingt sie zusaetzlich per Forced-Command."""
