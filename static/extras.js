@@ -100,7 +100,7 @@ function showConnectionNotice(box, kind, st) {
   box.classList.toggle("hidden", ok);
   if (ok) return box.replaceChildren();
   box.replaceChildren(...(st.configured
-    ? [k.name + " ist eingerichtet, aber Schlüsseldatei oder known_hosts fehlt. Hostschlüssel der Clients prüfen und eintragen, siehe ", el("code", {}, "deployment/README.md"), "."]
+    ? [k.name + " ist eingerichtet, aber Schlüsseldatei oder known_hosts fehlt oder ist leer. Hostschlüssel der Clients prüfen und eintragen, siehe ", el("code", {}, "deployment/README.md"), "."]
     : [k.name + " ist auf dem Server nicht eingerichtet. Schlüssel und ", el("code", {}, k.file), " anlegen, siehe ", el("code", {}, "deployment/README.md"), "."]));
 }
 async function loadConnections() {
