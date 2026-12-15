@@ -22,6 +22,11 @@ class AppTest(unittest.TestCase):
   status,h,_=self.call('/static/app.js'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'application/javascript; charset=utf-8')
  def test_login_and_inventory(self):
   status,h,x=self.call('/api/login','POST',{'username':'admin','password':'SicheresTestpasswort!'}); self.assertEqual(status,'200 OK'); self.assertIn('Secure',h['Set-Cookie']); self.assertEqual(self.call('/api/inventory',headers={'Cookie':h['Set-Cookie']})[0],'200 OK')
+ def test_me_hides_password_and_csrf(self):
+  _,h,_=self.call('/api/login','POST',{'username':'admin','password':'SicheresTestpasswort!'})
+  user=self.call('/api/me',headers={'Cookie':h['Set-Cookie']})[2]['user']
+  self.assertEqual(user['username'],'admin')
+  for k in ('password','hash','csrf'):self.assertNotIn(k,user)
  def test_legacy_name_hash_users_migrate_and_login(self):
   old_db,old_data=app.DB,app.DATA
   with tempfile.TemporaryDirectory() as directory:
