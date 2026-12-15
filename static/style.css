@@ -35,3 +35,5 @@ button.small{font-size:.85rem}.grid-table .quiet:hover{background:#e8f2ff}
 .exam-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:.6rem;margin-top:.6rem}.exam-grid figure{margin:0}.exam-grid img{display:block;width:100%;height:auto;aspect-ratio:16/9;background:#e6ecf5;object-fit:cover;border-radius:.3rem}.exam-grid figcaption{font-size:.85rem;color:#42526b;padding-top:.2rem}
 button.danger.small{padding:.35rem .6rem}#exam-note-dialog .quiet,#exam-end-dialog .quiet{color:#17233b;background:#e6ecf5}
 @media(max-width:800px){.exam-layout{grid-template-columns:minmax(0,1fr)}}
+.tag{font-weight:600;color:#52627a}.tag.warn{color:#8a5a00}.maint-running{color:#0b57aa}.grid-table tr.muted{color:#52627a;background:#f1f4f9}.grid-table td .hint{margin:0;display:inline}
+#maintenance .actionbar{margin:.8rem 0}#maint-count{align-self:center}

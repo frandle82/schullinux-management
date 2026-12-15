@@ -5,6 +5,7 @@
 - Echter Online-Status in der Oberfläche (20-Sekunden-Abfrage, Online/Offline/Deaktiviert), „Ohne Raum“-Filter, raumbezogene Auswahl.
 - Geräte-, Raum- und Benutzerverwaltung mit Anlegen, Bearbeiten, Löschen.
 - Präsentationsmodus über die Veyon-Demo-Funktionen (nur gegen Mock getestet).
+- Zentrale Wartung (nur Administratoren): Zustand abfragen, Updates prüfen und installieren, Neustart über einen eingeschränkten SSH-Kanal mit vier festen Aktionen (nur gegen Attrappen getestet).
 - Prüfungsmodus: Prüfung starten (Dateien, Dauer, Nachricht), Aufsicht, Hinweise, Beenden mit Einsammeln und Sperre; Zustand in SQLite (nur gegen Mock getestet).
 - Gemeinsame Agentenregeln, Claude-Code-Skills und Antigravity-Vorbereitung.
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """SchulLinux Management Center – sichere WSGI-Anwendung für Veyon 4.11.7."""
-import tempfile, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, socket, sqlite3, ssl, subprocess, time, uuid, zipfile
+import threading, tempfile, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, socket, sqlite3, ssl, subprocess, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from http import cookies
@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from wsgiref.util import FileWrapper
 
-VERSION="0.5.0-rc.5"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.5.0-rc.5"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None)}
@@ -22,6 +22,7 @@ def init_db():
  DATA.mkdir(parents=True,exist_ok=True)
  with con() as c:
   migrate(c)
+  c.execute("UPDATE maintenance_runs SET status='interrupted',finished_at=? WHERE status='running'",(int(time.time()),))
   pw=os.getenv("SCHULLINUX_INITIAL_PASSWORD")
   if pw and not c.execute("SELECT 1 FROM users").fetchone(): c.execute("INSERT INTO users(username,password,role,created_at) VALUES(?,?,?,?)",("admin",password_hash(pw),"administrator",now()))
 def columns(c,table): return {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
@@ -59,6 +60,8 @@ def migrate(c):
  if legacy_without_id: c.execute("DROP TABLE IF EXISTS sessions")
  c.execute("CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id INTEGER NOT NULL,csrf TEXT NOT NULL,expires_at INTEGER NOT NULL)")
  c.execute("CREATE TABLE IF NOT EXISTS exams(id TEXT PRIMARY KEY,title TEXT NOT NULL,username TEXT NOT NULL,status TEXT NOT NULL,started_at INTEGER NOT NULL,ends_at INTEGER NOT NULL,ended_at INTEGER,devices TEXT NOT NULL,results TEXT NOT NULL DEFAULT '{}')")
+ c.execute("CREATE TABLE IF NOT EXISTS maintenance_runs(id TEXT PRIMARY KEY,device_id INTEGER NOT NULL,action TEXT NOT NULL,username TEXT NOT NULL,started_at INTEGER NOT NULL,finished_at INTEGER,status TEXT NOT NULL,result TEXT NOT NULL DEFAULT '{}')")
+ c.execute("CREATE INDEX IF NOT EXISTS maintenance_runs_device ON maintenance_runs(device_id,action)")
  c.execute("INSERT OR REPLACE INTO schema_migrations(version,applied_at) VALUES('0.3.0',?)",(now(),))
 def password_hash(pw,salt=None):
  salt=salt or secrets.token_bytes(16); return base64.b64encode(salt+hashlib.pbkdf2_hmac("sha256",pw.encode(),salt,310000)).decode()
@@ -260,6 +263,41 @@ def exam_row(r,full=False):
  d={"id":r["id"],"title":r["title"],"username":r["username"],"status":r["status"],"started_at":r["started_at"],"ends_at":r["ends_at"],"ended_at":r["ended_at"],"device_ids":json.loads(r["devices"])}
  if full:d["results"]=json.loads(r["results"])
  return d
+def maintenance_config():
+ try:return json.loads(MAINT_CFG.read_text())
+ except (FileNotFoundError,PermissionError):raise ValueError("Wartung ist nicht konfiguriert (siehe deployment/README.md)")
+def maint_ssh(host,action):
+ """Fuehrt genau eine Whitelist-Aktion per SSH aus; der Client erzwingt sie zusaetzlich per Forced-Command."""
+ if action not in MAINT_ACTIONS:raise ValueError("Aktion ungültig")
+ cfg=maintenance_config();key=Path(cfg.get("identity_file",""));known=Path(cfg.get("known_hosts",""))
+ if not key.is_file() or not known.is_file():raise RuntimeError("SSH-Schlüssel oder known_hosts der Wartung fehlt")
+ args=["ssh","-q","-T","-i",str(key),"-oBatchMode=yes","-oIdentitiesOnly=yes","-oStrictHostKeyChecking=yes",f"-oUserKnownHostsFile={known}","-oLogLevel=ERROR",f"-oConnectTimeout={int(cfg.get('connect_timeout',10))}",f"{cfg.get('user','slmc-maint')}@{host}",action]
+ try:run=subprocess.run(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=MAINT_TIMEOUT[action])
+ except subprocess.TimeoutExpired:raise RuntimeError("Zeitüberschreitung")
+ lines=run.stdout[:65536].decode(errors="replace").strip().splitlines()
+ try:result=json.loads(lines[-1]) if lines else None
+ except json.JSONDecodeError:result=None
+ if not isinstance(result,dict):raise RuntimeError(run.stderr.decode(errors="replace")[-300:].strip() or "Keine gültige Antwort des Clients")
+ return result
+def spawn(fn):threading.Thread(target=fn,daemon=True).start()
+def maint_finish(run_id,status,result):
+ with con() as c:c.execute("UPDATE maintenance_runs SET status=?,finished_at=?,result=? WHERE id=?",(status,int(time.time()),json.dumps(result,ensure_ascii=False)[:20000],run_id))
+def maint_one(run_id,host,action):
+ try:
+  result=maint_ssh(host,action);maint_finish(run_id,"ok" if result.get("ok") else "error",result)
+ except Exception as e:
+  LOG.warning("Wartung %s auf %s fehlgeschlagen: %s",action,host,e);maint_finish(run_id,"error",{"ok":False,"error":str(e)})
+def maint_batch(jobs):
+ with ThreadPoolExecutor(max_workers=4) as pool:
+  for job in jobs:pool.submit(maint_one,*job)
+def maint_state():
+ with con() as c:
+  devices=[dict(x) for x in c.execute("SELECT d.id,d.name,d.host,d.enabled,d.room_id,r.name room FROM devices d LEFT JOIN rooms r ON r.id=d.room_id ORDER BY r.name,d.name")]
+  runs={}
+  for r in c.execute("SELECT * FROM maintenance_runs WHERE rowid IN (SELECT MAX(rowid) FROM maintenance_runs GROUP BY device_id,action)"):
+   runs.setdefault(r["device_id"],{})[r["action"]]={"status":r["status"],"username":r["username"],"started_at":r["started_at"],"finished_at":r["finished_at"],"result":json.loads(r["result"])}
+ for d in devices:d["runs"]=runs.get(d["id"],{})
+ return devices
 def download(start,path,filename):
  start("200 OK",[("Content-Type","application/zip"),("Content-Length",str(path.stat().st_size)), ("Content-Disposition",f'attachment; filename="{filename}"'),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff")]); return FileWrapper(path.open("rb"),65536)
 def api(env,start):
@@ -483,6 +521,25 @@ def api(env,start):
   audit(u,"pruefung_ende",ids,{"exam":row["id"],"collect":bool(d.get("collect")),"lock":bool(d.get("lock")),"collection_errors":sum(1 for x in end.get("collection",{}).get("results",[]) if not x["ok"])})
   with con() as c:row=c.execute("SELECT * FROM exams WHERE id=?",(row["id"],)).fetchone()
   return respond(start,"200 OK",{"now":int(time.time()),"exam":exam_row(row,True)})
+ if path=="/api/maintenance" and method=="GET":
+  protect_read(env,True)
+  try:maintenance_config();configured=True
+  except ValueError:configured=False
+  return respond(start,"200 OK",{"now":int(time.time()),"configured":configured,"devices":maint_state()})
+ if path=="/api/maintenance" and method=="POST":
+  u=protect(env,True);act=d.get("action");ids=device_ids(d.get("device_ids",[]))
+  if act not in MAINT_ACTIONS:raise ValueError("Aktion ungültig")
+  if act in ("upgrade","reboot") and d.get("confirm") is not True:raise ValueError("Bestätigung erforderlich")
+  maintenance_config();devices=selected_devices(ids)
+  if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")
+  jobs=[];skipped=[]
+  with con() as c:
+   for x in devices:
+    if c.execute("SELECT 1 FROM maintenance_runs WHERE device_id=? AND status='running'",(x["id"],)).fetchone():skipped.append({"id":x["id"],"error":"Auf diesem Gerät läuft bereits eine Wartung"});continue
+    run_id=uuid.uuid4().hex;c.execute("INSERT INTO maintenance_runs(id,device_id,action,username,started_at,status) VALUES(?,?,?,?,?,'running')",(run_id,x["id"],act,u["username"],int(time.time())));jobs.append((run_id,x["host"],act))
+  audit(u,"wartung_"+act,ids,{"started":len(jobs),"skipped":len(skipped)})
+  if jobs:spawn(lambda:maint_batch(jobs))
+  return respond(start,"202 Accepted",{"started":[j[0] for j in jobs],"skipped":skipped})
  if path=="/api/action" and method=="POST":
   u=protect(env); act=d.get("action"); ids=d.get("device_ids",[])
   if act not in FEATURES or not isinstance(ids,list) or not ids:raise ValueError("Aktion oder Geräteauswahl ungültig")

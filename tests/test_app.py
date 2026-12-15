@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import io, json, os, shlex, tempfile, unittest, zipfile
+import io, json, os, shlex, tempfile, time, unittest, zipfile
 from pathlib import Path
 TMP=tempfile.TemporaryDirectory(); os.environ['SCHULLINUX_DATA_DIR']=TMP.name; os.environ['SCHULLINUX_DB']=str(Path(TMP.name)/'db.sqlite'); os.environ['SCHULLINUX_INITIAL_PASSWORD']='SicheresTestpasswort!'
 import app
@@ -200,4 +200,52 @@ class AppTest(unittest.TestCase):
   finally: app.veyon_features,app.transfer_to_device,app.sftp=orig
  def test_exam_table_migration_is_idempotent(self):
   with app.con() as c:app.migrate(c);app.migrate(c);self.assertIn('ends_at',app.columns(c,'exams'))
+ def test_maintenance_api_and_rules(self):
+  head=self.admin_session()
+  with app.con() as c:
+   c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(401,'Wa-1','wa1.local',1),(402,'Wa-2','wa2.local',1),(403,'Wa-aus','wa-aus.local',0)")
+   c.execute("INSERT OR IGNORE INTO users(username,password,role,created_at) VALUES(?,?,?,?)",('lehrer-wa',app.password_hash('LehrerPasswort123'),'lehrkraft',app.now()))
+  _,th,tl=self.call('/api/login','POST',{'username':'lehrer-wa','password':'LehrerPasswort123'});thead={'Cookie':th['Set-Cookie'],'X-CSRF-Token':tl['csrf']}
+  self.assertEqual(self.call('/api/maintenance',headers=thead)[0],'403 Forbidden')
+  self.assertEqual(self.call('/api/maintenance','POST',{'action':'status','device_ids':[401]},thead)[0],'403 Forbidden')
+  self.assertEqual(self.call('/api/maintenance','POST',{'action':'status','device_ids':[401]},{'Cookie':head['Cookie']})[0],'403 Forbidden')
+  old_cfg,old_ssh,old_spawn=app.MAINT_CFG,app.maint_ssh,app.spawn
+  try:
+   app.MAINT_CFG=Path(app.DATA)/'fehlt.json'
+   self.assertEqual(self.call('/api/maintenance',headers=head)[2]['configured'],False)
+   status,_,r=self.call('/api/maintenance','POST',{'action':'status','device_ids':[401]},head);self.assertEqual(status,'400 Bad Request');self.assertIn('nicht konfiguriert',r['error'])
+   app.MAINT_CFG=Path(app.DATA)/'maintenance.json';app.MAINT_CFG.write_text('{}')
+   calls=[]
+   def fake(host,action):
+    calls.append((host,action))
+    if host=='wa2.local':raise RuntimeError('Verbindung abgelehnt')
+    return {'ok':True,'count':3,'upgradable':['a','b','c']} if action=='check' else {'ok':True,'hostname':host}
+   app.maint_ssh=fake;app.spawn=lambda fn:fn()
+   for bad in ({'action':'rm','device_ids':[401]},{'action':'status','device_ids':[]},{'action':'upgrade','device_ids':[401]},{'action':'reboot','device_ids':[401],'confirm':'ja'},{'action':'status','device_ids':[403]}):
+    self.assertEqual(self.call('/api/maintenance','POST',bad,head)[0],'400 Bad Request',bad)
+   self.assertEqual(calls,[])
+   status,_,r=self.call('/api/maintenance','POST',{'action':'check','device_ids':[401,402]},head);self.assertEqual(status,'202 Accepted');self.assertEqual(len(r['started']),2)
+   self.assertEqual(sorted(calls),[('wa1.local','check'),('wa2.local','check')])
+   state={x['id']:x for x in self.call('/api/maintenance',headers=head)[2]['devices']}
+   self.assertEqual(state[401]['runs']['check']['status'],'ok');self.assertEqual(state[401]['runs']['check']['result']['count'],3)
+   self.assertEqual(state[402]['runs']['check']['status'],'error');self.assertIn('abgelehnt',state[402]['runs']['check']['result']['error'])
+   status,_,r=self.call('/api/maintenance','POST',{'action':'upgrade','device_ids':[401],'confirm':True},head);self.assertEqual(status,'202 Accepted')
+   self.assertEqual(calls[-1],('wa1.local','upgrade'))
+   # Doppelstart: laufender Auftrag blockiert
+   with app.con() as c:c.execute("INSERT INTO maintenance_runs(id,device_id,action,username,started_at,status) VALUES(?,402,'status','admin',?,'running')",('f'*32,int(time.time())))
+   status,_,r=self.call('/api/maintenance','POST',{'action':'status','device_ids':[402]},head);self.assertEqual(r['started'],[]);self.assertEqual(len(r['skipped']),1)
+   # Neustart des Dienstes markiert laufende Auftraege als unterbrochen
+   app.init_db();self.assertEqual(app.con().execute("SELECT status FROM maintenance_runs WHERE id=?",('f'*32,)).fetchone()[0],'interrupted')
+  finally: app.MAINT_CFG,app.maint_ssh,app.spawn=old_cfg,old_ssh,old_spawn
+ def test_maint_ssh_builds_restricted_command(self):
+  key=Path(app.DATA)/'maint_key';known=Path(app.DATA)/'maint_known';key.write_text('k');known.write_text('h')
+  cfg=Path(app.DATA)/'maint2.json';cfg.write_text(json.dumps({'identity_file':str(key),'known_hosts':str(known)}));seen=[];old_cfg,old_run=app.MAINT_CFG,app.subprocess.run
+  class R:returncode=0;stdout=b'noise\n{"ok": true, "count": 0}\n';stderr=b''
+  try:
+   app.MAINT_CFG=cfg;app.subprocess.run=lambda args,**kw:(seen.append((args,kw)),R())[1]
+   self.assertEqual(app.maint_ssh('pc1.local','check'),{'ok':True,'count':0})
+   args,kw=seen[0];self.assertEqual(args[-2:],['slmc-maint@pc1.local','check']);self.assertIn('-oStrictHostKeyChecking=yes',args);self.assertIn('-oBatchMode=yes',args);self.assertEqual(kw['timeout'],700)
+   for bad in ('rm -rf /','status;id','','STATUS'):self.assertRaises(ValueError,app.maint_ssh,'pc1.local',bad)
+   R.stdout=b'kein json';self.assertRaises(RuntimeError,app.maint_ssh,'pc1.local','status')
+  finally: app.MAINT_CFG,app.subprocess.run=old_cfg,old_run
 if __name__=='__main__': unittest.main()

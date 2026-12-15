@@ -47,6 +47,17 @@ Server: bash deployment/server/transfer-key.sh erzeugt bei Bedarf einen separate
 
 Client: vorhandenes client/install-transfer-client.sh ist die Implementierung des Releases. Vor produktivem Einsatz muss dessen root-Synchronisation gegen Symlink-/Race-Angriffe abgesichert werden; außerdem müssen alte Abgaben und Unterrichtsdateien im persistenten SFTP-Chroot beim Profilreset berücksichtigt werden. Bis dahin nur isolierte Test-VM, kein Schülerbetrieb. openssh-server vorab installieren; öffentlichen Schlüssel lokal bereitstellen; sudo bash client/install-transfer-client.sh /root/slmc-transfer.pub. Prüfen: sshd -t, systemctl status ssh schullinux-transfer-sync.timer. TCP 22 nur vom Managementserver zulassen. Übertragung kann bis zu einer Minute dauern. Abgaben vor Neustart einsammeln; keine automatische Löschung ohne abgestimmte Aufbewahrungsregeln.
 
+## Zentrale Wartung (0.5.0, nur Administratoren)
+Die Wartung nutzt einen eigenen SSH-Kanal, getrennt vom SFTP-Transfer. Es gibt vier feste Aktionen: `status`, `check` (apt-get update und Simulation), `upgrade` (apt-get upgrade, nur wenn kein Schüler angemeldet ist) und `reboot` (nach 10 Sekunden). Freie Befehle und Paketinstallationen sind nicht möglich.
+
+Server: `sudo bash deployment/server/maintenance-key.sh` erzeugt `id_maint_ed25519` (Dienstbenutzer `schullinux`) und `/etc/schullinux/maintenance.json`. Hostschlüssel jedes Clients prüfen und in `/var/lib/schullinux/ssh/known_hosts` eintragen (`StrictHostKeyChecking=yes`).
+
+Client (als root, Schüler abgemeldet): `.pub`-Datei des Servers übertragen und `sudo bash client/install-maintenance-client.sh id_maint_ed25519.pub` ausführen. Das Skript legt den gesperrten Benutzer `slmc-maint` an, installiert `/usr/local/libexec/schullinux-maint` und `-gate`, schreibt `authorized_keys` mit `restrict,command="…-gate"`, eine sudoers-Datei mit genau vier Aufrufen (ohne Platzhalter) und `/etc/ssh/sshd_config.d/schullinux-maint.conf` (kein TTY, keine Weiterleitung, kein Passwort).
+
+Rückbau auf einem Client: `sudo rm /etc/ssh/authorized_keys/slmc-maint /etc/sudoers.d/schullinux-maint /etc/ssh/sshd_config.d/schullinux-maint.conf /usr/local/libexec/schullinux-maint /usr/local/libexec/schullinux-maint-gate; sudo userdel slmc-maint; sudo systemctl reload ssh`.
+
+Sicherheitsmodell: Wer den privaten Schlüssel auf dem Server besitzt, kann auf allen Clients diese vier Aktionen als root auslösen (Updates einspielen, Neustart). Der Schlüssel ist daher nur für den Dienstbenutzer lesbar (0600) und darf nie ins Repository. Praxisabnahme an einem Testclient vor dem Einsatz: Status, Updatesuche, Update mit abgemeldetem Schüler, Verweigerung bei angemeldetem Schüler, Neustart.
+
 ## Abnahme
 Anmeldung, tatsächliches Livebild, Sperren/Entsperren, Nachricht, Webseite, Programm, Screenshot, Vollbild, Dateiverteilung und Einsammeln, Neustart/Herunterfahren zuletzt. HTTP 200 allein ist kein Ausführungsnachweis. Test mit mehreren Geräten, Profilreset, Offline-Client, großen Dateien, fehlerhaften Dateinamen, Backup/Restore. Vor 20–50 Geräten Lasttest und physischer Pilot. Prüfungsmodus separat entwickeln. Diagnose: bash deployment/client/diagnose.sh bzw. deployment/server/diagnose.sh.
 

@@ -1,0 +1,10 @@
+#!/bin/bash
+# Forced-Command fuer den SSH-Schluessel des Servers. Nur exakt eine der vier Aktionen wird durchgelassen.
+set -Eeuo pipefail
+case "${SSH_ORIGINAL_COMMAND:-}" in
+ status) exec sudo -n /usr/local/libexec/schullinux-maint status ;;
+ check) exec sudo -n /usr/local/libexec/schullinux-maint check ;;
+ upgrade) exec sudo -n /usr/local/libexec/schullinux-maint upgrade ;;
+ reboot) exec sudo -n /usr/local/libexec/schullinux-maint reboot ;;
+ *) echo '{"ok":false,"error":"Aktion nicht erlaubt"}'; exit 2 ;;
+esac

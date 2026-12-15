@@ -1,0 +1,127 @@
+#!/usr/bin/python3
+"""Whitelist-Wartung fuer SchulLinux-Clients.
+
+Wird ausschliesslich ueber sudo (Benutzer slmc-maint) vom Gate-Skript aufgerufen.
+Akzeptiert genau eine Aktion; es gibt keine freie Kommandoeingabe.
+Ausgabe: genau eine JSON-Zeile mit dem Feld "ok".
+"""
+import fcntl, json, os, shutil, socket, subprocess, sys, time
+
+ACTIONS = ("status", "check", "upgrade", "reboot")
+STUDENT = "schueler"
+LOCK = "/run/schullinux-maint.lock"
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "DEBIAN_FRONTEND": "noninteractive"}
+
+
+def finish(data, code=0):
+    print(json.dumps(data, ensure_ascii=False))
+    sys.exit(code)
+
+
+def run(args, timeout):
+    return subprocess.run(args, env=ENV, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, timeout=timeout, text=True, errors="replace")
+
+
+def student_logged_in():
+    """Im Zweifel wahr: Kann die Sitzung nicht ermittelt werden, wird nichts veraendert."""
+    try:
+        listing = run(["loginctl", "list-sessions", "--no-legend"], 15)
+    except (OSError, subprocess.SubprocessError):
+        return True
+    if listing.returncode != 0:
+        return True
+    return any(len(line.split()) >= 3 and line.split()[2] == STUDENT for line in listing.stdout.splitlines())
+
+
+def reboot_required():
+    return os.path.exists("/run/reboot-required") or os.path.exists("/var/run/reboot-required")
+
+
+def lock():
+    handle = open(LOCK, "w")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        finish({"ok": False, "error": "Eine andere Wartung laeuft bereits"}, 5)
+    return handle
+
+
+def read(path):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as handle:
+            return handle.read()
+    except OSError:
+        return ""
+
+
+def status():
+    os_name = ""
+    for line in read("/etc/os-release").splitlines():
+        if line.startswith("PRETTY_NAME="):
+            os_name = line.split("=", 1)[1].strip().strip('"')
+    uptime = read("/proc/uptime").split()
+    mem = {k: v for k, v in (l.split(":", 1) for l in read("/proc/meminfo").splitlines() if ":" in l)}
+    try:
+        disk = shutil.disk_usage("/")
+        free_mb, total_mb = disk.free // 2**20, disk.total // 2**20
+    except OSError:
+        free_mb = total_mb = None
+    stamp = "/var/lib/apt/periodic/update-success-stamp"
+    version = None
+    try:
+        queried = run(["dpkg-query", "-W", "-f=${Version}", "veyon-service"], 15)
+        version = queried.stdout.strip() if queried.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError):
+        pass
+    finish({"ok": True, "hostname": socket.gethostname(), "os": os_name, "kernel": os.uname().release,
+            "uptime_seconds": int(float(uptime[0])) if uptime else None,
+            "disk_free_mb": free_mb, "disk_total_mb": total_mb,
+            "mem_total_mb": int(mem["MemTotal"].split()[0]) // 1024 if "MemTotal" in mem else None,
+            "reboot_required": reboot_required(), "student_logged_in": student_logged_in(),
+            "apt_updated_at": int(os.path.getmtime(stamp)) if os.path.exists(stamp) else None, "veyon": version})
+
+
+def check():
+    handle = lock()
+    refreshed = run(["apt-get", "update", "-q"], 600)
+    if refreshed.returncode != 0:
+        finish({"ok": False, "error": "apt-get update fehlgeschlagen", "log_tail": refreshed.stdout.splitlines()[-8:]}, 6)
+    simulated = run(["apt-get", "-s", "-q", "upgrade"], 300)
+    names = [l.split()[1] for l in simulated.stdout.splitlines() if l.startswith("Inst ") and len(l.split()) > 1]
+    handle.close()
+    finish({"ok": True, "count": len(names), "upgradable": names[:200], "truncated": len(names) > 200})
+
+
+def upgrade():
+    if student_logged_in():
+        finish({"ok": False, "error": "Ein Schueler ist angemeldet oder die Sitzung ist nicht pruefbar"}, 3)
+    handle = lock()
+    done = run(["apt-get", "-y", "-q", "-o", "Dpkg::Options::=--force-confold", "-o", "DPkg::Lock::Timeout=300", "upgrade"], 3600)
+    handle.close()
+    finish({"ok": done.returncode == 0, "reboot_required": reboot_required(), "returncode": done.returncode,
+            "log_tail": done.stdout.splitlines()[-12:]}, 0 if done.returncode == 0 else 7)
+
+
+def reboot():
+    handle = lock()
+    started = run(["systemd-run", "--on-active=10s", "--unit=schullinux-maint-reboot", "/bin/systemctl", "reboot"], 30)
+    handle.close()
+    finish({"ok": started.returncode == 0, "message": "Neustart in 10 Sekunden"} if started.returncode == 0
+           else {"ok": False, "error": "Neustart konnte nicht geplant werden", "log_tail": started.stdout.splitlines()[-4:]}, 0 if started.returncode == 0 else 8)
+
+
+def main(argv):
+    if len(argv) != 2 or argv[1] not in ACTIONS:
+        finish({"ok": False, "error": "Aktion nicht erlaubt"}, 2)
+    action = argv[1]
+    if action != "status" and os.geteuid() != 0:
+        finish({"ok": False, "error": "Nur ueber sudo ausfuehrbar"}, 4)
+    try:
+        {"status": status, "check": check, "upgrade": upgrade, "reboot": reboot}[action]()
+    except subprocess.TimeoutExpired:
+        finish({"ok": False, "error": "Zeitueberschreitung"}, 9)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

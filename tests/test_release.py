@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Statische Release-, UI- und Installationsprüfung ohne Root-Rechte."""
-import pathlib, unittest
+import os, pathlib, subprocess, sys, unittest
 ROOT=pathlib.Path(__file__).parents[1]
 class ReleaseTest(unittest.TestCase):
  def test_release_layout(self):
@@ -36,4 +36,22 @@ class ReleaseTest(unittest.TestCase):
   app=(ROOT/'app.py').read_text()
   for endpoint in ('http://127.0.0.1:11080/api/v1','authentication/{self.host}','"framebuffer"','feature/{uid}','Connection-Uid'):
    self.assertIn(endpoint,app)
+ def test_maintenance_client_is_whitelisted_and_restricted(self):
+  installer=(ROOT/'client/install-maintenance-client.sh').read_text()
+  for needed in ('restrict,command="/usr/local/libexec/schullinux-maint-gate"','visudo -cf','PermitTTY no','DisableForwarding yes','PasswordAuthentication no','passwd -l slmc-maint'):
+   self.assertIn(needed,installer)
+  sudoers=[l for l in installer.splitlines() if l.startswith('slmc-maint ALL=')][0]
+  self.assertNotIn('*',sudoers);self.assertEqual(sudoers.count('schullinux-maint '),4)
+  gate=(ROOT/'client/schullinux-maint-gate').read_text()
+  self.assertNotIn('eval',gate);self.assertNotIn('$SSH_ORIGINAL_COMMAND',gate.replace('${SSH_ORIGINAL_COMMAND:-}',''))
+  for script in ('client/install-maintenance-client.sh','client/schullinux-maint-gate','deployment/server/maintenance-key.sh'):
+   self.assertEqual(subprocess.run(['bash','-n',str(ROOT/script)]).returncode,0,script)
+ def test_maintenance_scripts_reject_unknown_actions(self):
+  for bad in ('rm','status;id','','STATUS','upgrade --force'):
+   run=subprocess.run([sys.executable,str(ROOT/'client/schullinux-maint'),bad],capture_output=True,text=True);self.assertEqual(run.returncode,2,bad);self.assertIn('nicht erlaubt',run.stdout)
+  self.assertEqual(subprocess.run([sys.executable,str(ROOT/'client/schullinux-maint')],capture_output=True).returncode,2)
+  if os.geteuid()!=0:
+   self.assertEqual(subprocess.run([sys.executable,str(ROOT/'client/schullinux-maint'),'upgrade'],capture_output=True).returncode,4)
+  for bad in ('status; id','rm -rf /','','status extra'):
+   env={**os.environ,'SSH_ORIGINAL_COMMAND':bad};run=subprocess.run(['bash',str(ROOT/'client/schullinux-maint-gate')],env=env,capture_output=True,text=True);self.assertEqual(run.returncode,2,bad);self.assertIn('nicht erlaubt',run.stdout)
 if __name__=='__main__': unittest.main()
