@@ -1,7 +1,7 @@
-# Testprotokoll v0.6.0
+# Testprotokoll v0.6.1
 
 Stand: 15. Dezember 2026. Dieses Dokument beschreibt den Teststatus des
-Stands v0.6.0 (noch nicht veröffentlicht); die praktische Abnahme am Testclient steht aus.
+Stands v0.6.1 (noch nicht veröffentlicht). Die Wartung ist an einem Testclient praktisch bestätigt (siehe docs/CURRENT_STATE.md); die praktische Abnahme von 0.6.1 selbst steht aus.
 
 ## Automatisiert erfolgreich
 
@@ -47,7 +47,7 @@ werden vom Update nicht verändert.
 ## Installation
 
 ```bash
-sudo schullinux-update v0.6.0
+sudo schullinux-update v0.6.1
 ```
 
 Das Update legt vor Änderungen eine Sicherung unter `/var/backups/schullinux-*`
