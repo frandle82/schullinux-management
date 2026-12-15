@@ -2,6 +2,14 @@
 
 ## Unveröffentlicht
 
+## v0.6.1
+
+- Gemeinsamer Verbindungsstatus für Wartung und Dateiübertragung (`GET /api/connections`, `ready` in `GET /api/maintenance`): "bereit" erst, wenn Schlüsseldatei und `known_hosts` vorhanden und nicht leer sind. Wartungs- und Dateiansicht zeigen denselben Hinweis, ob der Kanal fehlt, unvollständig oder leer ist. Die beiden SSH-Kanäle bleiben getrennt.
+- Wartung: Ein Neustart-Auftrag bleibt aktiv, bis der Client wieder antwortet (höchstens 10 Minuten). Dashboard zeigt "Neustart läuft, Client offline seit …", weitere Aktionen für das Gerät sind währenddessen gesperrt, die Rückmeldung nennt den Grund.
+- Neues Hilfsskript `deployment/server/maintenance-add-client.sh` zum Einrichten weiterer Wartungs-Clients (Hostschlüssel nur nach Fingerabdruckvergleich, nur gegen Attrappen getestet). Es wird nicht vom Update installiert.
+- Regressionstest, dass `/api/me` weder Passwort noch CSRF-Token ausgibt. README: Störung "Wartung nicht eingerichtet" durch Rechte an `/etc/schullinux`.
+- Keine Datenbankmigration, keine Änderung an Nginx, TLS oder der Veyon-Konfiguration.
+
 ## v0.6.0
 
 - Neue Dashboard-Aktionen: Eingaben sperren/freigeben, angemeldeten Benutzer abmelden (mit Bestätigung), Geräte per Wake-on-LAN einschalten und angemeldete Benutzer anzeigen. Die Veyon-UUIDs stammen aus dem Quellcode 4.11.7; die Wirkung von Eingabesperre und Abmelden über die WebAPI ist noch am echten Client zu bestätigen.

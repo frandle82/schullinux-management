@@ -1,6 +1,6 @@
 # SchulLinux Management Center
 
-Version **0.6.0** enthält die authentifizierte Live-Ansicht, Live-Dialog, Vollbild, Einzel- und Sammel-Screenshots sowie einstellbare Bildschirmaktualisierung. SQLite, Nutzer, Räume, Geräte sowie Nginx-, TLS- und Veyon-Einstellungen bleiben erhalten.
+Version **0.6.1** enthält die authentifizierte Live-Ansicht, Live-Dialog, Vollbild, Einzel- und Sammel-Screenshots sowie einstellbare Bildschirmaktualisierung. SQLite, Nutzer, Räume, Geräte sowie Nginx-, TLS- und Veyon-Einstellungen bleiben erhalten.
 
 ## Entwicklung mit Claude Code und Antigravity
 
@@ -34,7 +34,7 @@ Die verwendeten API-Aufrufe entsprechen der Veyon-WebAPI: `POST/DELETE /api/v1/a
 Der vorhandene Deploy-Key-Launcher lädt benannte Release-Tags. Ein Update wird so ausgeführt:
 
 ```bash
-sudo schullinux-update v0.6.0
+sudo schullinux-update v0.6.1
 ```
 
 Bei einer vorhandenen Installation bis einschließlich v0.4.0 akzeptiert der
