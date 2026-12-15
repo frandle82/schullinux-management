@@ -1,6 +1,6 @@
 "use strict";
 // Zentrale Wartung (nur Administratoren): Zustand abfragen, Updates prüfen, installieren, Neustart.
-let maint = [], maintState = "idle", maintConfigured = true, maintOffset = 0, maintTimer = null, maintSelected = new Set();
+let maint = [], maintState = "idle", maintConfigured = true, maintChannel = { configured: true, ready: true }, maintOffset = 0, maintTimer = null, maintSelected = new Set();
 const maintLabels = { status: "Status", check: "Updatesuche", upgrade: "Installation", reboot: "Neustart" };
 const maintTime = t => t ? new Date(t * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
 const maintDur = s => s == null ? "?" : s >= 86400 ? Math.floor(s / 86400) + " d" : s >= 3600 ? Math.floor(s / 3600) + " h" : Math.floor(s / 60) + " min";
@@ -34,7 +34,7 @@ function visibleMaint() { const f = $("#maint-room").value; return maint.filter(
 function renderMaint() {
   const box = $("#maint-table");
   const roomSel = $("#maint-room"), before = roomSel.value; roomSel.replaceChildren(new Option("Alle Räume", ""), new Option("Ohne Raum", "none"), ...rooms.map(r => new Option(text(r.name), r.id))); roomSel.value = before;
-  $("#maint-config").classList.toggle("hidden", maintConfigured);
+  showConnectionNotice($("#maint-config"), "maintenance", maintChannel);
   document.querySelectorAll(".maint-act").forEach(b => b.disabled = !maintConfigured);
   if (maintState === "loading" && !maint.length) return stateLine(box, "loading", "Wartungsdaten werden geladen …");
   if (maintState.startsWith("error:")) return stateLine(box, "error", maintState.slice(6));
@@ -50,7 +50,7 @@ function renderMaint() {
 }
 async function loadMaint(quiet) {
   if (!quiet) { maintState = "loading"; renderMaint(); }
-  try { const r = await api("/api/maintenance"); maint = r.devices; maintConfigured = r.configured; maintOffset = r.now - Date.now() / 1000; maintState = "idle"; for (const id of [...maintSelected]) if (!maint.some(d => d.id === id && d.enabled)) maintSelected.delete(id); }
+  try { const r = await api("/api/maintenance"); maint = r.devices; maintChannel = { configured: r.configured, ready: r.ready }; maintConfigured = r.configured && r.ready; maintOffset = r.now - Date.now() / 1000; maintState = "idle"; for (const id of [...maintSelected]) if (!maint.some(d => d.id === id && d.enabled)) maintSelected.delete(id); }
   catch (e) { maintState = "error:" + e.message; }
   renderMaint(); schedulePoll();
 }
@@ -59,7 +59,7 @@ function schedulePoll() {
   if (currentView === "maintenance" && maint.some(d => Object.values(d.runs).some(r => r.status === "running"))) maintTimer = setTimeout(() => loadMaint(true), 4000);
 }
 function showMaintenance(view, fresh) { if (view !== "maintenance") { clearTimeout(maintTimer); return; } if (fresh) loadMaint(false); else renderMaint(); }
-function resetMaintenance() { clearTimeout(maintTimer); maint = []; maintSelected.clear(); maintState = "idle"; }
+function resetMaintenance() { clearTimeout(maintTimer); maintChannel = { configured: true, ready: true }; maintConfigured = true; maint = []; maintSelected.clear(); maintState = "idle"; }
 async function startMaint(action) {
   const ids = [...maintSelected]; if (!ids.length) return message("Bitte mindestens ein Gerät auswählen.", true);
   const warn = { upgrade: "Updates auf " + ids.length + " Gerät(en) installieren? Auf Geräten mit angemeldetem Schüler wird nichts installiert.", reboot: ids.length + " Gerät(e) neu starten? Der Neustart beginnt nach 10 Sekunden." }[action];

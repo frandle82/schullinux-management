@@ -21,5 +21,8 @@ try {
  await new Promise(resolve=>{const n=++id;pending.set(n,resolve);ws.send(JSON.stringify({id:n,method:"Emulation.setDeviceMetricsOverride",params:{width:390,height:800,deviceScaleFactor:1,mobile:true}}))});
  const mobile=await evaluate(`(async()=>{const bad=[];for(const v of ['dashboard','files','exam','devices','rooms','maintenance','users','audit']){document.querySelector('[data-view='+v+']').click();await new Promise(r=>setTimeout(r,250));if(document.documentElement.scrollWidth>window.innerWidth+1)bad.push(v+':'+document.documentElement.scrollWidth);}return bad;})()`);
  if(mobile.result?.result?.value?.length!==0)throw Error("Horizontaler Überlauf bei 390 px: "+JSON.stringify(mobile.result?.result?.value??mobile));
+ const notices=await evaluate(`(async()=>{const out={};for(const [v,id] of [['files','#transfer-config'],['maintenance','#maint-config']]){document.querySelector('[data-view='+v+']').click();await new Promise(r=>setTimeout(r,400));const n=document.querySelector(id);out[v]=n.classList.contains('hidden')?'':n.textContent;}return out;})()`);
+ const nv=notices.result?.result?.value||{};
+ if(!/Dateiübertragung ist auf dem Server nicht eingerichtet/.test(nv.files||"")||!/Wartung ist auf dem Server nicht eingerichtet/.test(nv.maintenance||""))throw Error("Verbindungshinweise fehlen: "+JSON.stringify(nv));
  ws.close(); console.log("Echter Browser-Test erfolgreich.");
 } finally { chrome.kill("SIGTERM"); }

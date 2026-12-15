@@ -286,6 +286,13 @@ def exam_row(r,full=False):
 def maintenance_config():
  try:return json.loads(MAINT_CFG.read_text())
  except (FileNotFoundError,PermissionError):raise ValueError("Wartung ist nicht konfiguriert (siehe deployment/README.md)")
+def channel_state(cfg_path):
+ """Gemeinsamer Verbindungsstatus eines SSH-Kanals: configured=Konfiguration lesbar, ready=Schlüssel und known_hosts vorhanden. Keine Pfade oder Schlüsselinhalte nach außen."""
+ try:cfg=json.loads(Path(cfg_path).read_text())
+ except (OSError,ValueError):return {"configured":False,"ready":False}
+ if not isinstance(cfg,dict):return {"configured":False,"ready":False}
+ ready=all(cfg.get(k) and Path(str(cfg[k])).is_file() for k in ("identity_file","known_hosts"))
+ return {"configured":True,"ready":ready}
 def maint_ssh(host,action):
  """Fuehrt genau eine Whitelist-Aktion per SSH aus; der Client erzwingt sie zusaetzlich per Forced-Command."""
  if action not in MAINT_ACTIONS:raise ValueError("Aktion ungültig")
@@ -575,9 +582,11 @@ def api(env,start):
   return respond(start,"200 OK",{"now":int(time.time()),"exam":exam_row(row,True)})
  if path=="/api/maintenance" and method=="GET":
   protect_read(env,True)
-  try:maintenance_config();configured=True
-  except ValueError:configured=False
-  return respond(start,"200 OK",{"now":int(time.time()),"configured":configured,"devices":maint_state()})
+  st=channel_state(MAINT_CFG)
+  return respond(start,"200 OK",{"now":int(time.time()),"configured":st["configured"],"ready":st["ready"],"devices":maint_state()})
+ if path=="/api/connections" and method=="GET":
+  protect_read(env)
+  return respond(start,"200 OK",{"maintenance":channel_state(MAINT_CFG),"transfer":channel_state(TRANSFER_CFG)})
  if path=="/api/maintenance" and method=="POST":
   u=protect(env,True);act=d.get("action");ids=device_ids(d.get("device_ids",[]))
   if act not in MAINT_ACTIONS:raise ValueError("Aktion ungültig")
