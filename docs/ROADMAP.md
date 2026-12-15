@@ -1,2 +1,2 @@
 # Roadmap
-0.4.1 Stabilität/Sicherheit; 0.5.0 Livebild/Vollbild/Screenshots/Steuerung; 0.6.0 Geräte-, Raum- und Nutzerverwaltung; 0.7.0 Unterricht/Prüfungen; 0.8.0 zentrale Wartung; 1.0.0 praktische Abnahme, Last- und Sicherheitstests. Vorgemerkt (Wartung): sichtbarer Zustand "Neustart läuft, Client offline" mit Sperre gegen Doppelstart, bis der Client wieder antwortet. Reihenfolge ist Planung, keine Freigabe einzelner Features oder Releases.
+0.4.1 Stabilität/Sicherheit; 0.5.0 Livebild/Vollbild/Screenshots/Steuerung; 0.6.0 Geräte-, Raum- und Nutzerverwaltung; 0.7.0 Unterricht/Prüfungen; 0.8.0 zentrale Wartung; 1.0.0 praktische Abnahme, Last- und Sicherheitstests. Reihenfolge ist Planung, keine Freigabe einzelner Features oder Releases.

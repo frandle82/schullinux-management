@@ -6,6 +6,7 @@ const maintTime = t => t ? new Date(t * 1000).toLocaleString("de-DE", { day: "2-
 const maintDur = s => s == null ? "?" : s >= 86400 ? Math.floor(s / 86400) + " d" : s >= 3600 ? Math.floor(s / 3600) + " h" : Math.floor(s / 60) + " min";
 function runCell(run, ok) {
   if (!run) return el("span", { className: "hint" }, "Noch nicht ausgeführt");
+  if (run.status === "running" && run.result.phase === "reboot") return el("span", { className: "maint-running", role: "status" }, "Neustart läuft, Client offline seit " + maintTime(run.result.since) + " …");
   if (run.status === "running") return el("span", { className: "maint-running" }, "läuft seit " + maintTime(run.started_at) + " …");
   if (run.status === "interrupted") return el("span", { className: "overdue" }, "Unterbrochen (Dienst neu gestartet)");
   if (run.status === "error") return el("span", { className: "overdue", role: "status" }, "Fehler: " + text(run.result.error || "unbekannt") + " · " + maintTime(run.finished_at));
@@ -28,7 +29,7 @@ function lastActionText(d) {
   const runs = [d.runs.upgrade, d.runs.reboot].filter(Boolean).sort((a, b) => b.started_at - a.started_at), run = runs[0];
   if (!run) return el("span", { className: "hint" }, "Keine");
   const label = maintLabels[Object.keys(d.runs).find(k => d.runs[k] === run)];
-  return runCell(run, r => el("span", {}, label + " " + (r.result.ok ? "erfolgreich" : "fehlgeschlagen") + " · " + maintTime(r.finished_at) + (r.result.reboot_required ? " · Neustart nötig" : "")));
+  return runCell(run, r => el("span", {}, label + " " + (r.result.ok ? "erfolgreich" : "fehlgeschlagen") + " · " + maintTime(r.finished_at) + (r.result.seconds ? " · wieder erreichbar nach " + r.result.seconds + " s" : "") + (r.result.reboot_required ? " · Neustart nötig" : "")));
 }
 function visibleMaint() { const f = $("#maint-room").value; return maint.filter(d => inRoom(d, f)); }
 function renderMaint() {
@@ -67,7 +68,7 @@ async function startMaint(action) {
   document.querySelectorAll(".maint-act").forEach(b => b.disabled = true);
   try {
     const r = await api("/api/maintenance", { method: "POST", body: JSON.stringify({ action, device_ids: ids, confirm: action === "upgrade" || action === "reboot" ? true : undefined }) });
-    message(maintLabels[action] + " gestartet auf " + r.started.length + " Gerät(en)" + (r.skipped.length ? ", " + r.skipped.length + " übersprungen (läuft bereits)" : ""), !!r.skipped.length);
+    message(maintLabels[action] + " gestartet auf " + r.started.length + " Gerät(en)" + (r.skipped.length ? ", " + r.skipped.length + " übersprungen: " + [...new Set(r.skipped.map(s => s.error))].join("; ") : ""), !!r.skipped.length);
     await loadMaint(true);
   } catch (e) { message(e.message, true); } finally { document.querySelectorAll(".maint-act").forEach(b => b.disabled = !maintConfigured); }
 }
