@@ -1,4 +1,7 @@
 # SchulLinux – gemeinsame Agentenregeln
+
+## Verbindlicher Sitzungsstart
+Vor der ersten fachlichen Anfrage die Skill-Prüfung gemäß `docs/SKILL_PREFLIGHT.md` durchführen. REA ist für UI-Arbeit verbindlich; ohne verifizierten Original-Skill keine UI-Implementierung. Fehlende Skills und Installationsbedarf ausdrücklich melden.
 Gilt für Claude Code, Codex, Gemini/Antigravity und Menschen. Kommunikation mit Andreas auf Deutsch.
 - Vor Änderungen: git status --short --branch, git worktree list, git rev-parse HEAD; Repository frandle82/schullinux-management verifizieren. Fremde Änderungen erhalten; bei Konflikten stoppen. Separate Worktrees für parallele Agenten.
 - Keine destruktiven Git-Befehle, keine ungefragten Commits, Pushes, Tags, Releases oder Produktionsinstallationen. Explizite Freigabe je Aktion; keine Sicherheitskontrollen umgehen.
