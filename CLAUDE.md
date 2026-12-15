@@ -1,4 +1,7 @@
 # Claude Code – SchulLinux
+
+## Verbindlicher Sitzungsstart
+Vor der ersten fachlichen Anfrage die Skill-Prüfung gemäß `docs/SKILL_PREFLIGHT.md` durchführen. REA ist für UI-Arbeit verbindlich; ohne verifizierten Original-Skill keine UI-Implementierung. Fehlende Skills und Installationsbedarf ausdrücklich melden.
 @AGENTS.md
 
 Keine dangerously-skip-permissions-Option oder breite Allowlist. Lade passende Skills über das Skill-Werkzeug vor der Arbeit.
