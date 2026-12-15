@@ -213,6 +213,16 @@ class AppTest(unittest.TestCase):
   try:
    app.MAINT_CFG=Path(app.DATA)/'fehlt.json'
    self.assertEqual(self.call('/api/maintenance',headers=head)[2]['configured'],False)
+   old_t=app.TRANSFER_CFG;app.TRANSFER_CFG=Path(app.DATA)/'fehlt-transfer.json'
+   self.assertEqual(self.call('/api/connections')[0],'403 Forbidden')
+   self.assertEqual(self.call('/api/connections',headers=thead)[2],{'maintenance':{'configured':False,'ready':False},'transfer':{'configured':False,'ready':False}})
+   key=Path(app.DATA)/'k';known=Path(app.DATA)/'kh';key.write_text('x');known.write_text('y')
+   app.MAINT_CFG=Path(app.DATA)/'m-ok.json';app.MAINT_CFG.write_text(json.dumps({'identity_file':str(key),'known_hosts':str(known)}))
+   app.TRANSFER_CFG=Path(app.DATA)/'t-halb.json';app.TRANSFER_CFG.write_text(json.dumps({'identity_file':str(key),'known_hosts':str(Path(app.DATA)/'weg')}))
+   r=self.call('/api/connections',headers=thead)[2];self.assertEqual(r['maintenance'],{'configured':True,'ready':True});self.assertEqual(r['transfer'],{'configured':True,'ready':False})
+   self.assertEqual(self.call('/api/maintenance',headers=head)[2]['ready'],True)
+   self.assertNotIn(str(key),json.dumps(r))
+   app.TRANSFER_CFG=old_t;app.MAINT_CFG=Path(app.DATA)/'fehlt.json'
    status,_,r=self.call('/api/maintenance','POST',{'action':'status','device_ids':[401]},head);self.assertEqual(status,'400 Bad Request');self.assertIn('nicht konfiguriert',r['error'])
    app.MAINT_CFG=Path(app.DATA)/'maintenance.json';app.MAINT_CFG.write_text('{}')
    calls=[]

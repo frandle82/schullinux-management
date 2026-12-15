@@ -88,3 +88,24 @@ $("#user-info").addEventListener("click", loadUserInfo);
 $("#audit-reload").addEventListener("click", loadAudit);
 $("#audit-limit").addEventListener("change", loadAudit);
 $("#audit-filter").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); loadAudit(); } });
+
+// Gemeinsamer Verbindungsstatus der SSH-Kanäle (Wartung, Dateiübertragung). Dieselbe Prüfung und derselbe Hinweistext für alle Ansichten.
+const connectionKinds = {
+  maintenance: { name: "Die Wartung", file: "/etc/schullinux/maintenance.json" },
+  transfer: { name: "Die Dateiübertragung", file: "/etc/schullinux/transfer.json" }
+};
+let connections = null;
+function showConnectionNotice(box, kind, st) {
+  const k = connectionKinds[kind], ok = !st || (st.configured && st.ready);
+  box.classList.toggle("hidden", ok);
+  if (ok) return box.replaceChildren();
+  box.replaceChildren(...(st.configured
+    ? [k.name + " ist eingerichtet, aber Schlüsseldatei oder known_hosts fehlt. Hostschlüssel der Clients prüfen und eintragen, siehe ", el("code", {}, "deployment/README.md"), "."]
+    : [k.name + " ist auf dem Server nicht eingerichtet. Schlüssel und ", el("code", {}, k.file), " anlegen, siehe ", el("code", {}, "deployment/README.md"), "."]));
+}
+async function loadConnections() {
+  try { connections = await api("/api/connections"); } catch (e) { connections = null; }
+  showConnectionNotice($("#transfer-config"), "transfer", connections && connections.transfer);
+}
+function showConnections(view) { if (view === "files") loadConnections(); }
+function resetConnections() { connections = null; $("#transfer-config").classList.add("hidden"); $("#transfer-config").replaceChildren(); }
