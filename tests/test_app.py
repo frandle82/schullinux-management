@@ -134,4 +134,28 @@ class AppTest(unittest.TestCase):
    status,_,_=self.call(result['download'],'GET',headers={'Cookie':teacher_headers['Set-Cookie']})
    self.assertEqual(status,'404 Not Found')
   finally: app.sftp=original
+ def test_presentation_start_and_stop(self):
+  head=self.admin_session()
+  with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(201,'Quelle','quelle.local',1),(202,'Ziel-A','ziel-a.local',1),(203,'Ziel-B','ziel-b.local',1),(204,'Aus','aus.local',0)")
+  calls=[];original=app.veyon_features;fail={'host':None}
+  def fake(host,cl):
+   calls.append((host,list(cl)))
+   if host==fail['host']:raise RuntimeError('Veyon nicht erreichbar')
+  try:
+   app.veyon_features=fake
+   status,_,r=self.call('/api/presentation','POST',{'action':'start','device_ids':[201,202,203],'source_id':201,'mode':'fullscreen'},head)
+   self.assertEqual(status,'200 OK');self.assertEqual(len(r['results']),3)
+   self.assertEqual(calls[0][0],'quelle.local');self.assertEqual(calls[0][1],[(app.DEMO['server'],True,{'demoServerPort':11400,'vncServerPortOffset':0})])
+   client=[c for c in calls if c[0]=='ziel-a.local'][0][1][0];self.assertEqual(client,(app.DEMO['fullscreen'],True,{'demoServerHost':'quelle.local','demoServerPort':11400}))
+   self.assertFalse(any(h=='quelle.local' and cl[0][0]==app.DEMO['fullscreen'] for h,cl in calls[1:]))
+   for bad in ({'action':'start','device_ids':[201,202],'source_id':999,'mode':'window'},{'action':'start','device_ids':[201],'source_id':201,'mode':'window'},{'action':'start','device_ids':[201,202],'source_id':201,'mode':'x'},{'action':'start','device_ids':[201,204],'source_id':201,'mode':'window'},{'action':'pause','device_ids':[201]}):
+    self.assertEqual(self.call('/api/presentation','POST',bad,head)[0],'400 Bad Request',bad)
+   calls.clear();fail['host']='quelle.local'
+   status,_,r=self.call('/api/presentation','POST',{'action':'start','device_ids':[201,202],'source_id':201,'mode':'window'},head)
+   self.assertEqual(status,'502 Bad Gateway');self.assertEqual(len(calls),1)
+   fail['host']=None;calls.clear()
+   status,_,r=self.call('/api/presentation','POST',{'action':'stop','device_ids':[201,202,204]},head)
+   self.assertEqual(status,'200 OK');self.assertEqual(len(calls),2);self.assertEqual([x[0] for x in calls[0][1]],[app.DEMO['server'],app.DEMO['fullscreen'],app.DEMO['window']])
+   self.assertEqual(self.call('/api/presentation','POST',{'action':'stop','device_ids':[201]},{})[0],'403 Forbidden')
+  finally: app.veyon_features=original
 if __name__=='__main__': unittest.main()

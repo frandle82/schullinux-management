@@ -13,6 +13,8 @@ VERSION="0.5.0-rc.5"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schull
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None)}
+# Aus dem Veyon-4.11.7-Quellcode (plugins/demo/DemoFeaturePlugin.cpp) belegt; Argumentnamen sind camelCase.
+DEMO={"server":"e4b6e743-1f5b-491d-9364-e091086200f4","fullscreen":"7b6231bd-eb89-45d3-af32-f70663b2f878","window":"ae45c3db-dc2e-4204-ae8b-374cdab8c62c"}
 def now(): return datetime.now(timezone.utc).isoformat()
 def con():
  c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; c.execute("PRAGMA foreign_keys=ON"); return c
@@ -108,6 +110,7 @@ class Veyon:
    time.sleep(5)
    try: self.request("DELETE",f"authentication/{self.host}")
    except RuntimeError: pass
+ def feature(self,uid,active,args): return self.request("PUT",f"feature/{uid}",{"active":active,"arguments":args})
  def action(self,name,payload):
   uid,active,args=FEATURES[name]
   if name=="nachricht": args={"text":payload.get("text","")}
@@ -121,6 +124,22 @@ def veyon(host,name=None,payload=None,screen=False):
  try:
   v.login(); return v.request("GET","framebuffer",binary=True) if screen else v.action(name,payload)
  finally: v.close()
+def veyon_features(host,calls):
+ """Mehrere Feature-Aufrufe über eine Verbindung zu einem Gerät."""
+ v=Veyon(host)
+ try:
+  v.login()
+  for uid,active,args in calls: v.feature(uid,active,args)
+ finally: v.close()
+def run_parallel(devices,calls_for):
+ results=[]
+ with ThreadPoolExecutor(max_workers=8) as pool:
+  futures={pool.submit(veyon_features,x["host"],calls_for(x)):x for x in devices}
+  for future in as_completed(futures):
+   x=futures[future]
+   try:future.result();results.append({"id":x["id"],"ok":True})
+   except RuntimeError as e:results.append({"id":x["id"],"ok":False,"error":str(e)})
+ return results
 def respond(start,status,value,headers=()):
  raw=json.dumps(value,ensure_ascii=False).encode(); start(status,[("Content-Type","application/json; charset=utf-8"),("Content-Length",str(len(raw))),("Cache-Control","no-store")]+list(headers)); return [raw]
 def session_cookie(token,max_age=None):
@@ -372,6 +391,28 @@ def api(env,start):
        detail["password_changed"]=True
   if not n:return respond(start,"404 Not Found",{"error":"Eintrag nicht gefunden"})
   audit(u,f"verwaltung_{kind}_{method.lower()}",[rid],detail);return respond(start,"200 OK",{"ok":True})
+ if path=="/api/presentation" and method=="POST":
+  u=protect(env);act=d.get("action");ids=device_ids(d.get("device_ids",[]));port=int(config().get("demo_server_port",11400))
+  if act not in ("start","stop"):raise ValueError("Aktion ungültig")
+  devices=selected_devices(ids)
+  if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")
+  if act=="stop":
+   results=run_parallel(devices,lambda x:[(DEMO["server"],False,{}),(DEMO["fullscreen"],False,{}),(DEMO["window"],False,{})])
+   audit(u,"praesentation_beenden",ids,results);return respond(start,"200 OK",{"results":results})
+  mode=d.get("mode")
+  if mode not in ("fullscreen","window"):raise ValueError("Darstellung ungültig")
+  try:source=int(d.get("source_id"))
+  except (TypeError,ValueError):raise ValueError("Quellgerät ungültig")
+  source_device=next((x for x in devices if x["id"]==source),None)
+  if not source_device:raise ValueError("Das Quellgerät muss ausgewählt und aktiv sein")
+  targets=[x for x in devices if x["id"]!=source]
+  if not targets:raise ValueError("Mindestens ein Empfängergerät erforderlich")
+  first=run_parallel([source_device],lambda x:[(DEMO["server"],True,{"demoServerPort":port,"vncServerPortOffset":0})])
+  if not first[0]["ok"]:
+   audit(u,"praesentation_start",ids,first);return respond(start,"502 Bad Gateway",{"error":"Das Quellgerät konnte die Übertragung nicht starten: "+first[0]["error"],"results":first})
+  args={"demoServerHost":source_device["host"],"demoServerPort":port}
+  results=first+run_parallel(targets,lambda x:[(DEMO[mode],True,args)])
+  audit(u,"praesentation_start",ids,results);return respond(start,"200 OK",{"results":results})
  if path=="/api/action" and method=="POST":
   u=protect(env); act=d.get("action"); ids=d.get("device_ids",[])
   if act not in FEATURES or not isinstance(ids,list) or not ids:raise ValueError("Aktion oder Geräteauswahl ungültig")

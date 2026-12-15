@@ -1,6 +1,6 @@
 import {spawn} from "node:child_process";
 const sleep=ms=>new Promise(r=>setTimeout(r,ms)), port=10000+(process.pid%20000);
-const chrome=spawn("/usr/bin/chromium",["--headless=new","--no-sandbox","--disable-gpu","--unsafely-treat-insecure-origin-as-secure=http://127.0.0.1:3010","--remote-debugging-address=127.0.0.1",`--remote-debugging-port=${port}`,`--user-data-dir=/tmp/slmc-chromium-${process.pid}`,"about:blank"],{stdio:"ignore"});
+const chrome=spawn(process.env.CHROMIUM_BIN||"/usr/bin/chromium",["--headless=new","--no-sandbox","--disable-gpu","--unsafely-treat-insecure-origin-as-secure=http://127.0.0.1:3010","--remote-debugging-address=127.0.0.1",`--remote-debugging-port=${port}`,`--user-data-dir=/tmp/slmc-chromium-${process.pid}`,"about:blank"],{stdio:"ignore"});
 try {
  let info; for(let i=0;i<30;i++){try{info=await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();break}catch{await sleep(100)}}
  if(!info) throw Error("Chromium-CDP nicht verfügbar");
