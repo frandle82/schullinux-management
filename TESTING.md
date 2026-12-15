@@ -1,14 +1,14 @@
-# Testprotokoll v0.5.0
+# Testprotokoll v0.6.0
 
 Stand: 15. Dezember 2026. Dieses Dokument beschreibt den Teststatus des
-Stands v0.5.0 (noch nicht veröffentlicht); die praktische Abnahme am Testclient steht aus.
+Stands v0.6.0 (noch nicht veröffentlicht); die praktische Abnahme am Testclient steht aus.
 
 ## Automatisiert erfolgreich
 
 `bash scripts/test.sh` prüft:
 
 - Python-Syntax von Backend und Verwaltungswerkzeug;
-- 16 Backend-, Migrations-, Sicherheits- und Release-Tests;
+- 29 Backend-, Migrations-, Sicherheits- und Release-Tests;
 - CSP- und MIME-Header für externe CSS- und JavaScript-Dateien;
 - CSRF-Schutz der Dateisammlung sowie Zugriffsschutz auf fremde ZIP-Archive;
 - Migrationspfad einer 0.1-Datenbank mit `name`/`hash` und Gerätefeld `ip`;
@@ -17,6 +17,7 @@ Stands v0.5.0 (noch nicht veröffentlicht); die praktische Abnahme am Testclient
 - Chromium-Browsertest für Anmeldung, Geräteauswahl und Dateiverwaltung;
 - Live-Dialog-, Screenshot- und ZIP-Regressionstests mit simulierten Geräten;
 - Verwaltung (Geräte, Räume, Benutzer), Statusendpunkt, Präsentations-, Prüfungs- und Wartungsmodus (Aktionen, Rechte, Doppelstart, SSH-Argumente, Client-Skripte gegen Injektion) gegen eine Veyon-Attrappe;
+- Neue Aktionen (Eingaben sperren, Abmelden mit Bestätigung, Wake-on-LAN, Benutzerabfrage), Protokoll, Passwortwechsel mit Sitzungserneuerung, MAC nur für Administratoren; Browser-Durchklick inkl. Überlaufprüfung bei 390 px (nur gegen Mocks);
 - Browsertest lokal mit `CHROMIUM_BIN=<Pfad zu Chrome/Chromium>`;
 - Syntax der Debian-/Updater-/Xubuntu-Skripte.
 
@@ -46,7 +47,7 @@ werden vom Update nicht verändert.
 ## Installation
 
 ```bash
-sudo schullinux-update v0.5.0
+sudo schullinux-update v0.6.0
 ```
 
 Das Update legt vor Änderungen eine Sicherung unter `/var/backups/schullinux-*`
