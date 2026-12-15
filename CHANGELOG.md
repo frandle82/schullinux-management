@@ -2,12 +2,23 @@
 
 ## Unveröffentlicht
 
+## v0.6.0
+
+- Neue Dashboard-Aktionen: Eingaben sperren/freigeben, angemeldeten Benutzer abmelden (mit Bestätigung), Geräte per Wake-on-LAN einschalten und angemeldete Benutzer anzeigen. Die Veyon-UUIDs stammen aus dem Quellcode 4.11.7; die Wirkung von Eingabesperre und Abmelden über die WebAPI ist noch am echten Client zu bestätigen.
+- Geräte erhalten eine optionale MAC-Adresse (additive Migration, Spalte `mac`). Wake-on-LAN sendet das Magic Packet vom Server (Konfiguration `wol_broadcast`, `wol_port` in `veyon.json`), da die Veyon-WebAPI ohne MAC-Adresse nichts senden kann.
+- Protokoll-Ansicht für Administratoren (`GET /api/audit`) mit Filter und Limit.
+- Jeder Benutzer kann das eigene Passwort ändern (`POST /api/me/password`); alle Sitzungen des Kontos werden erneuert, andere Anmeldungen beendet.
+- Der Rollback-Testhaken in `scripts/update.sh` löst jetzt auch unter macOS-Bash 3.2 den Fehler-Trap aus.
+
+## v0.5.0
+
 - Echter Online-Status in der Oberfläche (20-Sekunden-Abfrage, Online/Offline/Deaktiviert), „Ohne Raum“-Filter, raumbezogene Auswahl.
 - Geräte-, Raum- und Benutzerverwaltung mit Anlegen, Bearbeiten, Löschen.
 - Präsentationsmodus über die Veyon-Demo-Funktionen (nur gegen Mock getestet).
 - Zentrale Wartung (nur Administratoren): Zustand abfragen, Updates prüfen und installieren, Neustart über einen eingeschränkten SSH-Kanal mit vier festen Aktionen (nur gegen Attrappen getestet).
 - Prüfungsmodus: Prüfung starten (Dateien, Dauer, Nachricht), Aufsicht, Hinweise, Beenden mit Einsammeln und Sperre; Zustand in SQLite (nur gegen Mock getestet).
 - Gemeinsame Agentenregeln, Claude-Code-Skills und Antigravity-Vorbereitung.
+- Das Update installiert jetzt auch die Wartungs-Clientdateien (`install-maintenance-client.sh`, `schullinux-maint`, `schullinux-maint-gate`) nach `/opt/schullinux/client` und prüft die Gesundheitsabfrage genau auf `0.5.0`.
 
 ## v0.5.0-rc.2
 

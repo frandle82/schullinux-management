@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """SchulLinux Management Center – sichere WSGI-Anwendung für Veyon 4.11.7."""
-import threading, tempfile, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, socket, sqlite3, ssl, subprocess, time, uuid, zipfile
+import ipaddress, threading, tempfile, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, socket, sqlite3, ssl, subprocess, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from http import cookies
 from pathlib import Path
 from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qs
 from urllib.request import Request, urlopen
 from wsgiref.util import FileWrapper
 
-VERSION="0.5.0-rc.5"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.6.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
-FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None)}
+FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None),
+# Aus dem Veyon-4.11.7-Quellcode belegt (ScreenLockFeaturePlugin.cpp:28, UserSessionControlPlugin.cpp:23); Wirkung von Eingabesperre und Abmelden über die WebAPI ist noch im Pilot zu bestätigen.
+"eingaben_sperren":("e4a77879-e544-4fec-bc18-e534f33b934c",True,{}),"eingaben_entsperren":("e4a77879-e544-4fec-bc18-e534f33b934c",False,{}),"abmelden":("7311d43d-ab53-439e-a03a-8cb25f7ed526",True,{})}
 # Aus dem Veyon-4.11.7-Quellcode (plugins/demo/DemoFeaturePlugin.cpp) belegt; Argumentnamen sind camelCase.
 DEMO={"server":"e4b6e743-1f5b-491d-9364-e091086200f4","fullscreen":"7b6231bd-eb89-45d3-af32-f70663b2f878","window":"ae45c3db-dc2e-4204-ae8b-374cdab8c62c"}
 def now(): return datetime.now(timezone.utc).isoformat()
@@ -34,6 +37,7 @@ def migrate(c):
  if "host" not in dcols: c.execute("ALTER TABLE devices ADD COLUMN host TEXT")
  if "ip" in dcols: c.execute("UPDATE devices SET host=ip WHERE host IS NULL OR host=''" )
  if "room_id" not in dcols: c.execute("ALTER TABLE devices ADD COLUMN room_id INTEGER")
+ if "mac" not in dcols: c.execute("ALTER TABLE devices ADD COLUMN mac TEXT")
  if "enabled" not in dcols: c.execute("ALTER TABLE devices ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
  if "created_at" not in dcols: c.execute("ALTER TABLE devices ADD COLUMN created_at TEXT NOT NULL DEFAULT ''")
  if "room" in dcols:
@@ -177,6 +181,22 @@ def host(x):
  x=str(x).strip().lower()
  if not re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}",x):raise ValueError("Ungültiger Hostname")
  return x
+def mac_address(x):
+ x=str(x or "").strip().lower().replace("-",":")
+ if not x:return None
+ if not re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}",x):raise ValueError("Ungültige MAC-Adresse (Format 00:11:22:33:44:55)")
+ return x
+def wake_on_lan(mac):
+ """Magic Packet per UDP-Broadcast; die Veyon-WebAPI kann das ohne MAC-Adresse nicht."""
+ cfg=config();packet=b"\xff"*6+bytes.fromhex(mac.replace(":",""))*16
+ try:
+  target=str(ipaddress.IPv4Address(str(cfg.get("wol_broadcast","255.255.255.255"))));port=int(cfg.get("wol_port",9))
+  if not 1<=port<=65535:raise ValueError
+ except ValueError:raise RuntimeError("Konfiguration wol_broadcast oder wol_port ungültig")
+ with socket.socket(socket.AF_INET,socket.SOCK_DGRAM) as s:
+  s.setsockopt(socket.SOL_SOCKET,socket.SO_BROADCAST,1);s.settimeout(2)
+  try:s.sendto(packet,(target,port))
+  except OSError as e:raise RuntimeError(f"Wake-on-LAN fehlgeschlagen: {e.strerror or e.__class__.__name__}")
 def audit(u,act,ids,result):
  with con() as c:c.execute("INSERT INTO audit(at,username,action,targets,result) VALUES(?,?,?,?,?)",(now(),u["username"],act,json.dumps(ids),json.dumps(result)))
 def safe_filename(value):
@@ -318,9 +338,38 @@ def api(env,start):
   return respond(start,"200 OK",{"ok":True},[("Set-Cookie",session_cookie("",0))])
  if path=="/api/me":
   u=current(env);return respond(start,"200 OK",{"user":{"id":u["id"],"username":u["username"],"role":u["role"]} if u else None})
+ if path=="/api/me/password" and method=="POST":
+  u=protect(env);d=body(env);new,old=d.get("new_password",""),d.get("current_password","")
+  if not isinstance(old,str) or not isinstance(new,str) or len(old)>256 or len(new)>256:raise ValueError("Passwortangaben ungültig")
+  if not password_ok(old,u["password"]):return respond(start,"403 Forbidden",{"error":"Das aktuelle Passwort ist falsch"})
+  if len(new)<12:raise ValueError("Neues Passwort ungültig (mindestens 12 Zeichen)")
+  if new==d.get("current_password"):raise ValueError("Das neue Passwort muss sich vom aktuellen unterscheiden")
+  token,csrf=secrets.token_urlsafe(32),secrets.token_urlsafe(24)
+  with con() as c:
+   c.execute("UPDATE users SET password=? WHERE id=?",(password_hash(new),u["id"]));c.execute("DELETE FROM sessions WHERE user_id=?",(u["id"],));c.execute("INSERT INTO sessions VALUES(?,?,?,?)",(token,u["id"],csrf,int(time.time())+TTL))
+  audit(u,"eigenes_passwort",[u["id"]],{"sessions_renewed":True});return respond(start,"200 OK",{"ok":True,"csrf":csrf},[("Set-Cookie",session_cookie(token))])
+ if path=="/api/audit" and method=="GET":
+  protect_read(env,True);q=parse_qs(env.get("QUERY_STRING",""))
+  try:limit=max(1,min(500,int((q.get("limit") or ["200"])[0])))
+  except ValueError:raise ValueError("Ungültiges Limit")
+  needle=(q.get("action") or [""])[0][:60];sql="SELECT id,at,username,action,targets,result FROM audit"+(" WHERE action LIKE ? ESCAPE '\\'" if needle else "")+" ORDER BY id DESC LIMIT ?"
+  args=([ "%"+needle.replace("\\","\\\\").replace("%","\\%").replace("_","\\_")+"%"] if needle else [])+[limit]
+  with con() as c:rows=[dict(x) for x in c.execute(sql,args)]
+  for x in rows:
+   try:t=json.loads(x["targets"]);x["target_count"]=len(t) if isinstance(t,list) else 0
+   except ValueError:x["target_count"]=0
+   try:r=json.loads(x["result"]);x["summary"]={"devices":len(r),"errors":sum(1 for i in r if isinstance(i,dict) and i.get("ok") is False)} if isinstance(r,list) else {"devices":int(r["devices"]),"errors":int(r.get("errors",0))} if isinstance(r,dict) and isinstance(r.get("devices"),int) else None
+   except ValueError:x["summary"]=None
+   del x["targets"],x["result"]
+  return respond(start,"200 OK",{"entries":rows})
  if path=="/api/inventory" and method=="GET":
-  if not current(env):raise PermissionError("Anmeldung erforderlich")
-  with con() as c:return respond(start,"200 OK",{"rooms":[dict(x) for x in c.execute("SELECT * FROM rooms ORDER BY name")],"devices":[dict(x) for x in c.execute("SELECT d.*,r.name room FROM devices d LEFT JOIN rooms r ON r.id=d.room_id ORDER BY room,name")]})
+  u=current(env)
+  if not u:raise PermissionError("Anmeldung erforderlich")
+  with con() as c:
+   devs=[dict(x) for x in c.execute("SELECT d.*,r.name room FROM devices d LEFT JOIN rooms r ON r.id=d.room_id ORDER BY room,name")]
+   if u["role"]!="administrator":
+    for x in devs:x.pop("mac",None)
+   return respond(start,"200 OK",{"rooms":[dict(x) for x in c.execute("SELECT * FROM rooms ORDER BY name")],"devices":devs})
  if path=="/api/users" and method=="GET":
   protect_read(env,True)
   with con() as c:return respond(start,"200 OK",{"users":[dict(x) for x in c.execute("SELECT id,username,role,created_at FROM users ORDER BY username")]})
@@ -408,7 +457,7 @@ def api(env,start):
   return respond(start,"201 Created",{"ok":True})
  if path=="/api/devices" and method=="POST":
   protect(env,True)
-  with con() as c:c.execute("INSERT INTO devices(name,host,room_id,created_at) VALUES(?,?,?,?)",(name(d.get("name","")),host(d.get("host","")),d.get("room_id") or None,now()))
+  with con() as c:c.execute("INSERT INTO devices(name,host,room_id,mac,created_at) VALUES(?,?,?,?,?)",(name(d.get("name","")),host(d.get("host","")),d.get("room_id") or None,mac_address(d.get("mac")),now()))
   return respond(start,"201 Created",{"ok":True})
  if path=="/api/users" and method=="POST":
   protect(env,True)
@@ -425,7 +474,10 @@ def api(env,start):
     if method=="PUT":
      room=d.get("room_id") or None
      if room is not None and not c.execute("SELECT 1 FROM rooms WHERE id=?",(int(room),)).fetchone():raise ValueError("Raum nicht gefunden")
-     n=c.execute("UPDATE devices SET name=?,host=?,room_id=?,enabled=? WHERE id=?",(name(d.get("name","")),host(d.get("host","")),room,1 if d.get("enabled",True) else 0,rid)).rowcount
+     if "mac" in d:mac=mac_address(d["mac"])
+     else:
+      old=c.execute("SELECT mac FROM devices WHERE id=?",(rid,)).fetchone();mac=old[0] if old else None
+     n=c.execute("UPDATE devices SET name=?,host=?,room_id=?,enabled=?,mac=? WHERE id=?",(name(d.get("name","")),host(d.get("host","")),room,1 if d.get("enabled",True) else 0,mac,rid)).rowcount
     else:n=c.execute("DELETE FROM devices WHERE id=?",(rid,)).rowcount
    else:
     target=c.execute("SELECT * FROM users WHERE id=?",(rid,)).fetchone();n=1 if target else 0
@@ -540,9 +592,34 @@ def api(env,start):
   audit(u,"wartung_"+act,ids,{"started":len(jobs),"skipped":len(skipped)})
   if jobs:spawn(lambda:maint_batch(jobs))
   return respond(start,"202 Accepted",{"started":[j[0] for j in jobs],"skipped":skipped})
+
+ if path=="/api/wake" and method=="POST":
+  u=protect(env);ids=device_ids(d.get("device_ids"))
+  with con() as c:devices=[dict(x) for x in c.execute("SELECT id,name,mac FROM devices WHERE enabled=1 AND id IN (%s)"%",".join("?"*len(ids)),ids)]
+  result=[]
+  for x in devices:
+   if not x["mac"]:result.append({"id":x["id"],"ok":False,"error":"Keine MAC-Adresse hinterlegt"});continue
+   try:wake_on_lan(x["mac"]);result.append({"id":x["id"],"ok":True})
+   except RuntimeError as e:result.append({"id":x["id"],"ok":False,"error":str(e)})
+  audit(u,"einschalten",ids,result);return respond(start,"200 OK",{"results":result})
+ if path=="/api/devices/users" and method=="POST":
+  u=protect(env);ids=device_ids(d.get("device_ids"))
+  if len(ids)>50:raise ValueError("Höchstens 50 Geräte je Abfrage (der Server bearbeitet Anfragen nacheinander)")
+  with con() as c:devices=[dict(x) for x in c.execute("SELECT id,host FROM devices WHERE enabled=1 AND id IN (%s)"%",".join("?"*len(ids)),ids)]
+  def who(x):
+   v=Veyon(x["host"])
+   try:
+    v.login();r=v.request("GET","user");return {"id":x["id"],"ok":True,"login":str(r.get("login",""))[:80],"full_name":str(r.get("fullName",""))[:120]}
+   except RuntimeError as e:return {"id":x["id"],"ok":False,"error":str(e)}
+   finally:v.close()
+  with ThreadPoolExecutor(max_workers=8) as pool:results=list(pool.map(who,devices))
+  audit(u,"benutzer_abfrage",ids,{"devices":len(results),"errors":sum(1 for x in results if not x["ok"])})
+  return respond(start,"200 OK",{"results":results})
  if path=="/api/action" and method=="POST":
-  u=protect(env); act=d.get("action"); ids=d.get("device_ids",[])
-  if act not in FEATURES or not isinstance(ids,list) or not ids:raise ValueError("Aktion oder Geräteauswahl ungültig")
+  u=protect(env); act=d.get("action")
+  if act not in FEATURES:raise ValueError("Aktion oder Geräteauswahl ungültig")
+  ids=device_ids(d.get("device_ids"))
+  if act=="abmelden" and d.get("confirm") is not True:raise ValueError("Bestätigung erforderlich")
   if act in ("herunterfahren","neustarten") and u["role"]!="administrator":raise PermissionError("Diese Aktion ist Administratoren vorbehalten")
   if act=="webseite" and not re.match(r"^https?://",d.get("url","")):raise ValueError("Nur HTTP(S)-URLs sind erlaubt")
   if act=="programm" and not re.match(r"^[\w .:/\\-]{1,250}$",d.get("application","")):raise ValueError("Ungültiger Programmaufruf")
