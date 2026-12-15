@@ -158,4 +158,46 @@ class AppTest(unittest.TestCase):
    self.assertEqual(status,'200 OK');self.assertEqual(len(calls),2);self.assertEqual([x[0] for x in calls[0][1]],[app.DEMO['server'],app.DEMO['fullscreen'],app.DEMO['window']])
    self.assertEqual(self.call('/api/presentation','POST',{'action':'stop','device_ids':[201]},{})[0],'403 Forbidden')
   finally: app.veyon_features=original
+ def test_exam_lifecycle(self):
+  head=self.admin_session()
+  with app.con() as c:
+   c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(301,'Pr-1','pr1.local',1),(302,'Pr-2','pr2.local',1),(303,'Pr-3','pr3.local',1),(304,'Pr-aus','pr-aus.local',0)")
+   c.execute("INSERT OR IGNORE INTO users(username,password,role,created_at) VALUES(?,?,?,?)",('lehrer-pr',app.password_hash('LehrerPasswort123'),'lehrkraft',app.now()))
+  _,th,tl=self.call('/api/login','POST',{'username':'lehrer-pr','password':'LehrerPasswort123'});thead={'Cookie':th['Set-Cookie'],'X-CSRF-Token':tl['csrf']}
+  upload=Path(app.DATA)/'uploads';upload.mkdir(parents=True,exist_ok=True);fid='a'*32+'-pruefung.txt';(upload/fid).write_text('Aufgabe')
+  vcalls=[];tcalls=[];orig=(app.veyon_features,app.transfer_to_device,app.sftp)
+  def fake_v(host,calls):vcalls.append((host,[(u,a,x) for u,a,x in calls]))
+  def fake_t(host,local,remote='unterricht'):tcalls.append((host,Path(local).name))
+  def fake_sftp(_h,commands):
+   if commands[0].startswith('ls '):return 'abgabe/loesung.txt\n'
+   Path(shlex.split(commands[0])[2]).write_text('x');return ''
+  try:
+   app.veyon_features,app.transfer_to_device,app.sftp=fake_v,fake_t,fake_sftp
+   good={'title':'Mathe Klausur','duration_minutes':45,'device_ids':[301,302],'file_ids':[fid]}
+   for bad in ({**good,'title':'<b>'},{**good,'duration_minutes':3},{**good,'duration_minutes':'x'},{**good,'device_ids':[301,304]},{**good,'file_ids':['../etc/passwd']},{**good,'file_ids':['b'*32+'-fehlt.txt']},{**good,'device_ids':[]}):
+    self.assertEqual(self.call('/api/exams','POST',bad,thead)[0],'400 Bad Request',bad)
+   self.assertEqual(self.call('/api/exams','POST',good,{})[0],'403 Forbidden')
+   status,_,r=self.call('/api/exams','POST',good,thead);self.assertEqual(status,'201 Created')
+   exam=r['exam'];self.assertEqual(exam['status'],'running');self.assertEqual(exam['ends_at']-exam['started_at'],45*60)
+   self.assertEqual(sorted(h for h,_ in tcalls),['pr1.local','pr2.local']);self.assertEqual(tcalls[0][1],fid)
+   self.assertTrue(all('Mathe Klausur' in c[1][0][2]['text'] for c in vcalls))
+   self.assertEqual(self.call('/api/exams','POST',{**good,'device_ids':[302,303],'file_ids':[]},thead)[0],'400 Bad Request')
+   # Sichtbarkeit: Administrator sieht alle, andere Lehrkraft nur eigene
+   self.assertEqual(len(self.call('/api/exams',headers=head)[2]['exams'])>=1,True)
+   with app.con() as c:c.execute("INSERT OR IGNORE INTO users(username,password,role,created_at) VALUES(?,?,?,?)",('lehrer-x',app.password_hash('LehrerPasswort123'),'lehrkraft',app.now()))
+   _,xh,xl=self.call('/api/login','POST',{'username':'lehrer-x','password':'LehrerPasswort123'});xhead={'Cookie':xh['Set-Cookie'],'X-CSRF-Token':xl['csrf']}
+   self.assertEqual(self.call('/api/exams',headers=xhead)[2]['exams'],[])
+   self.assertEqual(self.call(f"/api/exams/{exam['id']}/end",'POST',{},xhead)[0],'404 Not Found')
+   vcalls.clear()
+   status,_,r=self.call(f"/api/exams/{exam['id']}/end",'POST',{'collect':True,'lock':True},thead);self.assertEqual(status,'200 OK')
+   ended=r['exam'];self.assertEqual(ended['status'],'ended');self.assertIsNotNone(ended['ended_at'])
+   col=ended['results']['end']['collection'];self.assertEqual(len(col['results']),2)
+   status,hd,data=self.call(col['download'],headers={'Cookie':th['Set-Cookie']});self.assertEqual(status,'200 OK')
+   with zipfile.ZipFile(io.BytesIO(data)) as z:self.assertEqual(len(z.namelist()),2)
+   self.assertTrue(any(c[1][0][0]==app.FEATURES['sperren'][0] for c in vcalls))
+   self.assertEqual(self.call(f"/api/exams/{exam['id']}/end",'POST',{},thead)[0],'400 Bad Request')
+   self.assertEqual(self.call('/api/exams','POST',{**good,'device_ids':[301],'file_ids':[]},thead)[0],'201 Created')
+  finally: app.veyon_features,app.transfer_to_device,app.sftp=orig
+ def test_exam_table_migration_is_idempotent(self):
+  with app.con() as c:app.migrate(c);app.migrate(c);self.assertIn('ends_at',app.columns(c,'exams'))
 if __name__=='__main__': unittest.main()

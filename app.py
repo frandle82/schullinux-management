@@ -58,6 +58,7 @@ def migrate(c):
  # Die alte sessions-Tabelle referenziert keine numerische Nutzer-ID; Sitzungen sind flüchtig.
  if legacy_without_id: c.execute("DROP TABLE IF EXISTS sessions")
  c.execute("CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id INTEGER NOT NULL,csrf TEXT NOT NULL,expires_at INTEGER NOT NULL)")
+ c.execute("CREATE TABLE IF NOT EXISTS exams(id TEXT PRIMARY KEY,title TEXT NOT NULL,username TEXT NOT NULL,status TEXT NOT NULL,started_at INTEGER NOT NULL,ends_at INTEGER NOT NULL,ended_at INTEGER,devices TEXT NOT NULL,results TEXT NOT NULL DEFAULT '{}')")
  c.execute("INSERT OR REPLACE INTO schema_migrations(version,applied_at) VALUES('0.3.0',?)",(now(),))
 def password_hash(pw,salt=None):
  salt=salt or secrets.token_bytes(16); return base64.b64encode(salt+hashlib.pbkdf2_hmac("sha256",pw.encode(),salt,310000)).decode()
@@ -224,6 +225,41 @@ def device_ids(value):
  return list(dict.fromkeys(ids))
 def selected_devices(ids):
  with con() as c:return [dict(x) for x in c.execute("SELECT id,name,host FROM devices WHERE id IN (%s) AND enabled=1"%",".join("?"*len(ids)),ids)]
+def collect_archive(user,devices):
+ job=uuid.uuid4().hex; work=DATA/"collections"/job;work.mkdir(mode=0o700,parents=True,exist_ok=False);results=[]
+ with ThreadPoolExecutor(max_workers=4) as pool:
+  futures={pool.submit(collect_from_device,x,work):x for x in devices}
+  for future in as_completed(futures):
+   device=futures[future]
+   try:
+    received=future.result();results.append({"id":device["id"],"name":device["name"],"ok":True,"files":[x[0] for x in received]})
+   except Exception as e:
+    LOG.warning("Abgabeabruf von %s fehlgeschlagen: %s",device["host"],e);results.append({"id":device["id"],"name":device["name"],"ok":False,"error":str(e),"files":[]})
+ archive=DATA/"collections"/f"{job}.zip"
+ with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:
+  for result in results:
+   for filename in result["files"]:
+    source=work/f"{result['id']}-{filename}"
+    if source.is_file(): z.write(source,f"{safe_filename(result['name'])}-{result['id']}/{filename}")
+ for item in work.iterdir(): item.unlink()
+ work.rmdir();os.chmod(archive,0o600)
+ with con() as c:c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)",(job,now(),user["username"],"collect","abgaben.zip","completed",json.dumps(results)))
+ return job,results
+def distribute_files(devices,files):
+ results=[]
+ def one(x):
+  for f in files:transfer_to_device(x["host"],f)
+ with ThreadPoolExecutor(max_workers=4) as pool:
+  futures={pool.submit(one,x):x for x in devices}
+  for future in as_completed(futures):
+   x=futures[future]
+   try:future.result();results.append({"id":x["id"],"ok":True})
+   except Exception as e:results.append({"id":x["id"],"ok":False,"error":str(e)})
+ return results
+def exam_row(r,full=False):
+ d={"id":r["id"],"title":r["title"],"username":r["username"],"status":r["status"],"started_at":r["started_at"],"ends_at":r["ends_at"],"ended_at":r["ended_at"],"device_ids":json.loads(r["devices"])}
+ if full:d["results"]=json.loads(r["results"])
+ return d
 def download(start,path,filename):
  start("200 OK",[("Content-Type","application/zip"),("Content-Length",str(path.stat().st_size)), ("Content-Disposition",f'attachment; filename="{filename}"'),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff")]); return FileWrapper(path.open("rb"),65536)
 def api(env,start):
@@ -316,24 +352,7 @@ def api(env,start):
  if path=="/api/files/collect" and method=="POST":
   d=body(env);user=protect(env);ids=device_ids(d.get("device_ids",[]));devices=selected_devices(ids)
   if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")
-  job=uuid.uuid4().hex; work=DATA/"collections"/job;work.mkdir(mode=0o700,parents=True,exist_ok=False);results=[]
-  with ThreadPoolExecutor(max_workers=4) as pool:
-   futures={pool.submit(collect_from_device,x,work):x for x in devices}
-   for future in as_completed(futures):
-    device=futures[future]
-    try:
-     received=future.result();results.append({"id":device["id"],"name":device["name"],"ok":True,"files":[x[0] for x in received]})
-    except Exception as e:
-     LOG.warning("Abgabeabruf von %s fehlgeschlagen: %s",device["host"],e);results.append({"id":device["id"],"name":device["name"],"ok":False,"error":str(e),"files":[]})
-  archive=DATA/"collections"/f"{job}.zip"
-  with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:
-   for result in results:
-    for filename in result["files"]:
-     source=work/f"{result['id']}-{filename}"
-     if source.is_file(): z.write(source,f"{safe_filename(result['name'])}-{result['id']}/{filename}")
-  for item in work.iterdir(): item.unlink()
-  work.rmdir();os.chmod(archive,0o600)
-  with con() as c:c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)",(job,now(),user["username"],"collect","abgaben.zip","completed",json.dumps(results)))
+  job,results=collect_archive(user,devices)
   audit(user,"dateien_einsammeln",ids,results);return respond(start,"200 OK",{"id":job,"results":results,"download":f"/api/files/collections/{job}.zip"})
  m=re.fullmatch(r"/api/files/collections/([0-9a-f]{32})\.zip",path)
  if m and method=="GET":
@@ -413,6 +432,57 @@ def api(env,start):
   args={"demoServerHost":source_device["host"],"demoServerPort":port}
   results=first+run_parallel(targets,lambda x:[(DEMO[mode],True,args)])
   audit(u,"praesentation_start",ids,results);return respond(start,"200 OK",{"results":results})
+
+ if path=="/api/exams" and method=="GET":
+  u=protect_read(env)
+  with con() as c:
+   rows=c.execute("SELECT * FROM exams ORDER BY (status='running') DESC,started_at DESC LIMIT 30").fetchall()
+  return respond(start,"200 OK",{"now":int(time.time()),"exams":[exam_row(r,True) for r in rows if u["role"]=="administrator" or r["username"]==u["username"]]})
+ if path=="/api/exams" and method=="POST":
+  u=protect(env);title=str(d.get("title","")).strip()
+  if not re.fullmatch(r"[\w äöüÄÖÜß.()/:,-]{1,80}",title):raise ValueError("Titel ungültig")
+  try:minutes=int(d.get("duration_minutes"))
+  except (TypeError,ValueError):raise ValueError("Dauer ungültig")
+  if not 5<=minutes<=480:raise ValueError("Die Dauer muss zwischen 5 und 480 Minuten liegen")
+  ids=device_ids(d.get("device_ids",[]));devices=selected_devices(ids)
+  if len(devices)!=len(ids):raise ValueError("Mindestens ein ausgewähltes Gerät ist nicht aktiv")
+  file_ids=d.get("file_ids",[])
+  if not isinstance(file_ids,list) or len(file_ids)>10:raise ValueError("Dateiauswahl ungültig")
+  files=[];root=(DATA/"uploads").resolve()
+  for fid in file_ids:
+   if not isinstance(fid,str) or not re.fullmatch(r"[0-9a-f]{32}-[A-Za-z0-9._ -]{1,120}",fid):raise ValueError("Datei ungültig")
+   local=(DATA/"uploads"/fid).resolve()
+   if root not in local.parents or not local.is_file():raise ValueError("Upload nicht gefunden")
+   files.append(local)
+  with con() as c:
+   busy=set()
+   for r in c.execute("SELECT devices FROM exams WHERE status='running'"):busy|=set(json.loads(r["devices"]))
+  if busy&set(ids):raise ValueError("Mindestens ein Gerät ist bereits in einer laufenden Prüfung")
+  file_results=distribute_files(devices,files) if files else []
+  text=f"Die Prüfung „{title}“ beginnt. Dauer: {minutes} Minuten."
+  message_results=run_parallel(devices,lambda x:[(FEATURES["nachricht"][0],True,{"text":text})])
+  exam=uuid.uuid4().hex;started=int(time.time());results={"start":{"files":[f.name.split("-",1)[1] for f in files],"file_results":file_results,"message_results":message_results}}
+  with con() as c:c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices,results) VALUES(?,?,?,?,?,?,?,?)",(exam,title,u["username"],"running",started,started+minutes*60,json.dumps(ids),json.dumps(results)))
+  audit(u,"pruefung_start",ids,{"exam":exam,"title":title,"minutes":minutes,"files":len(files),"file_errors":sum(1 for x in file_results if not x["ok"]),"message_errors":sum(1 for x in message_results if not x["ok"])})
+  with con() as c:row=c.execute("SELECT * FROM exams WHERE id=?",(exam,)).fetchone()
+  return respond(start,"201 Created",{"now":int(time.time()),"exam":exam_row(row,True)})
+ m=re.fullmatch(r"/api/exams/([0-9a-f]{32})/end",path)
+ if m and method=="POST":
+  u=protect(env)
+  with con() as c:row=c.execute("SELECT * FROM exams WHERE id=?",(m.group(1),)).fetchone()
+  if not row or (u["role"]!="administrator" and row["username"]!=u["username"]):return respond(start,"404 Not Found",{"error":"Prüfung nicht gefunden"})
+  if row["status"]!="running":raise ValueError("Die Prüfung ist bereits beendet")
+  ids=json.loads(row["devices"]);devices=selected_devices(ids);end={}
+  if devices:
+   end["message_results"]=run_parallel(devices,lambda x:[(FEATURES["nachricht"][0],True,{"text":f"Die Prüfung „{row['title']}“ ist beendet."})])
+   if d.get("collect"):
+    job,collected=collect_archive(u,devices);end["collection"]={"id":job,"download":f"/api/files/collections/{job}.zip","results":collected}
+   if d.get("lock"):end["lock_results"]=run_parallel(devices,lambda x:[(FEATURES["sperren"][0],True,{})])
+  results=json.loads(row["results"]);results["end"]=end
+  with con() as c:c.execute("UPDATE exams SET status='ended',ended_at=?,results=? WHERE id=? AND status='running'",(int(time.time()),json.dumps(results),row["id"]))
+  audit(u,"pruefung_ende",ids,{"exam":row["id"],"collect":bool(d.get("collect")),"lock":bool(d.get("lock")),"collection_errors":sum(1 for x in end.get("collection",{}).get("results",[]) if not x["ok"])})
+  with con() as c:row=c.execute("SELECT * FROM exams WHERE id=?",(row["id"],)).fetchone()
+  return respond(start,"200 OK",{"now":int(time.time()),"exam":exam_row(row,True)})
  if path=="/api/action" and method=="POST":
   u=protect(env); act=d.get("action"); ids=d.get("device_ids",[])
   if act not in FEATURES or not isinstance(ids,list) or not ids:raise ValueError("Aktion oder Geräteauswahl ungültig")

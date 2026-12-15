@@ -5,6 +5,7 @@
 - Echter Online-Status in der Oberfläche (20-Sekunden-Abfrage, Online/Offline/Deaktiviert), „Ohne Raum“-Filter, raumbezogene Auswahl.
 - Geräte-, Raum- und Benutzerverwaltung mit Anlegen, Bearbeiten, Löschen.
 - Präsentationsmodus über die Veyon-Demo-Funktionen (nur gegen Mock getestet).
+- Prüfungsmodus: Prüfung starten (Dateien, Dauer, Nachricht), Aufsicht, Hinweise, Beenden mit Einsammeln und Sperre; Zustand in SQLite (nur gegen Mock getestet).
 - Gemeinsame Agentenregeln, Claude-Code-Skills und Antigravity-Vorbereitung.
 
 ## v0.5.0-rc.2

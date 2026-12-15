@@ -16,7 +16,7 @@ Release-Candidates; es ist keine Freigabe als Produktivversion.
   einschließlich neu angelegter Anwendungsdateien und des Update-Launchers;
 - Chromium-Browsertest für Anmeldung, Geräteauswahl und Dateiverwaltung;
 - Live-Dialog-, Screenshot- und ZIP-Regressionstests mit simulierten Geräten;
-- Verwaltung (Geräte, Räume, Benutzer), Statusendpunkt und Präsentationsmodus gegen eine Veyon-Attrappe;
+- Verwaltung (Geräte, Räume, Benutzer), Statusendpunkt, Präsentations- und Prüfungsmodus gegen eine Veyon-Attrappe;
 - Browsertest lokal mit `CHROMIUM_BIN=<Pfad zu Chrome/Chromium>`;
 - Syntax der Debian-/Updater-/Xubuntu-Skripte.
 
