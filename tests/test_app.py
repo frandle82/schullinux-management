@@ -51,4 +51,53 @@ class AppTest(unittest.TestCase):
    self.assertEqual(status,'200 OK');self.assertEqual(headers['Content-Type'],'application/zip')
    with zipfile.ZipFile(io.BytesIO(data)) as archive:self.assertEqual(archive.read('Test-PC-99/abgabe-test.txt'),b'eingesammelt')
   finally: app.sftp=original
+ def admin_session(self):
+  _,h,login=self.call('/api/login','POST',{'username':'admin','password':'SicheresTestpasswort!'})
+  return {'Cookie':h['Set-Cookie'],'X-CSRF-Token':login['csrf']}
+ def test_me_exposes_no_secrets(self):
+  head=self.admin_session();_,_,me=self.call('/api/me',headers=head)
+  self.assertEqual(set(me['user']),{'id','username','role'})
+ def test_room_device_crud_and_status(self):
+  head=self.admin_session()
+  self.assertEqual(self.call('/api/rooms','POST',{'name':'Raum CRUD'},head)[0],'201 Created')
+  rid=app.con().execute("SELECT id FROM rooms WHERE name='Raum CRUD'").fetchone()[0]
+  status,_,dup=self.call('/api/rooms','POST',{'name':'Raum CRUD'},head);self.assertEqual(status,'400 Bad Request');self.assertNotIn('UNIQUE',dup['error'])
+  self.assertEqual(self.call(f'/api/rooms/{rid}','PUT',{'name':'Raum CRUD 2'},head)[0],'200 OK')
+  self.assertEqual(self.call('/api/devices','POST',{'name':'PC-CRUD','host':'pc-crud.local','room_id':rid},head)[0],'201 Created')
+  did=app.con().execute("SELECT id FROM devices WHERE host='pc-crud.local'").fetchone()[0]
+  self.assertEqual(self.call(f'/api/devices/{did}','PUT',{'name':'PC-CRUD','host':'pc-crud.local','room_id':rid,'enabled':False},head)[0],'200 OK')
+  self.assertEqual(app.con().execute('SELECT enabled FROM devices WHERE id=?',(did,)).fetchone()[0],0)
+  self.assertEqual(self.call(f'/api/devices/{did}','PUT',{'name':'x','host':'bad host!'},head)[0],'400 Bad Request')
+  self.assertEqual(self.call(f'/api/devices/{did}','PUT',{'name':'x','host':'ok.local','room_id':99999},head)[0],'400 Bad Request')
+  self.assertEqual(self.call('/api/devices/424242','DELETE',None,head)[0],'404 Not Found')
+  with app.con() as c:c.execute('UPDATE devices SET enabled=1 WHERE id=?',(did,))
+  original=app.socket.create_connection
+  class Dummy:
+   def __enter__(s):return s
+   def __exit__(s,*a):return False
+  def fake(addr,timeout=None):
+   if addr[0]=='pc-crud.local':return Dummy()
+   raise OSError('nope')
+  try:
+   app.socket.create_connection=fake
+   _,_,st=self.call('/api/devices/status',headers=head);self.assertTrue(st['devices'][str(did)]['online'])
+  finally: app.socket.create_connection=original
+  self.assertEqual(self.call(f'/api/rooms/{rid}','DELETE',None,head)[0],'200 OK')
+  self.assertIsNone(app.con().execute('SELECT room_id FROM devices WHERE id=?',(did,)).fetchone()[0])
+  self.assertEqual(self.call(f'/api/devices/{did}','DELETE',None,head)[0],'200 OK')
+ def test_user_management_rules(self):
+  head=self.admin_session()
+  self.assertEqual(self.call('/api/users','POST',{'username':'lehrer1','password':'LangesPasswort123','role':'lehrkraft'},head)[0],'201 Created')
+  users=self.call('/api/users',headers=head)[2]['users'];self.assertTrue(all('password' not in u for u in users))
+  teacher=[u for u in users if u['username']=='lehrer1'][0];admin=[u for u in users if u['username']=='admin'][0]
+  _,th,tl=self.call('/api/login','POST',{'username':'lehrer1','password':'LangesPasswort123'});thead={'Cookie':th['Set-Cookie'],'X-CSRF-Token':tl['csrf']}
+  self.assertEqual(self.call('/api/users',headers=thead)[0],'403 Forbidden')
+  self.assertEqual(self.call(f"/api/users/{teacher['id']}",'DELETE',None,thead)[0],'403 Forbidden')
+  self.assertEqual(self.call(f"/api/users/{admin['id']}",'DELETE',None,head)[0],'400 Bad Request')
+  self.assertEqual(self.call(f"/api/users/{admin['id']}",'PUT',{'role':'lehrkraft'},head)[0],'400 Bad Request')
+  self.assertEqual(self.call(f"/api/users/{teacher['id']}",'PUT',{'role':'lehrkraft','password':'kurz'},head)[0],'400 Bad Request')
+  self.assertEqual(self.call(f"/api/users/{teacher['id']}",'PUT',{'role':'lehrkraft','password':'NeuesPasswort1234'},head)[0],'200 OK')
+  self.assertEqual(self.call('/api/me',headers=thead)[2]['user'],None)
+  self.assertEqual(self.call('/api/login','POST',{'username':'lehrer1','password':'NeuesPasswort1234'})[0],'200 OK')
+  self.assertEqual(self.call(f"/api/users/{teacher['id']}",'DELETE',None,head)[0],'200 OK')
 if __name__=='__main__': unittest.main()

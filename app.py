@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """SchulLinux Management Center – sichere WSGI-Anwendung für Veyon 4.11.7."""
-import base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, sqlite3, ssl, subprocess, time, uuid, zipfile
+import base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, socket, sqlite3, ssl, subprocess, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from http import cookies
@@ -137,6 +137,11 @@ def protect(env,admin=False):
  if env.get("HTTP_X_CSRF_TOKEN")!=u["csrf"]: raise PermissionError("Ungültiger CSRF-Token")
  if admin and u["role"]!="administrator": raise PermissionError("Administratorrechte erforderlich")
  return u
+def protect_read(env,admin=False):
+ u=current(env)
+ if not u: raise PermissionError("Anmeldung erforderlich")
+ if admin and u["role"]!="administrator": raise PermissionError("Administratorrechte erforderlich")
+ return u
 def name(x):
  x=str(x).strip()
  if not re.fullmatch(r"[\w äöüÄÖÜß.()/-]{1,80}",x):raise ValueError("Ungültiger Name")
@@ -215,19 +220,23 @@ def api(env,start):
    with con() as c:c.execute("DELETE FROM sessions WHERE token=?",(token.value,))
   return respond(start,"200 OK",{"ok":True},[("Set-Cookie",session_cookie("",0))])
  if path=="/api/me":
-  u=current(env);return respond(start,"200 OK",{"user":dict(u) if u else None})
+  u=current(env);return respond(start,"200 OK",{"user":{"id":u["id"],"username":u["username"],"role":u["role"]} if u else None})
  if path=="/api/inventory" and method=="GET":
   if not current(env):raise PermissionError("Anmeldung erforderlich")
   with con() as c:return respond(start,"200 OK",{"rooms":[dict(x) for x in c.execute("SELECT * FROM rooms ORDER BY name")],"devices":[dict(x) for x in c.execute("SELECT d.*,r.name room FROM devices d LEFT JOIN rooms r ON r.id=d.room_id ORDER BY room,name")]})
+ if path=="/api/users" and method=="GET":
+  protect_read(env,True)
+  with con() as c:return respond(start,"200 OK",{"users":[dict(x) for x in c.execute("SELECT id,username,role,created_at FROM users ORDER BY username")]})
  if path=="/api/devices/status" and method=="GET":
   if not current(env):raise PermissionError("Anmeldung erforderlich")
   with con() as c: devices=[dict(x) for x in c.execute("SELECT id,host FROM devices WHERE enabled=1")]
+  port=int(config().get("service_port",11100))
   def check(d):
    try:
-    v=Veyon(d["host"]); data=v.request("GET",f"hoststate/{d['host']}"); return d["id"],{"online":bool(data)}
-   except RuntimeError as e:return d["id"],{"online":False,"error":str(e)}
+    with socket.create_connection((d["host"],port),timeout=1.5):return d["id"],{"online":True}
+   except OSError as e:return d["id"],{"online":False,"error":e.__class__.__name__}
   results={}
-  with ThreadPoolExecutor(max_workers=8) as pool:
+  with ThreadPoolExecutor(max_workers=16) as pool:
    for future in as_completed([pool.submit(check,d) for d in devices]):
     key,value=future.result();results[key]=value
   return respond(start,"200 OK",{"devices":results})
@@ -282,7 +291,7 @@ def api(env,start):
   archive=(DATA/"collections"/f"{m.group(1)}.zip").resolve(); root=(DATA/"collections").resolve()
   if root not in archive.parents or not archive.is_file():return respond(start,"404 Not Found",{"error":"Archiv nicht gefunden"})
   return download(start,archive,"schullinux-abgaben.zip")
- d=body(env) if method=="POST" else {}
+ d=body(env) if method in ("POST","PUT","DELETE") else {}
  if path=="/api/rooms" and method=="POST":
   protect(env,True)
   with con() as c:c.execute("INSERT INTO rooms(name,created_at) VALUES(?,?)",(name(d.get("name","")),now()))
@@ -296,6 +305,39 @@ def api(env,start):
   if d.get("role") not in ("lehrkraft","administrator") or len(d.get("password",""))<12:raise ValueError("Rolle oder Passwort ungültig (mindestens 12 Zeichen)")
   with con() as c:c.execute("INSERT INTO users(username,password,role,created_at) VALUES(?,?,?,?)",(name(d.get("username","")),password_hash(d["password"]),d["role"],now()))
   return respond(start,"201 Created",{"ok":True})
+ m=re.fullmatch(r"/api/(rooms|devices|users)/(\d+)",path)
+ if m and method in ("PUT","DELETE"):
+  u=protect(env,True);kind,rid=m.group(1),int(m.group(2));detail={}
+  with con() as c:
+   if kind=="rooms":
+    n=c.execute("UPDATE rooms SET name=? WHERE id=?",(name(d.get("name","")),rid)).rowcount if method=="PUT" else c.execute("DELETE FROM rooms WHERE id=?",(rid,)).rowcount
+   elif kind=="devices":
+    if method=="PUT":
+     room=d.get("room_id") or None
+     if room is not None and not c.execute("SELECT 1 FROM rooms WHERE id=?",(int(room),)).fetchone():raise ValueError("Raum nicht gefunden")
+     n=c.execute("UPDATE devices SET name=?,host=?,room_id=?,enabled=? WHERE id=?",(name(d.get("name","")),host(d.get("host","")),room,1 if d.get("enabled",True) else 0,rid)).rowcount
+    else:n=c.execute("DELETE FROM devices WHERE id=?",(rid,)).rowcount
+   else:
+    target=c.execute("SELECT * FROM users WHERE id=?",(rid,)).fetchone();n=1 if target else 0
+    if target:
+     admins=c.execute("SELECT COUNT(*) FROM users WHERE role='administrator'").fetchone()[0]
+     if method=="DELETE":
+      if rid==u["id"]:raise ValueError("Das eigene Konto kann nicht gelöscht werden")
+      if target["role"]=="administrator" and admins<2:raise ValueError("Der letzte Administrator kann nicht gelöscht werden")
+      c.execute("DELETE FROM sessions WHERE user_id=?",(rid,));c.execute("DELETE FROM users WHERE id=?",(rid,))
+     else:
+      role=d.get("role",target["role"])
+      if role not in ("lehrkraft","administrator"):raise ValueError("Rolle ungültig")
+      if role!="administrator" and target["role"]=="administrator" and admins<2:raise ValueError("Der letzte Administrator behält seine Rolle")
+      if rid==u["id"] and role!=target["role"]:raise ValueError("Die eigene Rolle kann nicht geändert werden")
+      c.execute("UPDATE users SET role=? WHERE id=?",(role,rid));detail["role"]=role
+      if d.get("password"):
+       if len(d["password"])<12:raise ValueError("Passwort ungültig (mindestens 12 Zeichen)")
+       c.execute("UPDATE users SET password=? WHERE id=?",(password_hash(d["password"]),rid));detail["sessions_revoked"]=rid!=u["id"]
+       if rid!=u["id"]:c.execute("DELETE FROM sessions WHERE user_id=?",(rid,))
+       detail["password_changed"]=True
+  if not n:return respond(start,"404 Not Found",{"error":"Eintrag nicht gefunden"})
+  audit(u,f"verwaltung_{kind}_{method.lower()}",[rid],detail);return respond(start,"200 OK",{"ok":True})
  if path=="/api/action" and method=="POST":
   u=protect(env); act=d.get("action"); ids=d.get("device_ids",[])
   if act not in FEATURES or not isinstance(ids,list) or not ids:raise ValueError("Aktion oder Geräteauswahl ungültig")
@@ -333,6 +375,7 @@ def application(env,start):
    raw=(Path(__file__).parent/"static/index.html").read_bytes();start("200 OK",[("Content-Type","text/html; charset=utf-8"),("Content-Length",str(len(raw))),("Content-Security-Policy","default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'")]);return [raw]
   return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
  except PermissionError as e:return respond(start,"403 Forbidden",{"error":str(e)})
+ except sqlite3.IntegrityError:return respond(start,"400 Bad Request",{"error":"Eintrag existiert bereits oder verweist auf ungültige Daten"})
  except (ValueError,sqlite3.IntegrityError,json.JSONDecodeError) as e:return respond(start,"400 Bad Request",{"error":str(e)})
  except Exception:
   LOG.exception("Unerwarteter Anwendungsfehler für %s",env.get("PATH_INFO"));return respond(start,"500 Internal Server Error",{"error":"Interner Fehler; Details wurden protokolliert"})
