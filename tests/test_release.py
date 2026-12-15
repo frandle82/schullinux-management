@@ -54,4 +54,10 @@ class ReleaseTest(unittest.TestCase):
    self.assertEqual(subprocess.run([sys.executable,str(ROOT/'client/schullinux-maint'),'upgrade'],capture_output=True).returncode,4)
   for bad in ('status; id','rm -rf /','','status extra'):
    env={**os.environ,'SSH_ORIGINAL_COMMAND':bad};run=subprocess.run(['bash',str(ROOT/'client/schullinux-maint-gate')],env=env,capture_output=True,text=True);self.assertEqual(run.returncode,2,bad);self.assertIn('nicht erlaubt',run.stdout)
+ def test_publish_workflow_is_guarded(self):
+  wf=(ROOT/'.github/workflows/publish.yml').read_text()
+  self.assertIn('workflow_dispatch',wf); self.assertNotIn('push:',wf)
+  for needle in ('refs/heads/main','accepted_sha','veröffentlichen','environment: release','--verify-tag','existiert bereits','bash scripts/test.sh'):
+   self.assertIn(needle,wf)
+  self.assertEqual(wf.count('contents: write'),1)
 if __name__=='__main__': unittest.main()
