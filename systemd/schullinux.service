@@ -3,8 +3,8 @@ Description=SchulLinux Management Center
 After=network.target
 [Service]
 Type=simple
-User=root
-Group=root
+User=schullinux
+Group=schullinux
 WorkingDirectory=/opt/schullinux
 Environment=SCHULLINUX_DATA_DIR=/var/lib/schullinux
 Environment=SCHULLINUX_CONFIG=/etc/schullinux/veyon.json
@@ -12,6 +12,7 @@ ExecStart=/usr/bin/python3 /opt/schullinux/manage.py serve --bind 127.0.0.1 --po
 Restart=on-failure
 NoNewPrivileges=true
 PrivateTmp=true
+UMask=0077
 ProtectSystem=strict
 ProtectHome=true
 ReadWritePaths=/var/lib/schullinux

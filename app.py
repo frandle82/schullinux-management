@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """SchulLinux Management Center – sichere WSGI-Anwendung für Veyon 4.11.7."""
-import base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, sqlite3, ssl, subprocess, time, uuid, zipfile
+import threading, tempfile, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, socket, sqlite3, ssl, subprocess, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from http import cookies
@@ -9,10 +9,12 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from wsgiref.util import FileWrapper
 
-VERSION="0.4.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.5.0-rc.5"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None)}
+# Aus dem Veyon-4.11.7-Quellcode (plugins/demo/DemoFeaturePlugin.cpp) belegt; Argumentnamen sind camelCase.
+DEMO={"server":"e4b6e743-1f5b-491d-9364-e091086200f4","fullscreen":"7b6231bd-eb89-45d3-af32-f70663b2f878","window":"ae45c3db-dc2e-4204-ae8b-374cdab8c62c"}
 def now(): return datetime.now(timezone.utc).isoformat()
 def con():
  c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; c.execute("PRAGMA foreign_keys=ON"); return c
@@ -20,6 +22,7 @@ def init_db():
  DATA.mkdir(parents=True,exist_ok=True)
  with con() as c:
   migrate(c)
+  c.execute("UPDATE maintenance_runs SET status='interrupted',finished_at=? WHERE status='running'",(int(time.time()),))
   pw=os.getenv("SCHULLINUX_INITIAL_PASSWORD")
   if pw and not c.execute("SELECT 1 FROM users").fetchone(): c.execute("INSERT INTO users(username,password,role,created_at) VALUES(?,?,?,?)",("admin",password_hash(pw),"administrator",now()))
 def columns(c,table): return {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
@@ -42,7 +45,9 @@ def migrate(c):
  # Die reale 0.1-Datenbank verwendete name/hash statt username/password und keine numerische ID.
  if "id" not in ucols:
   c.execute("ALTER TABLE users ADD COLUMN id INTEGER")
-  c.execute("UPDATE users SET id=rowid WHERE id IS NULL")
+ c.execute("UPDATE users SET id=rowid WHERE id IS NULL")
+ c.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_id_unique ON users(id)")
+ c.execute("CREATE TRIGGER IF NOT EXISTS users_assign_id AFTER INSERT ON users WHEN NEW.id IS NULL BEGIN UPDATE users SET id=(SELECT COALESCE(MAX(id),0)+1 FROM users) WHERE rowid=NEW.rowid; END")
  if "username" not in ucols: c.execute("ALTER TABLE users ADD COLUMN username TEXT")
  if "password" not in ucols: c.execute("ALTER TABLE users ADD COLUMN password TEXT")
  if "name" in ucols: c.execute("UPDATE users SET username=name WHERE username IS NULL OR username=''" )
@@ -54,6 +59,9 @@ def migrate(c):
  # Die alte sessions-Tabelle referenziert keine numerische Nutzer-ID; Sitzungen sind flüchtig.
  if legacy_without_id: c.execute("DROP TABLE IF EXISTS sessions")
  c.execute("CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id INTEGER NOT NULL,csrf TEXT NOT NULL,expires_at INTEGER NOT NULL)")
+ c.execute("CREATE TABLE IF NOT EXISTS exams(id TEXT PRIMARY KEY,title TEXT NOT NULL,username TEXT NOT NULL,status TEXT NOT NULL,started_at INTEGER NOT NULL,ends_at INTEGER NOT NULL,ended_at INTEGER,devices TEXT NOT NULL,results TEXT NOT NULL DEFAULT '{}')")
+ c.execute("CREATE TABLE IF NOT EXISTS maintenance_runs(id TEXT PRIMARY KEY,device_id INTEGER NOT NULL,action TEXT NOT NULL,username TEXT NOT NULL,started_at INTEGER NOT NULL,finished_at INTEGER,status TEXT NOT NULL,result TEXT NOT NULL DEFAULT '{}')")
+ c.execute("CREATE INDEX IF NOT EXISTS maintenance_runs_device ON maintenance_runs(device_id,action)")
  c.execute("INSERT OR REPLACE INTO schema_migrations(version,applied_at) VALUES('0.3.0',?)",(now(),))
 def password_hash(pw,salt=None):
  salt=salt or secrets.token_bytes(16); return base64.b64encode(salt+hashlib.pbkdf2_hmac("sha256",pw.encode(),salt,310000)).decode()
@@ -79,7 +87,9 @@ def config():
   loaded=json.loads(CFG.read_text())
   # Alte 0.2.0-Konfigurationen enthielten Ziel-Schema/Port und würden Clients direkt ansprechen.
   return loaded if "api_url" in loaded else default
- except FileNotFoundError: return default
+ except (FileNotFoundError,PermissionError):
+  LOG.warning("Veyon-Konfiguration %s nicht lesbar; verwende sichere Standardverbindung",CFG)
+  return default
 class Veyon:
  def __init__(self,host): self.host=host; self.cfg=config(); self.uid=None
  def request(self,method,path,body=None,binary=False):
@@ -104,6 +114,7 @@ class Veyon:
    time.sleep(5)
    try: self.request("DELETE",f"authentication/{self.host}")
    except RuntimeError: pass
+ def feature(self,uid,active,args): return self.request("PUT",f"feature/{uid}",{"active":active,"arguments":args})
  def action(self,name,payload):
   uid,active,args=FEATURES[name]
   if name=="nachricht": args={"text":payload.get("text","")}
@@ -117,6 +128,22 @@ def veyon(host,name=None,payload=None,screen=False):
  try:
   v.login(); return v.request("GET","framebuffer",binary=True) if screen else v.action(name,payload)
  finally: v.close()
+def veyon_features(host,calls):
+ """Mehrere Feature-Aufrufe über eine Verbindung zu einem Gerät."""
+ v=Veyon(host)
+ try:
+  v.login()
+  for uid,active,args in calls: v.feature(uid,active,args)
+ finally: v.close()
+def run_parallel(devices,calls_for):
+ results=[]
+ with ThreadPoolExecutor(max_workers=8) as pool:
+  futures={pool.submit(veyon_features,x["host"],calls_for(x)):x for x in devices}
+  for future in as_completed(futures):
+   x=futures[future]
+   try:future.result();results.append({"id":x["id"],"ok":True})
+   except RuntimeError as e:results.append({"id":x["id"],"ok":False,"error":str(e)})
+ return results
 def respond(start,status,value,headers=()):
  raw=json.dumps(value,ensure_ascii=False).encode(); start(status,[("Content-Type","application/json; charset=utf-8"),("Content-Length",str(len(raw))),("Cache-Control","no-store")]+list(headers)); return [raw]
 def session_cookie(token,max_age=None):
@@ -135,6 +162,11 @@ def protect(env,admin=False):
  u=current(env)
  if not u: raise PermissionError("Anmeldung erforderlich")
  if env.get("HTTP_X_CSRF_TOKEN")!=u["csrf"]: raise PermissionError("Ungültiger CSRF-Token")
+ if admin and u["role"]!="administrator": raise PermissionError("Administratorrechte erforderlich")
+ return u
+def protect_read(env,admin=False):
+ u=current(env)
+ if not u: raise PermissionError("Anmeldung erforderlich")
  if admin and u["role"]!="administrator": raise PermissionError("Administratorrechte erforderlich")
  return u
 def name(x):
@@ -196,6 +228,76 @@ def device_ids(value):
  return list(dict.fromkeys(ids))
 def selected_devices(ids):
  with con() as c:return [dict(x) for x in c.execute("SELECT id,name,host FROM devices WHERE id IN (%s) AND enabled=1"%",".join("?"*len(ids)),ids)]
+def collect_archive(user,devices):
+ job=uuid.uuid4().hex; work=DATA/"collections"/job;work.mkdir(mode=0o700,parents=True,exist_ok=False);results=[]
+ with ThreadPoolExecutor(max_workers=4) as pool:
+  futures={pool.submit(collect_from_device,x,work):x for x in devices}
+  for future in as_completed(futures):
+   device=futures[future]
+   try:
+    received=future.result();results.append({"id":device["id"],"name":device["name"],"ok":True,"files":[x[0] for x in received]})
+   except Exception as e:
+    LOG.warning("Abgabeabruf von %s fehlgeschlagen: %s",device["host"],e);results.append({"id":device["id"],"name":device["name"],"ok":False,"error":str(e),"files":[]})
+ archive=DATA/"collections"/f"{job}.zip"
+ with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:
+  for result in results:
+   for filename in result["files"]:
+    source=work/f"{result['id']}-{filename}"
+    if source.is_file(): z.write(source,f"{safe_filename(result['name'])}-{result['id']}/{filename}")
+ for item in work.iterdir(): item.unlink()
+ work.rmdir();os.chmod(archive,0o600)
+ with con() as c:c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)",(job,now(),user["username"],"collect","abgaben.zip","completed",json.dumps(results)))
+ return job,results
+def distribute_files(devices,files):
+ results=[]
+ def one(x):
+  for f in files:transfer_to_device(x["host"],f)
+ with ThreadPoolExecutor(max_workers=4) as pool:
+  futures={pool.submit(one,x):x for x in devices}
+  for future in as_completed(futures):
+   x=futures[future]
+   try:future.result();results.append({"id":x["id"],"ok":True})
+   except Exception as e:results.append({"id":x["id"],"ok":False,"error":str(e)})
+ return results
+def exam_row(r,full=False):
+ d={"id":r["id"],"title":r["title"],"username":r["username"],"status":r["status"],"started_at":r["started_at"],"ends_at":r["ends_at"],"ended_at":r["ended_at"],"device_ids":json.loads(r["devices"])}
+ if full:d["results"]=json.loads(r["results"])
+ return d
+def maintenance_config():
+ try:return json.loads(MAINT_CFG.read_text())
+ except (FileNotFoundError,PermissionError):raise ValueError("Wartung ist nicht konfiguriert (siehe deployment/README.md)")
+def maint_ssh(host,action):
+ """Fuehrt genau eine Whitelist-Aktion per SSH aus; der Client erzwingt sie zusaetzlich per Forced-Command."""
+ if action not in MAINT_ACTIONS:raise ValueError("Aktion ungültig")
+ cfg=maintenance_config();key=Path(cfg.get("identity_file",""));known=Path(cfg.get("known_hosts",""))
+ if not key.is_file() or not known.is_file():raise RuntimeError("SSH-Schlüssel oder known_hosts der Wartung fehlt")
+ args=["ssh","-q","-T","-i",str(key),"-oBatchMode=yes","-oIdentitiesOnly=yes","-oStrictHostKeyChecking=yes",f"-oUserKnownHostsFile={known}","-oLogLevel=ERROR",f"-oConnectTimeout={int(cfg.get('connect_timeout',10))}",f"{cfg.get('user','slmc-maint')}@{host}",action]
+ try:run=subprocess.run(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=MAINT_TIMEOUT[action])
+ except subprocess.TimeoutExpired:raise RuntimeError("Zeitüberschreitung")
+ lines=run.stdout[:65536].decode(errors="replace").strip().splitlines()
+ try:result=json.loads(lines[-1]) if lines else None
+ except json.JSONDecodeError:result=None
+ if not isinstance(result,dict):raise RuntimeError(run.stderr.decode(errors="replace")[-300:].strip() or "Keine gültige Antwort des Clients")
+ return result
+def spawn(fn):threading.Thread(target=fn,daemon=True).start()
+def maint_finish(run_id,status,result):
+ with con() as c:c.execute("UPDATE maintenance_runs SET status=?,finished_at=?,result=? WHERE id=?",(status,int(time.time()),json.dumps(result,ensure_ascii=False)[:20000],run_id))
+def maint_one(run_id,host,action):
+ try:
+  result=maint_ssh(host,action);maint_finish(run_id,"ok" if result.get("ok") else "error",result)
+ except Exception as e:
+  LOG.warning("Wartung %s auf %s fehlgeschlagen: %s",action,host,e);maint_finish(run_id,"error",{"ok":False,"error":str(e)})
+def maint_batch(jobs):
+ with ThreadPoolExecutor(max_workers=4) as pool:
+  for job in jobs:pool.submit(maint_one,*job)
+def maint_state():
+ with con() as c:
+  devices=[dict(x) for x in c.execute("SELECT d.id,d.name,d.host,d.enabled,d.room_id,r.name room FROM devices d LEFT JOIN rooms r ON r.id=d.room_id ORDER BY r.name,d.name")]
+  runs={}
+  for r in c.execute("SELECT * FROM maintenance_runs WHERE rowid IN (SELECT MAX(rowid) FROM maintenance_runs GROUP BY device_id,action)"):
+   runs.setdefault(r["device_id"],{})[r["action"]]={"status":r["status"],"username":r["username"],"started_at":r["started_at"],"finished_at":r["finished_at"],"result":json.loads(r["result"])}
+ for d in devices:d["runs"]=runs.get(d["id"],{})
+ return devices
 def download(start,path,filename):
  start("200 OK",[("Content-Type","application/zip"),("Content-Length",str(path.stat().st_size)), ("Content-Disposition",f'attachment; filename="{filename}"'),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff")]); return FileWrapper(path.open("rb"),65536)
 def api(env,start):
@@ -215,19 +317,53 @@ def api(env,start):
    with con() as c:c.execute("DELETE FROM sessions WHERE token=?",(token.value,))
   return respond(start,"200 OK",{"ok":True},[("Set-Cookie",session_cookie("",0))])
  if path=="/api/me":
-  u=current(env);return respond(start,"200 OK",{"user":dict(u) if u else None})
+  u=current(env);return respond(start,"200 OK",{"user":{"id":u["id"],"username":u["username"],"role":u["role"]} if u else None})
  if path=="/api/inventory" and method=="GET":
   if not current(env):raise PermissionError("Anmeldung erforderlich")
   with con() as c:return respond(start,"200 OK",{"rooms":[dict(x) for x in c.execute("SELECT * FROM rooms ORDER BY name")],"devices":[dict(x) for x in c.execute("SELECT d.*,r.name room FROM devices d LEFT JOIN rooms r ON r.id=d.room_id ORDER BY room,name")]})
+ if path=="/api/users" and method=="GET":
+  protect_read(env,True)
+  with con() as c:return respond(start,"200 OK",{"users":[dict(x) for x in c.execute("SELECT id,username,role,created_at FROM users ORDER BY username")]})
+ if path=="/api/screenshots" and method=="POST":
+  user=protect(env); ids=device_ids(body(env).get("device_ids",[]))
+  if not ids or len(ids)>50:raise ValueError("1 bis 50 Geräte auswählen")
+  devices=selected_devices(ids)
+  if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")
+  archive=tempfile.TemporaryFile()
+  errors=[]
+  def capture(d):
+   raw=veyon(d["host"],screen=True); kind=image_type(raw)
+   if not kind or len(raw)>20*1024*1024:raise RuntimeError("Ungültiges Bildschirmformat")
+   return raw,kind
+  try:
+   with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_STORED) as z:
+    with ThreadPoolExecutor(max_workers=4) as pool:
+     for offset in range(0,len(devices),4):
+      futures={pool.submit(capture,d):d for d in devices[offset:offset+4]}
+      for future in as_completed(futures):
+       d=futures[future]
+       try:
+        raw,kind=future.result()
+        filename=re.sub(r"[^a-zA-Z0-9_-]","_",d["name"])[:80]
+        z.writestr(f"{d['id']}-{filename}.{kind}",raw)
+       except Exception:errors.append({"id":d["id"],"name":d["name"],"error":"Bildschirm nicht verfügbar"})
+    z.writestr("Ergebnis.json",json.dumps({"errors":errors},ensure_ascii=False))
+   audit(user,"screenshots",ids,{"errors":errors})
+   size=archive.tell();archive.seek(0)
+   start("200 OK",[("Content-Type","application/zip"),("Content-Length",str(size)),("Content-Disposition",'attachment; filename="SchulLinux-Screenshots.zip"'),("Cache-Control","no-store")])
+   return FileWrapper(archive,65536)
+  except BaseException:
+   archive.close();raise
  if path=="/api/devices/status" and method=="GET":
   if not current(env):raise PermissionError("Anmeldung erforderlich")
   with con() as c: devices=[dict(x) for x in c.execute("SELECT id,host FROM devices WHERE enabled=1")]
+  port=int(config().get("service_port",11100))
   def check(d):
    try:
-    v=Veyon(d["host"]); data=v.request("GET",f"hoststate/{d['host']}"); return d["id"],{"online":bool(data)}
-   except RuntimeError as e:return d["id"],{"online":False,"error":str(e)}
+    with socket.create_connection((d["host"],port),timeout=1.5):return d["id"],{"online":True}
+   except OSError as e:return d["id"],{"online":False,"error":e.__class__.__name__}
   results={}
-  with ThreadPoolExecutor(max_workers=8) as pool:
+  with ThreadPoolExecutor(max_workers=16) as pool:
    for future in as_completed([pool.submit(check,d) for d in devices]):
     key,value=future.result();results[key]=value
   return respond(start,"200 OK",{"devices":results})
@@ -254,24 +390,7 @@ def api(env,start):
  if path=="/api/files/collect" and method=="POST":
   d=body(env);user=protect(env);ids=device_ids(d.get("device_ids",[]));devices=selected_devices(ids)
   if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")
-  job=uuid.uuid4().hex; work=DATA/"collections"/job;work.mkdir(mode=0o700,parents=True,exist_ok=False);results=[]
-  with ThreadPoolExecutor(max_workers=4) as pool:
-   futures={pool.submit(collect_from_device,x,work):x for x in devices}
-   for future in as_completed(futures):
-    device=futures[future]
-    try:
-     received=future.result();results.append({"id":device["id"],"name":device["name"],"ok":True,"files":[x[0] for x in received]})
-    except Exception as e:
-     LOG.warning("Abgabeabruf von %s fehlgeschlagen: %s",device["host"],e);results.append({"id":device["id"],"name":device["name"],"ok":False,"error":str(e),"files":[]})
-  archive=DATA/"collections"/f"{job}.zip"
-  with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:
-   for result in results:
-    for filename in result["files"]:
-     source=work/f"{result['id']}-{filename}"
-     if source.is_file(): z.write(source,f"{safe_filename(result['name'])}-{result['id']}/{filename}")
-  for item in work.iterdir(): item.unlink()
-  work.rmdir();os.chmod(archive,0o600)
-  with con() as c:c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)",(job,now(),user["username"],"collect","abgaben.zip","completed",json.dumps(results)))
+  job,results=collect_archive(user,devices)
   audit(user,"dateien_einsammeln",ids,results);return respond(start,"200 OK",{"id":job,"results":results,"download":f"/api/files/collections/{job}.zip"})
  m=re.fullmatch(r"/api/files/collections/([0-9a-f]{32})\.zip",path)
  if m and method=="GET":
@@ -282,7 +401,7 @@ def api(env,start):
   archive=(DATA/"collections"/f"{m.group(1)}.zip").resolve(); root=(DATA/"collections").resolve()
   if root not in archive.parents or not archive.is_file():return respond(start,"404 Not Found",{"error":"Archiv nicht gefunden"})
   return download(start,archive,"schullinux-abgaben.zip")
- d=body(env) if method=="POST" else {}
+ d=body(env) if method in ("POST","PUT","DELETE") else {}
  if path=="/api/rooms" and method=="POST":
   protect(env,True)
   with con() as c:c.execute("INSERT INTO rooms(name,created_at) VALUES(?,?)",(name(d.get("name","")),now()))
@@ -296,6 +415,131 @@ def api(env,start):
   if d.get("role") not in ("lehrkraft","administrator") or len(d.get("password",""))<12:raise ValueError("Rolle oder Passwort ungültig (mindestens 12 Zeichen)")
   with con() as c:c.execute("INSERT INTO users(username,password,role,created_at) VALUES(?,?,?,?)",(name(d.get("username","")),password_hash(d["password"]),d["role"],now()))
   return respond(start,"201 Created",{"ok":True})
+ m=re.fullmatch(r"/api/(rooms|devices|users)/(\d+)",path)
+ if m and method in ("PUT","DELETE"):
+  u=protect(env,True);kind,rid=m.group(1),int(m.group(2));detail={}
+  with con() as c:
+   if kind=="rooms":
+    n=c.execute("UPDATE rooms SET name=? WHERE id=?",(name(d.get("name","")),rid)).rowcount if method=="PUT" else c.execute("DELETE FROM rooms WHERE id=?",(rid,)).rowcount
+   elif kind=="devices":
+    if method=="PUT":
+     room=d.get("room_id") or None
+     if room is not None and not c.execute("SELECT 1 FROM rooms WHERE id=?",(int(room),)).fetchone():raise ValueError("Raum nicht gefunden")
+     n=c.execute("UPDATE devices SET name=?,host=?,room_id=?,enabled=? WHERE id=?",(name(d.get("name","")),host(d.get("host","")),room,1 if d.get("enabled",True) else 0,rid)).rowcount
+    else:n=c.execute("DELETE FROM devices WHERE id=?",(rid,)).rowcount
+   else:
+    target=c.execute("SELECT * FROM users WHERE id=?",(rid,)).fetchone();n=1 if target else 0
+    if target:
+     admins=c.execute("SELECT COUNT(*) FROM users WHERE role='administrator'").fetchone()[0]
+     if method=="DELETE":
+      if rid==u["id"]:raise ValueError("Das eigene Konto kann nicht gelöscht werden")
+      if target["role"]=="administrator" and admins<2:raise ValueError("Der letzte Administrator kann nicht gelöscht werden")
+      c.execute("DELETE FROM sessions WHERE user_id=?",(rid,));c.execute("DELETE FROM users WHERE id=?",(rid,))
+     else:
+      role=d.get("role",target["role"])
+      if role not in ("lehrkraft","administrator"):raise ValueError("Rolle ungültig")
+      if role!="administrator" and target["role"]=="administrator" and admins<2:raise ValueError("Der letzte Administrator behält seine Rolle")
+      if rid==u["id"] and role!=target["role"]:raise ValueError("Die eigene Rolle kann nicht geändert werden")
+      c.execute("UPDATE users SET role=? WHERE id=?",(role,rid));detail["role"]=role
+      if d.get("password"):
+       if len(d["password"])<12:raise ValueError("Passwort ungültig (mindestens 12 Zeichen)")
+       c.execute("UPDATE users SET password=? WHERE id=?",(password_hash(d["password"]),rid));detail["sessions_revoked"]=rid!=u["id"]
+       if rid!=u["id"]:c.execute("DELETE FROM sessions WHERE user_id=?",(rid,))
+       detail["password_changed"]=True
+  if not n:return respond(start,"404 Not Found",{"error":"Eintrag nicht gefunden"})
+  audit(u,f"verwaltung_{kind}_{method.lower()}",[rid],detail);return respond(start,"200 OK",{"ok":True})
+ if path=="/api/presentation" and method=="POST":
+  u=protect(env);act=d.get("action");ids=device_ids(d.get("device_ids",[]));port=int(config().get("demo_server_port",11400))
+  if act not in ("start","stop"):raise ValueError("Aktion ungültig")
+  devices=selected_devices(ids)
+  if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")
+  if act=="stop":
+   results=run_parallel(devices,lambda x:[(DEMO["server"],False,{}),(DEMO["fullscreen"],False,{}),(DEMO["window"],False,{})])
+   audit(u,"praesentation_beenden",ids,results);return respond(start,"200 OK",{"results":results})
+  mode=d.get("mode")
+  if mode not in ("fullscreen","window"):raise ValueError("Darstellung ungültig")
+  try:source=int(d.get("source_id"))
+  except (TypeError,ValueError):raise ValueError("Quellgerät ungültig")
+  source_device=next((x for x in devices if x["id"]==source),None)
+  if not source_device:raise ValueError("Das Quellgerät muss ausgewählt und aktiv sein")
+  targets=[x for x in devices if x["id"]!=source]
+  if not targets:raise ValueError("Mindestens ein Empfängergerät erforderlich")
+  first=run_parallel([source_device],lambda x:[(DEMO["server"],True,{"demoServerPort":port,"vncServerPortOffset":0})])
+  if not first[0]["ok"]:
+   audit(u,"praesentation_start",ids,first);return respond(start,"502 Bad Gateway",{"error":"Das Quellgerät konnte die Übertragung nicht starten: "+first[0]["error"],"results":first})
+  args={"demoServerHost":source_device["host"],"demoServerPort":port}
+  results=first+run_parallel(targets,lambda x:[(DEMO[mode],True,args)])
+  audit(u,"praesentation_start",ids,results);return respond(start,"200 OK",{"results":results})
+
+ if path=="/api/exams" and method=="GET":
+  u=protect_read(env)
+  with con() as c:
+   rows=c.execute("SELECT * FROM exams ORDER BY (status='running') DESC,started_at DESC LIMIT 30").fetchall()
+  return respond(start,"200 OK",{"now":int(time.time()),"exams":[exam_row(r,True) for r in rows if u["role"]=="administrator" or r["username"]==u["username"]]})
+ if path=="/api/exams" and method=="POST":
+  u=protect(env);title=str(d.get("title","")).strip()
+  if not re.fullmatch(r"[\w äöüÄÖÜß.()/:,-]{1,80}",title):raise ValueError("Titel ungültig")
+  try:minutes=int(d.get("duration_minutes"))
+  except (TypeError,ValueError):raise ValueError("Dauer ungültig")
+  if not 5<=minutes<=480:raise ValueError("Die Dauer muss zwischen 5 und 480 Minuten liegen")
+  ids=device_ids(d.get("device_ids",[]));devices=selected_devices(ids)
+  if len(devices)!=len(ids):raise ValueError("Mindestens ein ausgewähltes Gerät ist nicht aktiv")
+  file_ids=d.get("file_ids",[])
+  if not isinstance(file_ids,list) or len(file_ids)>10:raise ValueError("Dateiauswahl ungültig")
+  files=[];root=(DATA/"uploads").resolve()
+  for fid in file_ids:
+   if not isinstance(fid,str) or not re.fullmatch(r"[0-9a-f]{32}-[A-Za-z0-9._ -]{1,120}",fid):raise ValueError("Datei ungültig")
+   local=(DATA/"uploads"/fid).resolve()
+   if root not in local.parents or not local.is_file():raise ValueError("Upload nicht gefunden")
+   files.append(local)
+  with con() as c:
+   busy=set()
+   for r in c.execute("SELECT devices FROM exams WHERE status='running'"):busy|=set(json.loads(r["devices"]))
+  if busy&set(ids):raise ValueError("Mindestens ein Gerät ist bereits in einer laufenden Prüfung")
+  file_results=distribute_files(devices,files) if files else []
+  text=f"Die Prüfung „{title}“ beginnt. Dauer: {minutes} Minuten."
+  message_results=run_parallel(devices,lambda x:[(FEATURES["nachricht"][0],True,{"text":text})])
+  exam=uuid.uuid4().hex;started=int(time.time());results={"start":{"files":[f.name.split("-",1)[1] for f in files],"file_results":file_results,"message_results":message_results}}
+  with con() as c:c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices,results) VALUES(?,?,?,?,?,?,?,?)",(exam,title,u["username"],"running",started,started+minutes*60,json.dumps(ids),json.dumps(results)))
+  audit(u,"pruefung_start",ids,{"exam":exam,"title":title,"minutes":minutes,"files":len(files),"file_errors":sum(1 for x in file_results if not x["ok"]),"message_errors":sum(1 for x in message_results if not x["ok"])})
+  with con() as c:row=c.execute("SELECT * FROM exams WHERE id=?",(exam,)).fetchone()
+  return respond(start,"201 Created",{"now":int(time.time()),"exam":exam_row(row,True)})
+ m=re.fullmatch(r"/api/exams/([0-9a-f]{32})/end",path)
+ if m and method=="POST":
+  u=protect(env)
+  with con() as c:row=c.execute("SELECT * FROM exams WHERE id=?",(m.group(1),)).fetchone()
+  if not row or (u["role"]!="administrator" and row["username"]!=u["username"]):return respond(start,"404 Not Found",{"error":"Prüfung nicht gefunden"})
+  if row["status"]!="running":raise ValueError("Die Prüfung ist bereits beendet")
+  ids=json.loads(row["devices"]);devices=selected_devices(ids);end={}
+  if devices:
+   end["message_results"]=run_parallel(devices,lambda x:[(FEATURES["nachricht"][0],True,{"text":f"Die Prüfung „{row['title']}“ ist beendet."})])
+   if d.get("collect"):
+    job,collected=collect_archive(u,devices);end["collection"]={"id":job,"download":f"/api/files/collections/{job}.zip","results":collected}
+   if d.get("lock"):end["lock_results"]=run_parallel(devices,lambda x:[(FEATURES["sperren"][0],True,{})])
+  results=json.loads(row["results"]);results["end"]=end
+  with con() as c:c.execute("UPDATE exams SET status='ended',ended_at=?,results=? WHERE id=? AND status='running'",(int(time.time()),json.dumps(results),row["id"]))
+  audit(u,"pruefung_ende",ids,{"exam":row["id"],"collect":bool(d.get("collect")),"lock":bool(d.get("lock")),"collection_errors":sum(1 for x in end.get("collection",{}).get("results",[]) if not x["ok"])})
+  with con() as c:row=c.execute("SELECT * FROM exams WHERE id=?",(row["id"],)).fetchone()
+  return respond(start,"200 OK",{"now":int(time.time()),"exam":exam_row(row,True)})
+ if path=="/api/maintenance" and method=="GET":
+  protect_read(env,True)
+  try:maintenance_config();configured=True
+  except ValueError:configured=False
+  return respond(start,"200 OK",{"now":int(time.time()),"configured":configured,"devices":maint_state()})
+ if path=="/api/maintenance" and method=="POST":
+  u=protect(env,True);act=d.get("action");ids=device_ids(d.get("device_ids",[]))
+  if act not in MAINT_ACTIONS:raise ValueError("Aktion ungültig")
+  if act in ("upgrade","reboot") and d.get("confirm") is not True:raise ValueError("Bestätigung erforderlich")
+  maintenance_config();devices=selected_devices(ids)
+  if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")
+  jobs=[];skipped=[]
+  with con() as c:
+   for x in devices:
+    if c.execute("SELECT 1 FROM maintenance_runs WHERE device_id=? AND status='running'",(x["id"],)).fetchone():skipped.append({"id":x["id"],"error":"Auf diesem Gerät läuft bereits eine Wartung"});continue
+    run_id=uuid.uuid4().hex;c.execute("INSERT INTO maintenance_runs(id,device_id,action,username,started_at,status) VALUES(?,?,?,?,?,'running')",(run_id,x["id"],act,u["username"],int(time.time())));jobs.append((run_id,x["host"],act))
+  audit(u,"wartung_"+act,ids,{"started":len(jobs),"skipped":len(skipped)})
+  if jobs:spawn(lambda:maint_batch(jobs))
+  return respond(start,"202 Accepted",{"started":[j[0] for j in jobs],"skipped":skipped})
  if path=="/api/action" and method=="POST":
   u=protect(env); act=d.get("action"); ids=d.get("device_ids",[])
   if act not in FEATURES or not isinstance(ids,list) or not ids:raise ValueError("Aktion oder Geräteauswahl ungültig")
@@ -310,7 +554,7 @@ def api(env,start):
   audit(u,act,ids,result);return respond(start,"200 OK",{"results":result})
  m=re.fullmatch(r"/api/devices/(\d+)/screen",path)
  if m and method=="GET":
-  if not current(env):raise PermissionError("Anmeldung erforderlich")
+  protect(env)
   with con() as c:x=c.execute("SELECT * FROM devices WHERE id=? AND enabled=1",(m.group(1),)).fetchone()
   if not x:return respond(start,"404 Not Found",{"error":"Gerät nicht gefunden"})
   try:raw=veyon(x["host"],screen=True)
@@ -333,6 +577,7 @@ def application(env,start):
    raw=(Path(__file__).parent/"static/index.html").read_bytes();start("200 OK",[("Content-Type","text/html; charset=utf-8"),("Content-Length",str(len(raw))),("Content-Security-Policy","default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'")]);return [raw]
   return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
  except PermissionError as e:return respond(start,"403 Forbidden",{"error":str(e)})
+ except sqlite3.IntegrityError:return respond(start,"400 Bad Request",{"error":"Eintrag existiert bereits oder verweist auf ungültige Daten"})
  except (ValueError,sqlite3.IntegrityError,json.JSONDecodeError) as e:return respond(start,"400 Bad Request",{"error":str(e)})
  except Exception:
   LOG.exception("Unerwarteter Anwendungsfehler für %s",env.get("PATH_INFO"));return respond(start,"500 Internal Server Error",{"error":"Interner Fehler; Details wurden protokolliert"})

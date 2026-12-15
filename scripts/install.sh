@@ -4,22 +4,30 @@ set -Eeuo pipefail
 [[ $EUID == 0 ]] || { echo 'Als root ausführen'; exit 1; }
 src=$(cd "$(dirname "$0")/.." && pwd)
 [[ -f "$src/app.py" && -f "$src/VERSION" ]] || { echo 'Release-Verzeichnis ungültig'; exit 1; }
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+[[ ! -e /opt/schullinux/app.py && ! -e /var/lib/schullinux/db.sqlite ]] || { echo 'Bestehende Installation: Release-Updater verwenden'; exit 1; }
 apt-get update
-apt-get install -y --no-install-recommends python3 nginx openssl curl git ca-certificates
+apt-get install -y --no-install-recommends python3 python3-bcrypt nginx openssl curl git ca-certificates sqlite3 openssh-client
 id -u schullinux >/dev/null 2>&1 || useradd --system --home /var/lib/schullinux --shell /usr/sbin/nologin schullinux
-install -d -o schullinux -g schullinux -m 750 /opt/schullinux /var/lib/schullinux /etc/schullinux /etc/schullinux/tls
+install -d -o root -g root -m 755 /opt/schullinux
+install -d -o schullinux -g schullinux -m 750 /var/lib/schullinux
+install -d -o root -g schullinux -m 750 /etc/schullinux
+getent group veyon-lehrer >/dev/null || groupadd --system veyon-lehrer
+usermod -aG veyon-lehrer schullinux
 install -m 644 "$src/app.py" "$src/manage.py" "$src/VERSION" /opt/schullinux/
 rm -rf /opt/schullinux/static
 cp -a "$src/static" /opt/schullinux/
-chown -R schullinux:schullinux /opt/schullinux /var/lib/schullinux
+chown -R root:root /opt/schullinux
 [[ -f /etc/schullinux/veyon.json ]] || cat > /etc/schullinux/veyon.json <<'EOF'
-{"scheme":"https","port":11080,"key_name":"default","key_file":"/etc/veyon/keys/private/default/key","verify_tls":true}
+{"api_url":"http://127.0.0.1:11080/api/v1","key_name":"users","key_file":"/etc/veyon/keys/private/users/key"}
 EOF
-chmod 600 /etc/schullinux/veyon.json
-if [[ ! -s /etc/schullinux/tls/fullchain.pem || ! -s /etc/schullinux/tls/privkey.pem ]]; then
- openssl req -x509 -newkey rsa:4096 -sha256 -nodes -days 365 -subj '/CN=schullinux-management' -keyout /etc/schullinux/tls/privkey.pem -out /etc/schullinux/tls/fullchain.pem
- chmod 600 /etc/schullinux/tls/privkey.pem
+chown root:schullinux /etc/schullinux/veyon.json
+chmod 640 /etc/schullinux/veyon.json
+if [[ ! -e /etc/schullinux/tls.crt && ! -e /etc/schullinux/tls.key ]]; then
+ openssl req -x509 -newkey rsa:4096 -sha256 -nodes -days 365 -subj '/CN=schullinux-management' -keyout /etc/schullinux/tls.key -out /etc/schullinux/tls.crt
+ chmod 600 /etc/schullinux/tls.key
 fi
+[[ -s /etc/schullinux/tls.crt && -s /etc/schullinux/tls.key ]] || { echo 'TLS-Paar unvollständig'; exit 1; }
 install -m 644 "$src/systemd/schullinux.service" /etc/systemd/system/schullinux.service
 install -m 644 "$src/nginx/schullinux.conf" /etc/nginx/sites-available/schullinux
 install -m 755 "$src/scripts/schullinux-update" /usr/local/sbin/schullinux-update
@@ -29,8 +37,8 @@ elif [[ ! -f /root/.ssh/schullinux_github ]]; then
  echo 'Hinweis: Der Deploy-Key /root/.ssh/schullinux_github fehlt; schullinux-update ist erst nach dessen Bereitstellung nutzbar.' >&2
 fi
 ln -sfn /etc/nginx/sites-available/schullinux /etc/nginx/sites-enabled/schullinux
-rm -f /etc/nginx/sites-enabled/default
+nginx -t
 systemctl daemon-reload
 systemctl enable --now schullinux nginx
-curl -fsS http://127.0.0.1:8000/api/health
-echo 'Installation abgeschlossen. Danach /opt/schullinux/manage.py create-admin ADMIN ausführen.'
+curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8000/api/health
+echo 'Installation abgeschlossen. Danach runuser -u schullinux -- python3 /opt/schullinux/manage.py create-admin ADMIN ausführen.'
