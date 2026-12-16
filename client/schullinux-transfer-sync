@@ -1,0 +1,175 @@
+#!/usr/bin/python3 -I
+"""Synchronisiert Unterricht und Abgaben zwischen SFTP-Chroot und Schülerprofil.
+
+Läuft als root, greift auf Dateien aber nur mit den Rechten des jeweiligen
+Kontos zu: gelesen wird als Eigentümer der Quelle, geschrieben als Eigentümer
+des Ziels. Ein untergeschobener Link erreicht so nichts, was dieses Konto nicht
+ohnehin darf.
+"""
+import contextlib, errno, fcntl, os, pwd, secrets, stat, sys
+
+LOCK_DIR = "/run/schullinux-transfer"
+UNTERRICHT = "/srv/schullinux-transfer/unterricht"
+ABGABE = "/srv/schullinux-transfer/abgabe"
+HOME = "/home/schueler"
+MAX_FILE = 100 * 1024 * 1024
+# Grenzen für schülerkontrollierte Quellen, damit die Platte nicht volläuft.
+MAX_ABGABE_FILES = 200
+MAX_ABGABE_TOTAL = 500 * 1024 * 1024
+MIN_FREE = 1024 * 1024 * 1024
+
+
+def warn(message):
+    print(message, file=sys.stderr)
+
+
+@contextlib.contextmanager
+def as_user(user):
+    """Effektive Rechte vorübergehend auf das Konto absenken."""
+    uid, gid, groups = os.geteuid(), os.getegid(), os.getgroups()
+    if user.pw_uid == uid:
+        yield
+        return
+    try:
+        os.setgroups([])
+        os.setegid(user.pw_gid)
+        os.seteuid(user.pw_uid)
+        yield
+    finally:
+        os.seteuid(uid)
+        os.setegid(gid)
+        os.setgroups(groups)
+
+
+def directory(path):
+    """Verzeichnis öffnen, ohne in irgendeiner Komponente Links zu folgen."""
+    fd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for part in path.strip("/").split("/"):
+            nxt = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nxt
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def publish(inp, st, name, target_dir):
+    """Neue Datei schreiben und atomar umbenennen. False, wenn die Quelle sich änderte."""
+    tmp = ".sync-" + secrets.token_hex(16)
+    out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=target_dir)
+    try:
+        with os.fdopen(out, "wb") as target:
+            remaining = st.st_size
+            while remaining:
+                chunk = inp.read(min(remaining, 1048576))
+                if not chunk:
+                    break
+                target.write(chunk)
+                remaining -= len(chunk)
+            after = os.fstat(inp.fileno())
+            if remaining or (after.st_size, after.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+                return False
+            os.fchmod(target.fileno(), 0o640)
+        os.replace(tmp, name, src_dir_fd=target_dir, dst_dir_fd=target_dir)
+        return True
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp, dir_fd=target_dir)
+
+
+def copy(src, dst, reader, writer, max_files=None, max_total=None):
+    """Reguläre Dateien aus src nach dst kopieren. False bei mindestens einem Fehler."""
+    with as_user(reader):
+        a = directory(src)
+    try:
+        with as_user(writer):
+            b = directory(dst)
+        try:
+            return copy_entries(a, b, src, reader, writer, max_files, max_total)
+        finally:
+            os.close(b)
+    finally:
+        os.close(a)
+
+
+def copy_entries(a, b, src, reader, writer, max_files, max_total):
+    ok = True
+    with as_user(reader):
+        names = sorted(os.listdir(a))
+    # Die Grenzen gelten für den Zielbestand, nicht je Lauf: Umbenennen in der
+    # Quelle darf das Ziel nicht unbegrenzt wachsen lassen.
+    sizes = {}
+    if max_files is not None or max_total is not None:
+        with as_user(writer):
+            for name in os.listdir(b):
+                info = os.stat(name, dir_fd=b, follow_symlinks=False)
+                if stat.S_ISREG(info.st_mode) and not name.startswith("."):
+                    sizes[name] = info.st_size
+    for name in names:
+        if name.startswith("."):
+            continue
+        try:
+            with as_user(reader):
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=a)
+            with os.fdopen(fd, "rb") as inp:
+                st = os.fstat(inp.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                    continue
+                if st.st_size > MAX_FILE:
+                    warn(f"{src}: {name!r} ist zu groß und wird nicht übertragen")
+                    continue
+                if ((max_files is not None and name not in sizes and len(sizes) >= max_files)
+                        or (max_total is not None
+                            and sum(sizes.values()) - sizes.get(name, 0) + st.st_size > max_total)):
+                    warn(f"{src}: Mengengrenze erreicht, {name!r} wird nicht übertragen")
+                    ok = False
+                    continue
+                with as_user(writer):
+                    space = os.fstatvfs(b)
+                    if space.f_bavail * space.f_frsize - st.st_size < MIN_FREE:
+                        warn(f"{src}: zu wenig freier Speicher, {name!r} wird nicht übertragen")
+                        ok = False
+                        continue
+                    if publish(inp, st, name, b):
+                        sizes[name] = st.st_size
+                    else:
+                        warn(f"{src}: {name!r} wurde während der Übertragung geändert")
+        except OSError as error:
+            if error.errno == errno.ELOOP:  # Link: wird bewusst nicht übertragen
+                continue
+            # Eine einzelne Datei darf die übrigen nicht aufhalten.
+            warn(f"{src}: {name!r} nicht übertragen: {error.strerror}")
+            ok = False
+    return ok
+
+
+def sync(teacher_src, home, submit_dst, student, transfer):
+    """Beide Richtungen unabhängig voneinander abarbeiten."""
+    jobs = (
+        (teacher_src, home + "/Unterricht", transfer, student, {}),
+        (home + "/Abgabe", submit_dst, student, transfer,
+         {"max_files": MAX_ABGABE_FILES, "max_total": MAX_ABGABE_TOTAL}),
+    )
+    ok = True
+    for src, dst, reader, writer, limits in jobs:
+        try:
+            ok = copy(src, dst, reader, writer, **limits) and ok
+        except OSError as error:
+            warn(f"{src} -> {dst}: {error.strerror}")
+            ok = False
+    return ok
+
+
+def main():
+    # Nur root darf die Sperre erreichen; sonst könnte ein Konto sie dauerhaft halten.
+    os.makedirs(LOCK_DIR, mode=0o700, exist_ok=True)
+    with open(LOCK_DIR + "/lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return 0 if sync(UNTERRICHT, HOME, ABGABE, pwd.getpwnam("schueler"),
+                         pwd.getpwnam("slmc-transfer")) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

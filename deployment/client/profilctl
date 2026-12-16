@@ -18,7 +18,9 @@ case ${1:-} in
   [[ -f /opt/schule/profil-bereit ]]
   # Serialize reset and synchronization. Preserve collected submissions on server
   # before reset; local exchange cache must not leak into the next session.
-  exec 9>/run/lock/schullinux-transfer.lock
+  # Sperre in einem nur für root erreichbaren Verzeichnis, wie schullinux-transfer-sync.
+  install -d -m 700 /run/schullinux-transfer
+  exec 9>/run/schullinux-transfer/lock
   flock -x 9
   for d in /srv/schullinux-transfer/unterricht /srv/schullinux-transfer/abgabe; do
    if [[ -d "$d" && ! -L "$d" ]]; then
