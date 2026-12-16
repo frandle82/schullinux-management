@@ -5,6 +5,7 @@ Die Identität eines Clients ist allein der Fingerabdruck seines Zertifikats in 
 Angaben aus dem Zertifikatsantrag oder aus Meldungen ordnen nie ein Gerät zu.
 """
 import hashlib, ipaddress, json, logging, os, re, secrets, socket, ssl, subprocess, tempfile, threading, time
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -13,7 +14,8 @@ CFG = Path(os.getenv("SCHULLINUX_AGENT_CONFIG", "/etc/schullinux/agent.json"))
 PROTOCOL, INTERVAL, ONLINE_AFTER, TOKEN_TTL = 1, 30, 90, 24 * 3600
 LONG_POLL, COMMAND_TTL = 25, 120  # Sekunden: Warten auf Aufträge, Gültigkeit eines Auftrags
 CHANGED = threading.Condition()  # neuer Auftrag oder neue Rückmeldung
-MAX_BODY, MAX_CONNECTIONS, DAYS_CA, DAYS_LEAF = 8192, 256, 3650, 825
+MAX_BODY, MAX_CONNECTIONS, DAYS_CA, DAYS_LEAF = 32768, 256, 3650, 825
+LIVE_LEASE, LIVE_MAX, LIVE_ANSWER, LIVE_PER_DEVICE, MAX_SDP = 45, 600, 20, 2, 20000  # Sekunden; Größe in Zeichen
 DEADLINE, PER_ADDRESS = 15, 4  # Sekunden je Verbindung insgesamt, gleichzeitige Verbindungen je Client
 # DER-Anfang eines öffentlichen EC-P-256-Schlüssels (SubjectPublicKeyInfo).
 P256 = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
@@ -144,6 +146,10 @@ def migrate(c):
     c.execute("CREATE TABLE IF NOT EXISTS internet_lock_states(device_id INTEGER PRIMARY KEY,locked INTEGER,changed_at INTEGER,"
               "changed_by TEXT,reported_locked INTEGER,filter_running INTEGER,reported_at INTEGER,error TEXT NOT NULL DEFAULT '',"
               "command_id TEXT,command_domains TEXT,command_expires INTEGER)")
+    # offer und answer (SDP, enthält Adressen) stehen nur bis zum Ende der Aushandlung bzw. der Sitzung drin.
+    c.execute("CREATE TABLE IF NOT EXISTS live_sessions(id TEXT PRIMARY KEY,username TEXT NOT NULL,device_id INTEGER NOT NULL,"
+              "mode TEXT NOT NULL,created_at INTEGER NOT NULL,renewed_at INTEGER NOT NULL,ended_at INTEGER,offer TEXT,"
+              "answer TEXT,error TEXT NOT NULL DEFAULT '')")
 
 
 def token_hash(token):
@@ -187,7 +193,70 @@ def enroll(connect, data_dir, names, token, csr):
     return device_id, certificate, ca
 
 
+def live_audit(c, username, action, device_id, mode, at=None):
+    c.execute("INSERT INTO audit(at,username,action,targets,result) VALUES(?,?,?,?,?)",
+              (datetime.fromtimestamp(at or time.time(), timezone.utc).isoformat(), username, action, json.dumps([device_id]), json.dumps({"mode": mode})))
+
+
+def live_end(c, where, values):
+    """Offene Sitzungen beenden; where ist stets ein fester Ausdruck aus diesem Modul."""
+    for row in c.execute("SELECT * FROM live_sessions WHERE ended_at IS NULL AND " + where, values).fetchall():
+        # Bei abgelaufenen Sitzungen gilt der Ablauf, nicht der Zeitpunkt des Aufräumens.
+        ended = min(int(time.time()), row["renewed_at"] + LIVE_LEASE, row["created_at"] + LIVE_MAX)
+        c.execute("UPDATE live_sessions SET ended_at=?,offer=NULL,answer=NULL WHERE id=?", (ended, row["id"]))
+        live_audit(c, row["username"], "live_ende", row["device_id"], row["mode"], ended)
+
+
+def live_expire(c):
+    now = int(time.time())
+    live_end(c, "(renewed_at<? OR created_at<?)", (now - LIVE_LEASE, now - LIVE_MAX))
+
+
+def live_create(c, username, device_id, offer):
+    """Je Lehrkraft eine Einzelansicht: Eine neue beendet die vorige."""
+    c.execute("BEGIN IMMEDIATE")  # Zählen und Anlegen als ein Schritt
+    live_expire(c)
+    live_end(c, "username=?", (username,))
+    if len(live_active(c, device_id)) >= LIVE_PER_DEVICE:
+        raise ValueError("Dieses Gerät wird bereits von anderen angesehen")
+    session, now = secrets.token_hex(16), int(time.time())
+    c.execute("INSERT INTO live_sessions(id,username,device_id,mode,created_at,renewed_at,offer) VALUES(?,?,?,?,?,?,?)",
+              (session, username, device_id, "ansehen", now, now, offer))
+    live_audit(c, username, "live_start", device_id, "ansehen")
+    return session
+
+
+def live_renew(c, session, username):
+    live_expire(c)
+    return c.execute("UPDATE live_sessions SET renewed_at=? WHERE id=? AND username=? AND ended_at IS NULL",
+                     (int(time.time()), session, username)).rowcount
+
+
+def live_active(c, device_id):
+    now = int(time.time())
+    return [r[0] for r in c.execute(
+        "SELECT s.id FROM live_sessions s JOIN devices d ON d.id=s.device_id AND d.enabled=1 "
+        "WHERE s.device_id=? AND s.ended_at IS NULL AND s.renewed_at>=? AND s.created_at>=?",
+        (device_id, now - LIVE_LEASE, now - LIVE_MAX))]
+
+
+def live_wait(connect, session, timeout):
+    """(Antwort-SDP, Fehler); beides leer, wenn der Client nicht rechtzeitig geantwortet hat."""
+    deadline = time.monotonic() + timeout
+    while True:
+        with connect() as c:
+            row = c.execute("SELECT answer,error,ended_at FROM live_sessions WHERE id=?", (session,)).fetchone()
+        if not row or row["ended_at"]:
+            return None, "Sitzung wurde beendet"
+        left = deadline - time.monotonic()
+        if row["answer"] or row["error"] or left <= 0:
+            return row["answer"], row["error"]
+        with CHANGED:
+            CHANGED.wait(min(left, 0.5))
+
+
 def revoke(c, device_id):
+    live_end(c, "device_id=?", (device_id,))
     c.execute("DELETE FROM enrollment_tokens WHERE device_id=?", (device_id,))
     c.execute("UPDATE internet_lock_states SET command_id=NULL WHERE device_id=?", (device_id,))
     return c.execute("UPDATE agents SET status='revoked' WHERE device_id=?", (device_id,)).rowcount
@@ -195,6 +264,8 @@ def revoke(c, device_id):
 
 def forget(c, device_id):
     """Beim Löschen eines Geräts: SQLite vergibt dessen ID später neu."""
+    live_end(c, "device_id=?", (device_id,))
+    c.execute("DELETE FROM live_sessions WHERE device_id=?", (device_id,))
     c.execute("DELETE FROM enrollment_tokens WHERE device_id=?", (device_id,))
     c.execute("DELETE FROM agents WHERE device_id=?", (device_id,))
     c.execute("DELETE FROM internet_lock_states WHERE device_id=?", (device_id,))
@@ -295,6 +366,10 @@ def valid_report(data):
             and type(wait) is int and 0 <= wait <= 3600
             and (internet is None or isinstance(internet, dict)
                  and all(type(internet.get(k)) is bool for k in ("blocked", "filter_running")))
+            and isinstance(data.get("streams", []), list) and len(data.get("streams", [])) <= 8
+            and all(isinstance(x, str) and len(x) <= 64 for x in data.get("streams", []))
+            and (result is None or isinstance(result.get("answer", "") if isinstance(result, dict) else None, str)
+                 and len(result.get("answer", "")) <= MAX_SDP)
             and (result is None or isinstance(result, dict) and isinstance(result.get("id"), str) and len(result["id"]) <= 64
                  and type(result.get("ok")) is bool and isinstance(result.get("error", ""), str)))
 
@@ -303,7 +378,9 @@ def pending_commands(c, device_id):
     r = c.execute("SELECT * FROM internet_lock_states WHERE device_id=? AND command_id IS NOT NULL AND command_expires>?",
                   (device_id, int(time.time()))).fetchone()
     if not r:
-        return []
+        live = c.execute("SELECT id,offer FROM live_sessions WHERE device_id=? AND ended_at IS NULL AND offer IS NOT NULL "
+                         "AND created_at>=? ORDER BY created_at LIMIT 1", (device_id, int(time.time()) - LIVE_ANSWER)).fetchone()
+        return [{"id": live["id"], "action": "live-start", "offer": live["offer"]}] if live else []
     command = {"id": r["command_id"], "action": "internet-lock" if r["locked"] else "internet-unlock"}
     if r["locked"]:
         command["domains"] = json.loads(r["command_domains"])
@@ -332,21 +409,28 @@ def heartbeat(connect, print_, data, authenticated=lambda: None):
         if result:
             c.execute("UPDATE internet_lock_states SET command_id=NULL,error=? WHERE device_id=? AND command_id=?",
                       ("" if result["ok"] else result.get("error", "")[:300] or "Fehlgeschlagen", device_id, result["id"]))
+            error = "" if result["ok"] and result.get("answer") else result.get("error", "")[:300] or "Fehlgeschlagen"
+            c.execute("UPDATE live_sessions SET offer=NULL,answer=?,error=? WHERE id=? AND device_id=? AND ended_at IS NULL "
+                      "AND offer IS NOT NULL", (None if error else result["answer"], error, result["id"], device_id))
     authenticated()
     if result:
         notify()  # nur wenn jemand darauf wartet; jede Meldung weckte sonst alle wartenden Threads
-    deadline = time.monotonic() + min(data.get("wait", 0), LONG_POLL)
+    deadline, first = time.monotonic() + min(data.get("wait", 0), LONG_POLL), None
     while True:
         with connect() as c:
             if not c.execute(active, (print_,)).fetchone():
                 return refused
             commands = pending_commands(c, device_id)
+            live_expire(c)
+            live = live_active(c, device_id)
+        first = set(live) if first is None else first
         left = deadline - time.monotonic()
-        if commands or left <= 0:
+        # Läuft beim Client ein Bild ohne gültige Sitzung, erfährt er das sofort.
+        if commands or left <= 0 or (first | set(data.get("streams", []))) - set(live):
             break
         with CHANGED:
             CHANGED.wait(min(left, 2))
-    return 200, {"protocol": PROTOCOL, "interval": 1 if data.get("wait") else INTERVAL, "commands": commands}
+    return 200, {"protocol": PROTOCOL, "interval": 1 if data.get("wait") else INTERVAL, "commands": commands, "live": live}
 
 
 class Handler(BaseHTTPRequestHandler):

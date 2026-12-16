@@ -1,5 +1,11 @@
 # Änderungsprotokoll
 
+## v0.9.0
+
+**Nur für den Testserver.** Die Live-Ansicht ist nur automatisch getestet (GStreamer als Attrappe); praktisch gelaufen ist vorab nur der Machbarkeitstest. Das Installationsskript des Agenten verlangt jetzt die GStreamer-Pakete.
+
+- Live-Einzelansicht über den Agenten (WebRTC, H.264, direkt zwischen Browser und Client), mit sichtbarem Hinweis am Client und Audit. Rückfall auf das Veyon-Standbild. Neue Tabelle `live_sessions` (additiv). Clients brauchen den neuen Agenten und GStreamer-Pakete. Am echten Gerät noch nicht geprüft.
+
 ## v0.8.0
 
 **Nur für den Testserver.** Praktisch bestätigt ist die Internetsperre über den Agenten (A.7–A.10, mit von Hand korrigiertem 0.7.0-Client); die Einstellung der Schulnetze ist nur automatisch getestet.

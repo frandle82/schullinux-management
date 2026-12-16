@@ -1,14 +1,16 @@
 #!/usr/bin/python3 -I
-"""SchulLinux-Agent (Phase 1): Registrierung und Lebenszeichen. Keine offenen Ports, keine Befehle.
+"""SchulLinux-Agent: Registrierung, Lebenszeichen, feste Aufträge. Keine offenen Netzwerk-Ports.
 
   enroll --server https://SERVER:8443 --server-cert DATEI   (Token auf stdin)
   run                                                        (Dienst)
 """
-import argparse, hashlib, hmac, http.client, json, os, re, socket, ssl, subprocess, sys, time
+import argparse, hashlib, hmac, http.client, json, os, pwd, re, select, socket, ssl, struct, subprocess, sys, threading, time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION, PROTOCOL = "0.2.0", 1
+VERSION, PROTOCOL = "0.3.0", 1
+SESSION_SOCKET = os.getenv("SCHULLINUX_SESSION_SOCKET", "/run/schullinux-agent/session.sock")
+STUDENT = "schueler"
 HELPER = os.getenv("SCHULLINUX_HELPER_SOCKET", "/run/schullinux-helper.sock")
 INTERNET_CONF = Path("/etc/schullinux-internet.conf")
 STATE = Path(os.getenv("SCHULLINUX_AGENT_STATE", "/var/lib/schullinux-agent"))
@@ -76,9 +78,94 @@ def enroll(server, server_cert, token):
     return answer["device_id"]
 
 
+def peer_allowed(connection):
+    """Nur das Schülerkonto darf sich als Sitzungs-Agent melden."""
+    raw = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+    try:
+        return struct.unpack("3i", raw)[1] == pwd.getpwnam(STUDENT).pw_uid
+    except KeyError:
+        return False
+
+
+class SessionLink:
+    """Lokale Verbindung zum Sitzungs-Agenten; die jüngste Anmeldung gewinnt."""
+
+    def __init__(self, path):
+        self.lock, self.connection = threading.Lock(), None
+        if os.path.exists(path):
+            os.unlink(path)
+        self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self.server.bind(path)
+        os.chmod(path, 0o666)  # Zugang regelt peer_allowed
+        self.server.listen(4)
+        threading.Thread(target=self.accept, daemon=True).start()
+
+    def accept(self):
+        while True:
+            try:
+                connection, _ = self.server.accept()
+                if not peer_allowed(connection):
+                    connection.close()
+                    continue
+            except OSError:
+                return
+            with self.lock:
+                self.drop()
+                self.connection = connection
+
+    def drop(self):
+        if self.connection:
+            self.connection.close()
+            self.connection = None
+
+    def connected(self):
+        with self.lock:
+            if self.connection:
+                # Unaufgefordert sendet der Sitzungs-Agent nichts: Lesbar heißt geschlossen oder gestört.
+                if select.select([self.connection], [], [], 0)[0]:
+                    self.drop()
+            return self.connection is not None
+
+    def request(self, message, timeout=8):
+        with self.lock:
+            if not self.connection:
+                return None
+            # Eine Frist für alles: Tröpfelt die Gegenstelle, darf der Agent (und damit die Internetsperre) nicht hängen.
+            deadline, answer = time.monotonic() + timeout, b""
+            try:
+                self.connection.settimeout(timeout)
+                self.connection.sendall(json.dumps(message).encode() + b"\n")
+                while not answer.endswith(b"\n"):
+                    left = deadline - time.monotonic()
+                    if left <= 0 or len(answer) > 65536:
+                        raise OSError("keine Antwort")
+                    self.connection.settimeout(left)
+                    part = self.connection.recv(65536)
+                    if not part:
+                        raise OSError("Verbindung geschlossen")
+                    answer += part
+                value = json.loads(answer)
+                if isinstance(value, dict):
+                    return value
+            except (OSError, ValueError):
+                pass
+            self.drop()
+            return None
+
+    def sync(self, sessions):
+        """Teilt die gültigen Sitzungen mit; zurück kommen die, die noch laufen."""
+        answer = self.request({"op": "sync", "sessions": sessions})
+        streams = answer.get("streams") if answer else None
+        return [str(x) for x in streams][:8] if isinstance(streams, list) else []
+
+
+LINK, STREAMS = None, []
+
+
 def capabilities():
     """Die Internetsperre nur melden, wenn Helfer und Filter (mit Schulnetz) eingerichtet sind."""
-    return ["heartbeat", "internet-lock"] if INTERNET_CONF.is_file() and os.path.exists(HELPER) else ["heartbeat"]
+    able = ["heartbeat", "internet-lock"] if INTERNET_CONF.is_file() and os.path.exists(HELPER) else ["heartbeat"]
+    return able + ["live"] if LINK and LINK.connected() else able
 
 
 def helper(request):
@@ -97,6 +184,12 @@ def helper(request):
 
 def execute(command):
     action = command.get("action")
+    if action == "live-start":
+        answer = LINK.request({"op": "start", "session": command.get("id"), "offer": command.get("offer")}) if LINK else None
+        if not answer:
+            return {"id": str(command.get("id")), "ok": False, "error": "Keine Schülersitzung angemeldet"}
+        return {"id": str(command.get("id")), "ok": answer.get("ok") is True, "answer": str(answer.get("answer", "")),
+                "error": str(answer.get("error", ""))[:300]}
     if action not in ("internet-lock", "internet-unlock"):
         return {"id": str(command.get("id")), "ok": False, "error": "Aktion nicht erlaubt"}
     request = {"action": action}
@@ -118,7 +211,7 @@ def beat(result=None, wait=0):
             internet = {"blocked": answer.get("blocked") is True, "filter_running": answer.get("filter_running") is True}
     status, answer = post(settings["agent_url"], "/v1/heartbeat",
                           {"protocol": PROTOCOL, "version": VERSION, "capabilities": able, "internet": internet,
-                           "result": result, "wait": wait}, context)
+                           "result": result, "wait": wait, "streams": STREAMS}, context)
     if status != 200:
         raise ValueError(answer.get("error") or f"HTTP {status}")
     return answer
@@ -126,14 +219,27 @@ def beat(result=None, wait=0):
 
 def step(result, wait=25):
     """Ein Umlauf: melden, Auftrag ausführen. Gibt (Rückmeldung für den nächsten Umlauf, Pause) zurück."""
+    global STREAMS
     answer = beat(result, wait)
+    if LINK:
+        live = [str(x) for x in answer.get("live") or []]
+        # Nur bekannte Sitzungen melden: erfundene ließen den Server ständig sofort antworten.
+        STREAMS = [x for x in LINK.sync(live) if x in live]
     commands = answer.get("commands") or []
     if commands:
-        return execute(commands[0]), 0
+        result = execute(commands[0])
+        if commands[0].get("action") == "live-start" and result["ok"]:
+            STREAMS = STREAMS + [result["id"]]
+        return result, 0
     return None, min(max(int(answer.get("interval", 30)), 1), 300)
 
 
 def run():
+    global LINK, STREAMS
+    try:
+        LINK = SessionLink(SESSION_SOCKET)
+    except OSError as error:
+        print("Live-Ansicht nicht verfügbar:", error, file=sys.stderr, flush=True)
     result, delay, last_error = None, 5, None
     while True:
         try:
@@ -142,6 +248,8 @@ def run():
         except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException) as error:
             # Eine nicht zugestellte Rückmeldung bleibt für den nächsten Versuch erhalten.
             pause, delay = delay, min(delay * 2, 300)
+            if LINK:
+                STREAMS = LINK.sync([])  # ohne Server kein Bild
             if str(error) != last_error:
                 last_error = str(error)
                 print("Server nicht erreicht:", error, file=sys.stderr, flush=True)

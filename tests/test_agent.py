@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Agent-Registrierung, mTLS-Empfang und zentrale Geräteauswahl. Echtes openssl, nur 127.0.0.1."""
-import io, json, os, ssl, tempfile, threading, time, unittest
+import socket, io, json, os, ssl, tempfile, threading, time, unittest
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from unittest.mock import patch
@@ -384,6 +384,140 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(self.call('/api/device-selection', 'PUT', {'device_ids': [1]}, {'Cookie': self.admin['Cookie']})[0], '403 Forbidden')
         for bad in (None, 'x', [0], ['1'], [True], [2 ** 70], list(range(1, 502))):
             self.assertEqual(self.call('/api/device-selection', 'PUT', {'device_ids': bad}, self.admin)[0], '400 Bad Request', bad)
+
+
+    # Live-Ansicht
+
+    OFFER = 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n'
+
+    def live_setup(self):
+        """Echter Agent und echtes Protokoll des Sitzungs-Agenten; nur GStreamer ist eine Attrappe."""
+        session = SourceFileLoader('slmc_session', str(ROOT / 'client/schullinux-session-agent')).load_module()
+        running = {}
+
+        class Streams:
+            def start(self, sid, offer):
+                if 'kaputt' in offer:
+                    raise RuntimeError('keine Anzeige')
+                running[sid] = offer
+                return 'v=0 antwort'
+
+            def keep(self, sids):
+                for sid in set(running) - sids:
+                    del running[sid]
+
+            def ids(self):
+                return list(running)
+
+        short = tempfile.TemporaryDirectory(dir='/tmp')  # AF_UNIX-Pfade sind kurz begrenzt
+        self.addCleanup(short.cleanup)
+        path = short.name + '/s'
+        for patcher in (patch.object(client, 'peer_allowed', lambda connection: True),
+                        patch.object(client, 'capabilities', lambda: ['heartbeat', 'live'] if client.LINK.connected() else ['heartbeat']),
+                        patch.object(client, 'STREAMS', []), patch.object(session, 'SOCKET', path)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        link = client.SessionLink(path)
+        patcher = patch.object(client, 'LINK', link)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(link.server.close)
+        threading.Thread(target=session.serve, args=(Streams(),), daemon=True).start()
+        self.install_client(self.start_server())
+        self.agent_loop()
+        for _ in range(100):
+            if 'live' in self.agents()[0]['capabilities']:
+                return running
+            time.sleep(0.1)
+        self.fail('Sitzungs-Agent nicht gemeldet')
+
+    def until(self, condition):
+        for _ in range(100):
+            if condition():
+                return
+            time.sleep(0.1)
+        self.fail('Bedingung nicht erreicht')
+
+    def start_live(self, who, offer=None):
+        return self.call('/api/live-sessions', 'POST', {'device_id': 1, 'offer': offer or self.OFFER}, who)
+
+    def test_live_view_from_offer_to_end(self):
+        running = self.live_setup()
+        teacher = self.teacher()
+        status, _, data = self.start_live(teacher)
+        self.assertEqual((status, data.get('answer')), ('201 Created', 'v=0 antwort'), data)
+        first = data['id']
+        self.assertIn(first, running)
+        path = '/api/live-sessions/' + first
+        self.assertEqual(self.call(path, 'POST', {}, teacher)[0], '200 OK')
+        self.assertEqual(self.call(path, 'POST', {}, self.admin)[0], '404 Not Found')  # fremde Sitzung
+        self.call(path, 'DELETE', {}, self.admin)
+        self.assertIn(first, running)
+        self.assertEqual(self.call(path, 'DELETE', {}, teacher)[0], '200 OK')
+        self.until(lambda: not running)
+        self.assertEqual(self.call(path, 'POST', {}, teacher)[0], '404 Not Found')
+        second = self.start_live(teacher)[2]['id']
+        third = self.start_live(teacher)[2]['id']  # eine Einzelansicht je Lehrkraft
+        self.until(lambda: list(running) == [third])
+        self.assertNotEqual(second, third)
+        self.call('/api/logout', 'POST', {}, teacher)
+        self.until(lambda: not running)
+        with app.con() as c:
+            actions = [r[0] for r in c.execute("SELECT action FROM audit WHERE action LIKE 'live_%' ORDER BY id")]
+            leftover = c.execute('SELECT COUNT(*) FROM live_sessions WHERE offer IS NOT NULL OR answer IS NOT NULL').fetchone()[0]
+        self.assertEqual(actions, ['live_start', 'live_ende'] * 3)
+        self.assertEqual(leftover, 0)
+
+    def test_live_view_stops_without_renewal_and_reports_failures(self):
+        running = self.live_setup()
+        for bad in ('', 'x', self.OFFER + 'm=audio 9 RTP 0\r\n', 'v=0\r\n' + 'a' * 30000):
+            self.assertEqual(self.call('/api/live-sessions', 'POST', {'device_id': 1, 'offer': bad}, self.admin)[0], '400 Bad Request')
+        self.assertEqual(self.call('/api/live-sessions', 'POST', {'device_id': 1, 'offer': self.OFFER}, {'Cookie': self.admin['Cookie']})[0], '403 Forbidden')
+        self.assertEqual(self.call('/api/live-sessions', 'POST', {'device_id': 2, 'offer': self.OFFER}, self.admin)[0], '400 Bad Request')
+        status, _, data = self.start_live(self.admin, self.OFFER + 'a=kaputt\r\n')
+        self.assertEqual((status, data['error']), ('504 Gateway Timeout', 'keine Anzeige'))
+        session = self.start_live(self.admin)[2]['id']
+        self.assertEqual(len(running), 1)
+        self.until(lambda: client.STREAMS == [session])
+        with app.con() as c:
+            c.execute('UPDATE live_sessions SET renewed_at=?', (int(time.time()) - agent_server.LIVE_LEASE - 1,))
+        agent_server.notify()
+        self.until(lambda: not running)
+
+
+    def test_dripping_session_agent_cannot_stall_the_agent(self):
+        short = tempfile.TemporaryDirectory(dir='/tmp')
+        self.addCleanup(short.cleanup)
+        with patch.object(client, 'peer_allowed', lambda connection: True):
+            link = client.SessionLink(short.name + '/s')
+            self.addCleanup(link.server.close)
+            pupil = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.addCleanup(pupil.close)
+            pupil.connect(short.name + '/s')
+            self.until(link.connected)
+        stop = threading.Event()
+
+        def drip():
+            while not stop.wait(0.2):
+                try:
+                    pupil.send(b'x')
+                except OSError:
+                    return
+        threading.Thread(target=drip, daemon=True).start()
+        self.addCleanup(stop.set)
+        started = time.monotonic()
+        self.assertIsNone(link.request({'op': 'sync', 'sessions': []}, timeout=1))
+        self.assertLess(time.monotonic() - started, 3)
+
+    def test_expired_live_session_is_closed_with_its_expiry_time(self):
+        then = int(time.time()) - 1000
+        with app.con() as c:
+            c.execute("INSERT INTO live_sessions(id,username,device_id,mode,created_at,renewed_at,answer) VALUES('s','admin',1,'ansehen',?,?,'v=0')",
+                      (then, then))
+        with app.con() as c:
+            agent_server.live_expire(c)
+            row = c.execute("SELECT ended_at,answer FROM live_sessions").fetchone()
+        self.assertEqual((row['ended_at'], row['answer']), (then + agent_server.LIVE_LEASE, None))
 
 
 if __name__ == '__main__':

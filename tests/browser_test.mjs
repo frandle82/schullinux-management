@@ -59,6 +59,12 @@ try {
   const lines=internetLine({ok:true,blocked:true,filter_running:false,name:'T'})==='T: vollständig gesperrt, Filter läuft nicht';
   return {saved,networks,notReady,needsDevice,lines,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
  const iv=net.result?.result?.value;if(!iv||Object.values(iv).some(v=>v!==true))throw Error("Internetsperre-Ansicht fehlgeschlagen: "+JSON.stringify(iv??net));
+ const live=await evaluate(`(async()=>{const q=s=>document.querySelector(s),pause=ms=>new Promise(r=>setTimeout(r,ms));q('[data-view=dashboard]').click();
+  const d=devices[0];agents.set(Number(d.id),{state:'verbunden',capabilities:['live']});const offered=liveViaAgent(d);openLive(d);const video=!q('#live-video').classList.contains('hidden')&&q('#live-image').classList.contains('hidden');
+  for(let i=0;i<150&&!q('#live-error').textContent.includes('Standbild');i++)await pause(100);
+  const fallback=q('#live-video').classList.contains('hidden')&&!q('#live-image').classList.contains('hidden')&&q('#live-error').textContent.includes('Standbild');
+  q('#live-dialog').close();await pause(100);return {offered,video,fallback,stopped:liveVideo===null};})()`);
+ const lv=live.result?.result?.value;if(!lv||Object.values(lv).some(v=>v!==true))throw Error("Live-Ansicht fehlgeschlagen: "+JSON.stringify(lv??live));
  const central=await evaluate(`(async()=>{const q=s=>document.querySelector(s),pause=ms=>new Promise(r=>setTimeout(r,ms));await load();q('[data-view=dashboard]').click();selectedIds.clear();render();selectionChanged();
   q('.device-check').click();await selectionSave;const stored=(await api('/api/device-selection')).device_ids.length===1;
   q('#room-filter').value='none';render();const keptWhenFiltered=selected().length===1;q('#room-filter').value='';
