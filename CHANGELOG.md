@@ -1,5 +1,11 @@
 # Änderungsprotokoll
 
+## v0.9.1
+
+**Nur für den Testserver.**
+
+- Behoben: Die Live-Ansicht kam oft erst beim zweiten Versuch. Safari begann mit der ersten Verbindung nicht, Netzadressen zu sammeln; der Browser legt sie dann neu an. Der Client ignoriert außerdem `*.local`-Adressen und protokolliert den Verbindungszustand.
+
 ## v0.9.0
 
 **Nur für den Testserver.** Die Live-Ansicht ist nur automatisch getestet (GStreamer als Attrappe); praktisch gelaufen ist vorab nur der Machbarkeitstest. Das Installationsskript des Agenten verlangt jetzt die GStreamer-Pakete.

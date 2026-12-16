@@ -520,5 +520,12 @@ class AgentTest(unittest.TestCase):
         self.assertEqual((row['ended_at'], row['answer']), (then + agent_server.LIVE_LEASE, None))
 
 
+    def test_session_agent_drops_unresolvable_mdns_candidates(self):
+        session = SourceFileLoader('slmc_session_sdp', str(ROOT / 'client/schullinux-session-agent')).load_module()
+        keep = 'v=0\r\nm=video 9 x 96\r\na=candidate:2 1 udp 1 10.1.1.5 5000 typ host\r\n'
+        offer = keep + 'a=candidate:1 1 udp 2 76ead0bc-d656.local 62620 typ host\r\na=end-of-candidates\r\n'
+        self.assertEqual(session.without_mdns(offer), keep)
+
+
 if __name__ == '__main__':
     unittest.main()

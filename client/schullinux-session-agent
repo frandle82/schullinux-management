@@ -4,7 +4,7 @@
 Startet mit der grafischen Sitzung und verbindet sich mit dem lokalen SchulLinux-Agenten. Der fragt,
 dieser antwortet; je Zeile ein JSON-Objekt. Solange ein Bild läuft, ist ein Hinweis sichtbar.
 """
-import json, os, pwd, socket, sys, threading, time
+import faulthandler, json, os, pwd, socket, sys, threading, time
 
 SOCKET = os.getenv("SCHULLINUX_SESSION_SOCKET", "/run/schullinux-agent/session.sock")
 STUDENT = "schueler"
@@ -21,6 +21,17 @@ def payload_type(sdp):
         if fmtp and "packetization-mode=1" in fmtp[1] and "profile-level-id=42" in fmtp[1]:
             return int(pt)
     raise ValueError("Browser bietet kein passendes H.264 an")
+
+
+def without_mdns(sdp):
+    """Safari verschleiert seine Adresse als *.local. Der Client kann sie nicht auflösen; er lernt die Adresse
+    aus den Anfragen des Browsers."""
+    return "".join(line for line in sdp.splitlines(keepends=True)
+                   if not (line.startswith("a=candidate:") and ".local " in line) and not line.startswith("a=end-of-candidates"))
+
+
+def log(text):
+    print(f"{time.strftime('%H:%M:%S')} Live: {text}", file=sys.stderr, flush=True)
 
 
 class Streams:
@@ -83,12 +94,14 @@ class Streams:
             "rtph264pay config-interval=-1 aggregate-mode=zero-latency ! "
             f"application/x-rtp,media=video,encoding-name=H264,payload={pt} ! w.")
         web = pipeline.get_by_name("w")
+        for name in ("ice-connection-state", "connection-state"):
+            web.connect("notify::" + name, lambda element, spec: log(f"{spec.name} {element.get_property(spec.name).value_nick}"))
         # Erst der Hinweis, dann das Bild.
         self.running[session] = (pipeline, web, time.monotonic())
         self.changed(True)
         try:
             pipeline.set_state(Gst.State.PLAYING)
-            result, message = self.sdp.SDPMessage.new_from_text(offer)
+            result, message = self.sdp.SDPMessage.new_from_text(without_mdns(offer))
             if result != self.sdp.SDPResult.OK:
                 raise ValueError("Verbindungsangebot unlesbar")
             self.wait(web, "set-remote-description", rtc.WebRTCSessionDescription.new(rtc.WebRTCSDPType.OFFER, message))
@@ -141,6 +154,7 @@ def serve(streams):
 
 
 def main():
+    faulthandler.enable()  # ein Absturz in GStreamer soll im Protokoll stehen
     if pwd.getpwuid(os.getuid()).pw_name != STUDENT:
         return 0
     import gi
