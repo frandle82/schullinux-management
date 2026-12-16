@@ -14,7 +14,13 @@ schullinux-update --check
 ```
 Nur nach Abnahme einen konkreten Release-Tag installieren. Der vorhandene Launcher verwendet den Deploy-Key /root/.ssh/schullinux_github und Checkout /opt/schullinux-repository. Benannte Tags sind nicht automatisch kryptografisch verifiziert. Backup enthält private Schlüssel und muss geschützt bleiben. Wiederherstellung nur bei gestopptem Dienst aus passendem Backup; vorher aktuelles System sichern, Archivinhalt mit tar -tzf prüfen, Datenbank und Eigentümer kontrollieren, daemon-reload, Dienst starten, nginx -t und Health prüfen.
 
-**Neuinstallation:** scripts/install.sh ist der bestehende Installer, nicht auf dem laufenden Server erneut ausführen. Stand 0.4.0 erzeugt er abweichende TLS-Pfade und überschreibt Nginx; außerdem ist die Standard-Veyon-Konfiguration veraltet. Vor einer Neuinstallation korrigieren und testen. Veyon über Configurator mit Schlüsseldatei-Authentifizierung und WebAPI aktivieren; Port 11080 nur lokal bzw. per Firewall schützen. Servicekonto zur Schlüsselgruppe hinzufügen und Dienst neu starten. Keine privaten Schlüssel in Git.
+**Neuinstallation:** scripts/install.sh bricht ab, wenn eine Installation vorhanden ist. Es wurde nicht auf einem leeren Server erprobt und installiert das Verzeichnis `client/` nicht. Vor produktivem Einsatz in einer Test-VM prüfen. Veyon über Configurator mit Schlüsseldatei-Authentifizierung und WebAPI aktivieren; Port 11080 nur lokal bzw. per Firewall schützen. Servicekonto zur Schlüsselgruppe hinzufügen und Dienst neu starten. Keine privaten Schlüssel in Git.
+
+### Viele Geräte
+
+Die Veyon-WebAPI erlaubt standardmäßig 32 gleichzeitige Verbindungen (`WebAPI/ConnectionLimit`, darüber HTTP 429). SchulLinux nutzt davon 10 für Befehle (also 10 Geräte gleichzeitig), 18 als offene Leseverbindungen für Bilder und 2 für einmalige Abrufe; 2 bleiben frei. Sind mehr als 18 Vorschauen gleichzeitig sichtbar, teilen sich die überzähligen die 2 einmaligen Abrufe mit jeweils 2 s Anmeldung; bei Andrang zeigt die Karte „ausgelastet“ und versucht es später erneut. Für 50 Geräte die Grenze in Veyon erhöhen, z. B. auf 96 (`veyon-cli config set WebAPI/ConnectionLimit 96` oder im Configurator, danach die WebAPI neu starten), und denselben Wert in `/etc/schullinux/veyon.json` eintragen: `"webapi_connection_limit": 96`. Ohne diesen Eintrag rechnet SchulLinux mit 32. Die Werte sind berechnet, nicht unter Last gemessen.
+
+Weitere Einträge: `"session_reuse": false` öffnet je Abruf eine neue Verbindung (Verhalten bis 0.6.1). `"preview_width": 640` fordert verkleinerte JPEG-Vorschauen an (dokumentierte Parameter der WebAPI, Standard aus, weil ältere Stände `framebuffer` ohne Query brauchten). Nach Änderungen `systemctl restart schullinux`.
 
 ## Client
 Xubuntu LTS minimal installieren, schuladmin als Administrator, XFCE X11, schueler ohne sudo. Snapshot/Backup erstellen. Repository-Dateien auf Client kopieren, keine GitHub-Deploy-Schlüssel auf Schülergeräten.

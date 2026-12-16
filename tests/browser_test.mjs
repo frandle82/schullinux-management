@@ -27,5 +27,21 @@ try {
  const reboot=await evaluate(`[runCell({status:'running',started_at:100,result:{phase:'reboot',since:100}}).textContent,runCell({status:'running',started_at:100,result:{}}).textContent,lastActionText({runs:{reboot:{status:'ok',started_at:100,finished_at:130,result:{ok:true,seconds:42}}}}).textContent]`);
  const rv=reboot.result?.result?.value||[];
  if(!/^Neustart läuft, Client offline seit .+…$/.test(rv[0]||"")||!/^läuft seit/.test(rv[1]||"")||!/Neustart erfolgreich.*wieder erreichbar nach 42 s/.test(rv[2]||""))throw Error("Neustart-Zustand falsch: "+JSON.stringify(rv));
+ const previews=await evaluate(`(async()=>{const q=s=>document.querySelector(s),pause=ms=>new Promise(r=>setTimeout(r,ms)),img=id=>q('img[data-id="'+id+'"]');
+  clearInterval(statusTimer);q('[data-view=dashboard]').click();
+  const png=new Blob([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='),c=>c.charCodeAt(0))],{type:'image/png'});
+  const asked=[];screenBlob=async(id,o={})=>{asked.push([id,!!o.preview]);if(id===1001)throw Error('Testfehler');return png;};
+  resetPreviews();devices=Array.from({length:60},(_,i)=>({id:1000+i,name:'T'+i,host:'t'+i,enabled:1,room_id:null}));status=new Map(devices.map(d=>[d.id,true]));scrollTo(0,0);render();
+  await pause(2500);
+  const onlyVisible=asked.length>1&&new Set(asked.map(x=>x[0])).size<60&&!asked.some(x=>x[0]===1059),previewSize=asked.every(x=>x[1]),loaded=!!img(1000).getAttribute('src');
+  const failShown=/Kein Bild: Testfehler\\. Neuer Versuch nach 30 s/.test(img(1001).nextElementSibling.textContent),failOnce=asked.filter(x=>x[0]===1001).length===1;
+  previewState.get(1001).at-=31000;await pause(1800);
+  const backoff=asked.filter(x=>x[0]===1001).length===2&&/nach 60 s/.test(img(1001).nextElementSibling.textContent);
+  scrollTo(0,document.body.scrollHeight);await pause(2000);const scrolled=!!img(1059).getAttribute('src');
+  openLive(devices[0]);await pause(200);asked.length=0;previewState.clear();await pause(1500);const liveOnly=asked.every(x=>x[0]===1000&&!x[1]);
+  q('#live-close').click();await pause(800);const resumed=asked.some(x=>x[1]);
+  const realApi=api;previewCache.set(1000,{url:'data:,',at:Date.now()});api=async()=>({rooms:[],devices:devices.map(d=>d.id===1000?{...d,host:'neu'}:d)});screenBlob=()=>new Promise(()=>{});await load();api=realApi;const forgotten=!previewCache.has(1000);
+  return {onlyVisible,previewSize,loaded,failShown,failOnce,backoff,scrolled,liveOnly,resumed,forgotten};})()`);
+ const pv=previews.result?.result?.value;if(!pv||Object.values(pv).some(v=>v!==true))throw Error("Vorschau-Prüfung fehlgeschlagen: "+JSON.stringify(pv??previews));
  ws.close(); console.log("Echter Browser-Test erfolgreich.");
 } finally { chrome.kill("SIGTERM"); }

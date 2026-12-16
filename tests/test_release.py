@@ -57,7 +57,7 @@ class ReleaseTest(unittest.TestCase):
  def test_publish_workflow_is_guarded(self):
   wf=(ROOT/'.github/workflows/publish.yml').read_text()
   self.assertIn('workflow_dispatch',wf); self.assertNotIn('push:',wf)
-  for needle in ('refs/heads/main','accepted_sha','veröffentlichen','environment: release','--verify-tag','existiert bereits','bash scripts/test.sh'):
+  for needle in ('keine Release-Assets','refs/heads/main','accepted_sha','veröffentlichen','environment: release','--verify-tag','existiert bereits','bash scripts/test.sh'):
    self.assertIn(needle,wf)
   self.assertEqual(wf.count('contents: write'),1)
 if __name__=='__main__': unittest.main()

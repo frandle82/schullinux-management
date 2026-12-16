@@ -87,6 +87,7 @@ jobs:
           fi
           awk -v h="## v$VERSION_IN" '$0==h{f=1;next} /^## /{f=0} f' CHANGELOG.md > notes.md
           [[ -s notes.md ]] || { echo "::error::Leere Release-Notizen"; exit 1; }
+          printf '\n### Installation und Update\n\nDieses Release hat bewusst keine Release-Assets. Der Server aktualisiert sich über den Git-Tag (Deploy-Key): `sudo schullinux-update v%s`. Die von GitHub erzeugten Source-Archive sind kein Update-Weg.\n' "$VERSION_IN" >> notes.md
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git tag -a "v$VERSION_IN" "$SHA_IN" -m "SchulLinux Management Center $VERSION_IN"

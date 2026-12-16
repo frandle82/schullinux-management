@@ -1,6 +1,6 @@
 "use strict";
 // Prüfungsablauf: starten (Dateien, Dauer, Hinweis), beaufsichtigen (Live-Bilder), beenden (einsammeln, sperren).
-let exams = [], examOffset = 0, examState = "idle", examTicker = null, examPreviewTimer = null, superviseId = null, examEnding = null;
+let exams = [], examOffset = 0, examState = "idle", examTicker = null, superviseId = null, examEnding = null;
 const examNames = ids => ids.map(id => text((devices.find(d => Number(d.id) === Number(id)) || { name: "Gerät " + id }).name)).join(", ");
 const fmtTime = s => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), r = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : String(m)) + ":" + String(r).padStart(2, "0"); };
 const nowSec = () => Date.now() / 1000 + examOffset;
@@ -33,7 +33,7 @@ function examCard(x) {
       el("button", { type: "button", className: "danger small", onclick: () => openEnd(x) }, "Prüfung beenden")));
     if (superviseId === x.id) {
       const grid = el("div", { className: "exam-grid" });
-      for (const id of x.device_ids) { const d = devices.find(v => Number(v.id) === Number(id)); if (!d) continue; const img = el("img", { alt: "Bildschirm von " + text(d.name), width: 320, height: 180 }); img.dataset.id = d.id; grid.append(el("figure", {}, img, el("figcaption", {}, text(d.name)))); setPreview(img, d.id); }
+      for (const id of x.device_ids) { const d = devices.find(v => Number(v.id) === Number(id)); if (!d) continue; grid.append(el("figure", {}, previewFigure(d, 15), el("figcaption", {}, text(d.name)))); }
       card.append(grid);
     }
   } else if (end) card.append(el("p", {}, el("a", { href: end.download, className: "download" }, "Abgaben herunterladen (ZIP)"), " · " + end.results.filter(r => r.ok).length + " von " + end.results.length + " Geräten eingesammelt"));
@@ -53,12 +53,11 @@ function tick() {
   document.querySelectorAll("[data-ends]").forEach(n => { const left = Number(n.dataset.ends) - nowSec(); n.textContent = left >= 0 ? "Restzeit " + fmtTime(left) : "Zeit abgelaufen seit " + fmtTime(-left); n.classList.toggle("overdue", left < 0); });
 }
 function showExam(view, fresh) {
-  if (view !== "exam") { clearInterval(examTicker); clearInterval(examPreviewTimer); return; }
+  if (view !== "exam") { clearInterval(examTicker); return; }
   clearInterval(examTicker); examTicker = setInterval(tick, 1000);
-  clearInterval(examPreviewTimer); examPreviewTimer = setInterval(() => { if (!document.hidden) document.querySelectorAll("#exam img[data-id]").forEach(i => setPreview(i, i.dataset.id)); }, 15000);
   if (fresh) loadExams(); else renderExams();
 }
-function resetExam() { clearInterval(examTicker); clearInterval(examPreviewTimer); exams = []; superviseId = null; examState = "idle"; }
+function resetExam() { clearInterval(examTicker); exams = []; superviseId = null; examState = "idle"; $("#exam-running").replaceChildren(); $("#exam-ended").replaceChildren(); }
 $("#exam-form").addEventListener("submit", async e => {
   e.preventDefault(); const form = e.target, button = $("#exam-start"); $("#exam-error").textContent = "";
   const ids = selectedActiveDevices().map(d => Number(d.id));

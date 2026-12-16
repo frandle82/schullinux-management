@@ -2,6 +2,18 @@
 
 ## Unveröffentlicht
 
+Noch nicht praktisch mit echten Clients geprüft (docs/PRAXISABNAHME.md).
+
+- Server bearbeitet Anfragen parallel (ein Thread je Anfrage, höchstens 32) statt nacheinander. Aktionen auf mehrere Geräte laufen gleichzeitig; die Veyon-Wartezeiten (2 s nach Anmeldung, 5 s vor dem Abbau) bleiben.
+- Bildabrufe halten die WebAPI-Verbindung je Gerät offen und verwenden sie wieder; Befehle und Bilder haben getrennte Verbindungskontingente, HTTP 429 bei der Anmeldung wird wiederholt. Neue optionale Einträge in `veyon.json`: `webapi_connection_limit` (Standard 32), `session_reuse` (`false` = Verhalten wie 0.6.1), `preview_width` (verkleinerte Vorschauen, Standard aus).
+- Dashboard lädt nur sichtbare Vorschauen, höchstens vier gleichzeitig. Nach Fehlern verdoppelt sich der Abstand (bis 5 Minuten), die Karte nennt den Grund. Die geöffnete Einzelansicht hat Vorrang. Gilt auch für die Prüfungsaufsicht.
+- Screenshot-ZIP: Aufnahmezeitpunkt im Dateinamen (Serverzeit mit UTC-Versatz) und in `Ergebnis.json`.
+- Einzelansicht weist darauf hin, dass Maus und Tastatur nur mit dem Veyon Master bedient werden können.
+- Sperren gegen gleichzeitige Anfragen (Anmeldung, Passwortwechsel, Benutzerverwaltung, Wartungsstart, Prüfungsstart und -ende).
+- Beim Abmelden werden die Prüfungsbilder aus der Seite entfernt.
+- GitHub-Release-Notizen nennen künftig, dass es keine Release-Assets gibt und das Update über den Git-Tag läuft.
+- Keine Datenbankmigration, keine Änderung an Nginx, TLS oder systemd.
+
 ## v0.6.1
 
 - Gemeinsamer Verbindungsstatus für Wartung und Dateiübertragung (`GET /api/connections`, `ready` in `GET /api/maintenance`): "bereit" erst, wenn Schlüsseldatei und `known_hosts` vorhanden und nicht leer sind. Wartungs- und Dateiansicht zeigen denselben Hinweis, ob der Kanal fehlt, unvollständig oder leer ist. Die beiden SSH-Kanäle bleiben getrennt.
