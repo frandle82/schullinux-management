@@ -3,7 +3,8 @@ set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 python3 -m py_compile app.py manage.py
 python3 -m unittest -v tests/test_app.py tests/test_release.py
-bash -n scripts/install.sh scripts/update.sh scripts/schullinux-update
+bash -n scripts/install.sh scripts/update.sh scripts/schullinux-update deployment/server/maintenance-add-client.sh
 SCHULLINUX_TEST_MODE=1 bash tests/test_update.sh
+bash tests/test_maintenance_add_client.sh
 bash tests/test_browser.sh
 echo 'Alle Backend-, Frontend- und Installationsprüfungen erfolgreich.'
