@@ -1,3 +1,5 @@
+import json
+import re
 #!/usr/bin/env python3
 """Internetsperre auf dem Client: Regeln, Domainprüfung und Filter ohne Root und ohne Netz."""
 import asyncio, importlib.machinery, importlib.util, pathlib, socket, ssl, sys, tempfile, unittest
@@ -66,6 +68,9 @@ class InternetTest(unittest.TestCase):
   for part in ('meta skuid 1001 goto pupil','nd-neighbor-solicit'):self.assertIn(part,rules)
   for bad in ('','schule.lan','0.0.0.0/0','::/0','10.0.0.0/8; drop','10.1.1.0/24\n300.1.1.1'):
    with self.assertRaises(ValueError):net.parse_conf(bad)
+ def test_chain_names_are_not_nft_keywords(self):
+  # "chain redirect" lehnt nft als Syntaxfehler ab; auf dem Testclient ließ sich die Sperre deshalb nicht aktivieren.
+  self.assertEqual(re.findall(r'chain (\S+) \{',net.ruleset(1001,net.parse_conf('10.1.1.0/24')[0])),['umleitung','output','pupil'])
  def test_domain_list_is_validated(self):
   self.assertEqual(net.valid_domains(['wikipedia.org']),['wikipedia.org'])
   for bad in (['a.de; rm'],['localhost'],['1.2.3.4'],'a.de',[1],['a.de']*201):
@@ -119,6 +124,18 @@ class InternetTest(unittest.TestCase):
     net.off();self.assertFalse(domains.exists());self.assertEqual(net.check(),0)
     with mock.patch.object(net,'apply',lambda:None),self.assertRaises(OSError):net.on('["a.de"]')
     self.assertTrue(domains.exists())
+ def test_networks_from_dashboard_replace_config_only_when_valid(self):
+  with tempfile.TemporaryDirectory() as tmp:
+   conf=pathlib.Path(tmp,'conf');conf.write_text('10.1.1.0/24\n');done=mock.Mock(returncode=0)
+   with mock.patch.multiple(net,CONF=str(conf),STATE_DIR=tmp+'/state',DOMAINS=tmp+'/state/domains',run=lambda a,**k:done,apply=lambda:None):
+    for bad in (['0.0.0.0/0'],['8.8.8.0/24'],['10.0.0.0/7'],['schule.lan'],['10.2.0.0/16','com'],['10.2.0.0/16','schule.de'],['10.2.0.0/16','eu.org'],['10.2.0.0/16','a'*64+'.lan'],[],['10.2.0.0/16; drop'],'10.2.0.0/16'):
+     with self.assertRaises(ValueError,msg=bad):net.on(json.dumps({'domains':[],'networks':bad}))
+    self.assertEqual(conf.read_text(),'10.1.1.0/24\n')
+    net.on(json.dumps({'domains':['a.de'],'networks':['10.2.0.0/16','schule.lan']}))
+    self.assertEqual(conf.read_text(),'10.2.0.0/16\nschule.lan\n')
+    def broken():raise OSError('nft')
+    with mock.patch.object(net,'apply',broken),self.assertRaises(OSError):net.on(json.dumps({'domains':[],'networks':['192.168.0.0/24']}))
+    self.assertEqual(conf.read_text(),'10.2.0.0/16\nschule.lan\n')
  def test_units_keep_login_closed_and_hold_the_port(self):
   s=(ROOT/'client/install-maintenance-client.sh').read_text()
   for needle in ('ConditionPathExists=/var/lib/schullinux-internet/domains','Wants=schullinux-internet-rules.service','ExecStartPre=/usr/local/libexec/schullinux-internet check','FreeBind=yes','org.freedesktop.NetworkManager.settings.modify.','Before=lightdm.service','ListenStream=%s:812','ListenDatagram=%s:813','/proc/net/if_inet6','StartLimitIntervalSec=0'):self.assertIn(needle,s)

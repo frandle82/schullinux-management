@@ -8,7 +8,8 @@ sondern auf HTTPS verwiesen. DNS-Anfragen (Port 53) beantwortet derselbe Dienst
 und löst nur freigegebene und schulinterne Namen auf.
 Die Existenz der Domainliste bedeutet "gesperrt".
 
-Aufrufe: on (Domains als JSON-Liste auf stdin) | off | status | apply | check | proxy
+Aufrufe: on (auf stdin die Domains als JSON-Liste, oder {"domains": [...], "networks": [...]},
+wenn das Dashboard die Schulnetze vorgibt; sie ersetzen dann die Konfiguration) | off | status | apply | check | proxy
 """
 import asyncio, contextlib, fcntl, ipaddress, json, os, pwd, re, socket, subprocess, sys
 
@@ -55,6 +56,33 @@ def parse_conf(text):
     return nets, suffixes
 
 
+PRIVATE = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7", "fe80::/10"))
+
+
+def valid_networks(value):
+    """Vorgaben vom Server: nur private Netze und interne Endungen, sonst gäbe ein Fehler dort alles frei."""
+    if not isinstance(value, list) or not 0 < len(value) <= 20 or not all(isinstance(v, str) for v in value):
+        raise ValueError("Schulnetze ungültig")
+    nets, _ = parse_conf("\n".join(value))
+    if not all(any(n.version == p.version and n.subnet_of(p) for p in PRIVATE) for n in nets):
+        raise ValueError("Schulnetze müssen private Netze sein")
+    for line in value:
+        with contextlib.suppress(ValueError):
+            ipaddress.ip_network(line)
+            continue
+        # Unter Endungen wird alles aufgelöst; eine öffentliche Domain öffnete so DNS-Tunnel.
+        if len(line) > 253 or not SUFFIX.fullmatch(line) or not allowed(line, LOCAL_SUFFIXES) or line != line.lower().rstrip("."):
+            raise ValueError("Interne Namensendung ungültig")
+    return value
+
+
+def write_conf(text):
+    with open(CONF + ".new", "w", encoding="ascii") as handle:
+        handle.write(text)
+    os.chmod(CONF + ".new", 0o644)
+    os.replace(CONF + ".new", CONF)
+
+
 def school_suffixes():
     try:
         with open(CONF, encoding="ascii") as handle:
@@ -70,7 +98,7 @@ def ruleset(uid, nets):
     return f"""table inet {TABLE} {{}}
 delete table inet {TABLE}
 table inet {TABLE} {{
- chain redirect {{
+ chain umleitung {{
   type nat hook output priority -100; policy accept;
   meta skuid {uid} udp dport 53 redirect to :{DNS_PORT}
   meta skuid {uid} tcp dport 53 redirect to :{DNS_PORT}
@@ -365,19 +393,28 @@ def locked():
 
 
 def on(raw):
-    domains = valid_domains(json.loads(raw))
+    value, networks = json.loads(raw), None
+    if isinstance(value, dict):
+        networks, value = valid_networks(value.get("networks")), value.get("domains")
+    domains = valid_domains(value)
     if not os.path.isfile(CONF):
         raise ValueError("Schulnetz auf dem Client nicht eingerichtet")
     os.makedirs(STATE_DIR, exist_ok=True)
     os.chmod(STATE_DIR, 0o755)
     was_blocked = os.path.exists(DOMAINS)
+    with open(CONF, encoding="ascii") as handle:
+        previous = handle.read()
     with open(DOMAINS + ".new", "w", encoding="ascii") as handle:
         handle.write("".join(d + "\n" for d in domains))
     os.chmod(DOMAINS + ".new", 0o644)
     os.replace(DOMAINS + ".new", DOMAINS)       # vor den Regeln: übersteht einen Stromausfall
     try:
+        if networks:
+            write_conf("".join(line + "\n" for line in networks))
         apply()
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        if networks:
+            write_conf(previous)
         if not was_blocked:
             os.unlink(DOMAINS)
         raise

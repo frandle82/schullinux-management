@@ -16,7 +16,7 @@ class AppTest(unittest.TestCase):
   try: payload=json.loads(out)
   except (json.JSONDecodeError,UnicodeDecodeError): payload=out
   return result[0],dict(result[1]),payload
- def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.7.0')
+ def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.8.0')
  def test_static_mime_and_csp(self):
   status,h,_=self.call('/'); self.assertEqual(status,'200 OK'); self.assertIn("style-src 'self'",h['Content-Security-Policy'])
   status,h,_=self.call('/static/style.css'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'text/css; charset=utf-8');self.assertEqual(h['X-Content-Type-Options'],'nosniff')
@@ -257,6 +257,11 @@ class AppTest(unittest.TestCase):
    app.end_due_exams(broken['ends_at']+100);app.end_due_exams(broken['ends_at']+110)
    self.assertEqual(status(broken['id']),'running');self.assertEqual(len(calls),1)
   finally:app.veyon_features,app.collect_archive=orig;app.EXAM_AUTO_FAILED.clear()
+ def test_school_networks_are_private_and_admin_only(self):
+  self.assertEqual(app.clean_networks(['10.1.1.26/24',' Schule.LAN. ','10.1.1.0/24','']),['10.1.1.0/24','schule.lan'])
+  for bad in (['0.0.0.0/0'],['8.8.8.0/24'],['::/0'],['com'],['schule.lan'],['10.1.1.0/24','300.1.1.1'],['10.1.1.0/24','schule.de'],['10.1.1.0/24','eu.org'],['10.1.1.0/24','a'*64+'.lan'],['10.0.0.0/8']*21,'10.0.0.0/8'):
+   with self.assertRaises(ValueError,msg=bad):app.clean_networks(bad)
+  self.assertEqual(app.internet_payload(),app.internet_whitelist())
  def test_internet_block_api(self):
   head=self.admin_session()
   self.assertEqual(self.call('/api/internet/whitelist','POST',{'domains':[]},{})[0],'403 Forbidden')

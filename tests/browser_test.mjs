@@ -55,8 +55,9 @@ try {
  const net=await evaluate(`(async()=>{const q=s=>document.querySelector(s),pause=ms=>new Promise(r=>setTimeout(r,ms));q('[data-view=internet]').click();await pause(400);
   q('#internet-domains').value='https://Wikipedia.org/wiki';q('#internet-form').requestSubmit();await pause(500);const saved=q('#internet-domains').value==='wikipedia.org';
   const notReady=!q('#internet-config').classList.contains('hidden');selectedIds.clear();q('[data-internet=sperren]').click();await pause(100);const needsDevice=q('#internet-results').textContent.includes('mindestens ein Gerät');
+  q('#internet-networks').value='10.1.1.26/24';q('#internet-net-form').requestSubmit();await pause(500);const networks=!q('#internet-net-form').classList.contains('hidden')&&q('#internet-networks').value==='10.1.1.0/24';
   const lines=internetLine({ok:true,blocked:true,filter_running:false,name:'T'})==='T: vollständig gesperrt, Filter läuft nicht';
-  return {saved,notReady,needsDevice,lines,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
+  return {saved,networks,notReady,needsDevice,lines,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
  const iv=net.result?.result?.value;if(!iv||Object.values(iv).some(v=>v!==true))throw Error("Internetsperre-Ansicht fehlgeschlagen: "+JSON.stringify(iv??net));
  const central=await evaluate(`(async()=>{const q=s=>document.querySelector(s),pause=ms=>new Promise(r=>setTimeout(r,ms));await load();q('[data-view=dashboard]').click();selectedIds.clear();render();selectionChanged();
   q('.device-check').click();await selectionSave;const stored=(await api('/api/device-selection')).device_ids.length===1;

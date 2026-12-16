@@ -228,6 +228,12 @@ def state_row(c, device_id):
     c.execute("INSERT OR IGNORE INTO internet_lock_states(device_id) VALUES(?)", (device_id,))
 
 
+def refresh_locks(c, domains):
+    """Noch nicht abgeholte Sperraufträge bekommen den neuen Stand."""
+    c.execute("UPDATE internet_lock_states SET command_domains=? WHERE locked=1 AND command_id IS NOT NULL",
+              (json.dumps(domains),))
+
+
 def request_lock(c, device_id, locked, domains, username):
     """Offenen Auftrag setzen; ein neuer ersetzt den alten (Freigeben muss ein Sperren überholen können)."""
     command, now = secrets.token_hex(16), int(time.time())

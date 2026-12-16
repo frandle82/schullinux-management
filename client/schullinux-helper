@@ -1,8 +1,8 @@
 #!/usr/bin/python3 -I
 """Root-Helfer für den SchulLinux-Agenten (systemd-Socket, nur Benutzer slmc-agent).
 
-Eine JSON-Zeile rein, eine raus. Feste Befehlsliste; keine Pfade, Netze oder Befehle vom Aufrufer.
-Die Domainliste prüft schullinux-internet selbst.
+Eine JSON-Zeile rein, eine raus. Feste Befehlsliste; keine Pfade oder Befehle vom Aufrufer.
+Domainliste und Schulnetze (nur private) prüft schullinux-internet selbst.
 """
 import json, subprocess, sys
 

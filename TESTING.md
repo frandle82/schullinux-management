@@ -3,6 +3,10 @@
 Stand: 16. Dezember 2026. Dieses Dokument beschreibt den Teststatus des
 Stands v0.6.1, veröffentlicht am 16. Dezember 2026. Vor der Veröffentlichung wurde genau der getaggte Stand praktisch abgenommen (siehe unten).
 
+## Änderungen in 0.8.0 (nur Testserver)
+
+95 Python-Tests, Update/Rollback und Browsertest erfolgreich (16. Dezember 2026, macOS). Praktisch bestanden: A.7–A.10 (docs/PRAXISABNAHME.md). Die Schulnetz-Einstellung ist nicht praktisch geprüft.
+
 ## Änderungen in 0.7.0 (nicht praktisch abgenommen)
 
 0.7.0 wird auf Entscheidung von Andreas vor der Praxisabnahme veröffentlicht, um sie auf einem Testserver durchzuführen. Stand der automatischen Tests: 92 Python-Tests, Update/Rollback und Browsertest.
