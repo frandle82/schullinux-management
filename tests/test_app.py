@@ -28,6 +28,29 @@ class AppTest(unittest.TestCase):
   user=self.call('/api/me',headers={'Cookie':h['Set-Cookie']})[2]['user']
   self.assertEqual(user['username'],'admin')
   for k in ('password','hash','csrf'):self.assertNotIn(k,user)
+ def test_legacy_room_column_does_not_override_assignment(self):
+  from unittest.mock import patch
+  old_db,old_data=app.DB,app.DATA
+  with tempfile.TemporaryDirectory() as directory:
+   try:
+    app.DATA=Path(directory);app.DB=app.DATA/'alt.sqlite'
+    with app.con() as c:c.executescript("CREATE TABLE users(id INTEGER PRIMARY KEY,username TEXT UNIQUE,password TEXT); CREATE TABLE devices(id INTEGER PRIMARY KEY,name TEXT,ip TEXT,room TEXT); INSERT INTO devices VALUES(1,'PC-1','10.0.0.1','Raum alt');")
+    with patch.dict(os.environ,{'SCHULLINUX_INITIAL_PASSWORD':'SicheresTestpasswort!'}):app.init_db()
+    _,h,_=self.call('/api/login','POST',{'username':'admin','password':'SicheresTestpasswort!'});cookie={'Cookie':h['Set-Cookie']}
+    inv=lambda:{d['name']:(d['room_id'],d['room']) for d in self.call('/api/inventory',headers=cookie)[2]['devices']}
+    self.assertEqual(inv()['PC-1'][1],'Raum alt')
+    with app.con() as c:
+     new=c.execute("INSERT INTO rooms(name,created_at) VALUES('Raum neu',?)",(app.now(),)).lastrowid
+     c.execute("UPDATE devices SET room_id=? WHERE id=1",(new,))
+     c.execute("INSERT INTO devices(name,host,room_id,created_at) VALUES('PC-2','10.0.0.2',?,?)",(new,app.now()))
+    self.assertEqual(inv(),{'PC-1':(new,'Raum neu'),'PC-2':(new,'Raum neu')})
+    with app.con() as c:c.execute("UPDATE devices SET room_id=NULL WHERE id=1");c.execute("DELETE FROM rooms WHERE name='Raum alt'")
+    app.init_db()
+    self.assertEqual(inv()['PC-1'],(None,None))
+    with app.con() as c:
+     self.assertIsNone(c.execute("SELECT 1 FROM rooms WHERE name='Raum alt'").fetchone())
+     self.assertEqual(c.execute("SELECT room FROM devices WHERE id=1").fetchone()[0],'Raum alt')
+   finally:app.DB,app.DATA=old_db,old_data
  def test_legacy_name_hash_users_migrate_and_login(self):
   old_db,old_data=app.DB,app.DATA
   with tempfile.TemporaryDirectory() as directory:
