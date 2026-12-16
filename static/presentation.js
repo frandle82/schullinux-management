@@ -1,6 +1,5 @@
 "use strict";
 // Präsentationsmodus (Veyon-Demo). Die Einzelansicht eines Geräts übernimmt der Live-Dialog in app.js.
-function selectedActiveDevices() { return devices.filter(d => d.enabled && selectedIds.has(Number(d.id))); }
 function summarize(results) {
   const ok = results.filter(x => x.ok).length, failed = results.filter(x => !x.ok);
   return ok + " von " + results.length + " Geräten erreicht" + (failed.length ? ". Fehler bei: " + failed.map(x => text((devices.find(d => Number(d.id) === Number(x.id)) || {}).name || x.id)).join(", ") : "");

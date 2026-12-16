@@ -1,0 +1,387 @@
+#!/usr/bin/env python3
+"""Agent-Registrierung, mTLS-Empfang und zentrale Geräteauswahl. Echtes openssl, nur 127.0.0.1."""
+import io, json, os, ssl, tempfile, threading, time, unittest
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+from unittest.mock import patch
+
+TMP = tempfile.TemporaryDirectory()
+os.environ.setdefault('SCHULLINUX_DATA_DIR', TMP.name)
+os.environ.setdefault('SCHULLINUX_DB', str(Path(TMP.name) / 'db.sqlite'))
+os.environ['SCHULLINUX_INITIAL_PASSWORD'] = 'SicheresTestpasswort!'
+import agent_server
+import app
+
+ROOT = Path(__file__).resolve().parents[1]
+client = SourceFileLoader('slmc_agent', str(ROOT / 'client/schullinux-agent')).load_module()
+
+
+class AgentTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        cfg = base / 'agent.json'
+        cfg.write_text(json.dumps({'enabled': True, 'bind': '127.0.0.1', 'port': 8444, 'server_names': ['127.0.0.1', 'localhost']}))
+        for patcher in (patch.object(app, 'DATA', base), patch.object(app, 'DB', base / 'db.sqlite'),
+                        patch.object(agent_server, 'CFG', cfg), patch.object(client, 'STATE', base / 'client')):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(self.tmp.cleanup)
+        self.base = base
+        app.init_db()
+        with app.con() as c:
+            c.execute("INSERT INTO devices(id,name,host,enabled) VALUES(1,'PC-1','pc1',1),(2,'PC-2','pc2',1)")
+        self.admin = self.login('admin', 'SicheresTestpasswort!')
+
+    def call(self, path, method='GET', data=None, headers={}):
+        raw = json.dumps(data if data is not None else {}).encode()
+        result = []
+        env = {'REQUEST_METHOD': method, 'PATH_INFO': path, 'QUERY_STRING': '', 'CONTENT_LENGTH': str(len(raw)),
+               'wsgi.input': io.BytesIO(raw), 'HTTP_COOKIE': headers.get('Cookie', ''),
+               'HTTP_X_CSRF_TOKEN': headers.get('X-CSRF-Token', '')}
+        out = b''.join(app.application(env, lambda status, h: result.extend([status, dict(h)])))
+        return result[0], result[1], json.loads(out)
+
+    def login(self, user, password):
+        _, headers, data = self.call('/api/login', 'POST', {'username': user, 'password': password})
+        return {'Cookie': headers['Set-Cookie'], 'X-CSRF-Token': data['csrf']}
+
+    def teacher(self):
+        self.call('/api/users', 'POST', {'username': 'lehrer', 'password': 'LehrerPasswort123', 'role': 'lehrkraft'}, self.admin)
+        return self.login('lehrer', 'LehrerPasswort123')
+
+    def token(self, device=1):
+        status, _, data = self.call('/api/agents/tokens', 'POST', {'device_id': device}, self.admin)
+        self.assertEqual(status, '201 Created', data)
+        return data['token']
+
+    def csr(self, curve='prime256v1'):
+        key, out = self.base / 'k', self.base / 'r'
+        agent_server.openssl('ecparam', '-name', curve, '-genkey', '-noout', '-out', str(key))
+        agent_server.openssl('req', '-new', '-key', str(key), '-subj', '/CN=test', '-out', str(out))
+        return out.read_text()
+
+    def enroll(self, token, csr=None):
+        return self.call('/api/agents/enroll', 'POST', {'token': token, 'csr': csr or self.csr()})
+
+    def agents(self, headers=None):
+        return self.call('/api/agents', headers=headers or self.admin)[2]['agents']
+
+    # Registrierung
+
+    def test_token_is_single_use_and_stored_hashed(self):
+        token = self.token()
+        status, _, data = self.enroll(token)
+        self.assertEqual((status, data['device_id'], data['agent_url']), ('201 Created', 1, 'https://127.0.0.1:8444'))
+        self.assertEqual(self.enroll(token)[0], '403 Forbidden')
+        with app.con() as c:
+            self.assertNotIn(token, str([tuple(r) for r in c.execute('SELECT * FROM enrollment_tokens')]))
+            self.assertNotIn(token, str([tuple(r) for r in c.execute('SELECT * FROM audit')]))
+
+    def test_expired_replaced_and_unknown_tokens_are_rejected(self):
+        old = self.token()
+        new = self.token()
+        self.assertEqual(self.enroll(old)[0], '403 Forbidden')
+        self.assertEqual(self.enroll('x' * 43)[0], '403 Forbidden')
+        with app.con() as c:
+            c.execute('UPDATE enrollment_tokens SET expires_at=?', (int(time.time()) - 1,))
+        self.assertEqual(self.enroll(new)[0], '403 Forbidden')
+
+    def test_bad_request_does_not_consume_token(self):
+        token = self.token()
+        self.assertEqual(self.enroll(token, 'kein Antrag')[0], '400 Bad Request')
+        self.assertEqual(self.enroll(token, self.csr('secp384r1'))[0], '400 Bad Request')
+        self.assertEqual(self.enroll(token)[0], '201 Created')
+
+    def test_only_admin_creates_tokens_and_revokes_and_csrf_is_required(self):
+        teacher = self.teacher()
+        for path in ('/api/agents/tokens', '/api/agents/revoke'):
+            self.assertEqual(self.call(path, 'POST', {'device_id': 1}, teacher)[0], '403 Forbidden')
+            self.assertEqual(self.call(path, 'POST', {'device_id': 1}, {'Cookie': self.admin['Cookie']})[0], '403 Forbidden')
+        self.assertEqual(self.call('/api/agents')[0], '403 Forbidden')
+        self.assertEqual(self.enroll(self.token())[0], '201 Created')
+        self.assertNotIn('certificate_fingerprint', self.agents(teacher)[0])
+        self.assertIn('certificate_fingerprint', self.agents()[0])
+
+    def test_disabled_by_default(self):
+        token = self.token()
+        agent_server.CFG.unlink()
+        self.assertEqual(self.enroll(token)[0], '403 Forbidden')
+        self.assertEqual(self.call('/api/agents/tokens', 'POST', {'device_id': 1}, self.admin)[0], '400 Bad Request')
+        self.assertFalse(self.call('/api/agents', headers=self.admin)[2]['enabled'])
+        self.assertIsNone(agent_server.start(self.base, app.con))
+
+    def test_deleted_device_leaves_no_agent_token_or_selection_behind(self):
+        self.enroll(self.token(2))
+        pending = self.token(2)
+        self.call('/api/device-selection', 'PUT', {'device_ids': [1, 2]}, self.admin)
+        self.assertEqual(self.call('/api/devices/2', 'DELETE', {}, self.admin)[0], '200 OK')
+        self.assertEqual(self.agents(), [])
+        self.assertEqual(self.enroll(pending)[0], '403 Forbidden')
+        with app.con() as c:
+            c.execute("INSERT INTO devices(id,name,host) VALUES(2,'Neu','neu')")
+        self.assertEqual(self.call('/api/device-selection', headers=self.admin)[2]['device_ids'], [1])
+
+    # mTLS mit dem echten Client
+
+    def start_server(self):
+        server = agent_server.make_server({'bind': '127.0.0.1', 'port': 0, 'server_names': ['127.0.0.1', 'localhost']}, app.DATA, app.con)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return server.server_address[1]
+
+    def install_client(self, port, device=1):
+        data = self.enroll(self.token(device), self.client_csr())[2]
+        client.write('client.crt', data['certificate'])
+        client.write('ca.crt', data['ca_certificate'])
+        client.write('agent.json', json.dumps({'agent_url': f'https://127.0.0.1:{port}', 'device_id': device}))
+
+    def client_csr(self):
+        client.STATE.mkdir(parents=True, exist_ok=True)
+        key, out = client.STATE / 'client.key', self.base / 'client.csr'
+        agent_server.openssl('ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', str(key))
+        agent_server.openssl('req', '-new', '-key', str(key), '-subj', '/CN=pc', '-out', str(out))
+        return out.read_text()
+
+    def test_heartbeat_over_mtls_then_revocation(self):
+        port = self.start_server()
+        self.install_client(port)
+        self.assertEqual(self.agents()[0]['state'], 'getrennt')
+        self.assertEqual(client.beat()['commands'], [])
+        agent = self.agents()[0]
+        self.assertEqual((agent['state'], agent['version'], agent['capabilities']), ('verbunden', client.VERSION, ['heartbeat']))
+        self.assertEqual(self.call('/api/agents/revoke', 'POST', {'device_id': 1}, self.admin)[2]['revoked'], 1)
+        self.assertRaisesRegex(ValueError, 'nicht .*zugelassen', client.beat)
+        self.assertEqual(self.agents()[0]['state'], 'gesperrt')
+
+    def test_reenrollment_replaces_the_old_certificate(self):
+        port = self.start_server()
+        self.install_client(port)
+        old = [(client.STATE / n).read_text() for n in ('client.crt', 'client.key')]
+        self.install_client(port)
+        client.beat()
+        client.write('client.crt', old[0])
+        client.write('client.key', old[1])
+        self.assertRaises(ValueError, client.beat)
+
+    def test_connection_without_or_with_foreign_certificate_is_refused(self):
+        port = self.start_server()
+        self.install_client(port)
+        context = ssl.create_default_context(cafile=str(client.STATE / 'ca.crt'))
+        body = {'protocol': 1, 'version': '1', 'capabilities': []}
+        url = f'https://127.0.0.1:{port}'
+        with self.assertRaises((OSError, client.http.client.HTTPException)):
+            client.post(url, '/v1/heartbeat', body, context)
+        key, crt = self.base / 'f.key', self.base / 'f.crt'
+        agent_server.openssl('ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', str(key))
+        agent_server.openssl('req', '-x509', '-new', '-key', str(key), '-subj', '/CN=fremd', '-days', '1', '-out', str(crt))
+        context.load_cert_chain(crt, key)
+        with self.assertRaises((OSError, client.http.client.HTTPException)):
+            client.post(url, '/v1/heartbeat', body, context)
+
+    def test_dribbling_connections_cannot_block_agents(self):
+        with patch.object(agent_server, 'DEADLINE', 1), patch.object(agent_server, 'MAX_CONNECTIONS', 4), \
+                patch.object(agent_server, 'PER_ADDRESS', 99):
+            port = self.start_server()
+            self.install_client(port)
+            stop = threading.Event()
+            socks = [client.socket.create_connection(('127.0.0.1', port)) for _ in range(4)]
+
+            def dribble():
+                # Anfang eines großen ClientHello, danach häppchenweise: das Socket-Timeout greift nie.
+                data = b'\x16\x03\x01\x40\x00' + b'\x00' * 100
+                for byte in data:
+                    for s in socks:
+                        try:
+                            s.send(bytes([byte]))
+                        except OSError:
+                            pass
+                    if stop.wait(0.2):
+                        return
+            thread = threading.Thread(target=dribble)
+            thread.start()
+            try:
+                time.sleep(2)
+                self.assertEqual(client.beat()['commands'], [])
+            finally:
+                stop.set()
+                thread.join()
+                for s in socks:
+                    s.close()
+
+    def test_one_address_cannot_take_all_connections(self):
+        with patch.object(agent_server, 'PER_ADDRESS', 2):
+            port = self.start_server()
+            socks = [client.socket.create_connection(('127.0.0.1', port), timeout=5) for _ in range(3)]
+            try:
+                self.assertEqual(socks[2].recv(1), b'')
+            finally:
+                for s in socks:
+                    s.close()
+
+    def test_key_type_cannot_be_faked_through_the_request_name(self):
+        token = self.token()
+        key, out = self.base / 'rsa.key', self.base / 'rsa.csr'
+        agent_server.openssl('genrsa', '-out', str(key), '2048')
+        agent_server.openssl('req', '-new', '-key', str(key), '-subj', '/CN=prime256v1', '-out', str(out))
+        self.assertEqual(self.enroll(token, out.read_text())[0], '400 Bad Request')
+        self.assertEqual(self.enroll(token)[0], '201 Created')
+
+    # Internetsperre
+
+    def fake_client(self, port):
+        """Echter Agent und echter Root-Helfer; nur das Sperrskript selbst ist eine Attrappe."""
+        helper = SourceFileLoader('slmc_helper', str(ROOT / 'client/schullinux-helper')).load_module()
+        state = {'blocked': False, 'calls': []}
+        real = helper.subprocess.run
+
+        def run(args, **kwargs):
+            if args[0] != helper.INTERNET:
+                return real(args, **kwargs)
+            state['calls'].append((args[1], kwargs['input'].decode()))
+            if args[1] != 'status':
+                state['blocked'] = args[1] == 'on'
+            answer = {'ok': True, 'blocked': state['blocked'], 'filter_running': True}
+            return type('Done', (), {'stdout': json.dumps(answer).encode() + b'\n'})()
+        for patcher in (patch.object(helper.subprocess, 'run', run),
+                        patch.object(client, 'helper', lambda request: helper.handle(json.dumps(request))),
+                        patch.object(client, 'capabilities', lambda: ['heartbeat', 'internet-lock'])):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.install_client(port)
+        return state
+
+    def agent_loop(self):
+        stop = threading.Event()
+
+        def loop():
+            result = None
+            while not stop.is_set():
+                result, _ = client.step(result, wait=1)
+        thread = threading.Thread(target=loop)
+        thread.start()
+
+        def end():
+            stop.set()
+            thread.join(10)
+        self.addCleanup(end)
+        for _ in range(100):
+            if self.agents() and self.agents()[0]['state'] == 'verbunden':
+                return
+            time.sleep(0.1)
+        self.fail('Agent nicht verbunden')
+
+    def states(self):
+        return self.call('/api/internet-lock/status', headers=self.admin)[2]['states']
+
+    def test_lock_and_unlock_through_the_agent(self):
+        state = self.fake_client(self.start_server())
+        self.agent_loop()
+        self.call('/api/internet/whitelist', 'POST', {'domains': ['wikipedia.org']}, self.admin)
+        teacher = self.teacher()
+        for path, blocked in (('/api/internet-lock', True), ('/api/internet-unlock', False)):
+            status, _, data = self.call(path, 'POST', {'device_ids': [1]}, teacher)
+            self.assertEqual(status, '200 OK', data)
+            self.assertEqual((data['results'][0]['ok'], data['results'][0]['blocked'], state['blocked']), (True, blocked, blocked), data)
+            self.assertEqual((self.states()[0]['blocked'], self.states()[0]['pending']), (blocked, False))
+        self.assertIn(('on', '["wikipedia.org"]'), state['calls'])
+        with app.con() as c:
+            actions = [r[0] for r in c.execute("SELECT action FROM audit WHERE action LIKE 'internet_%' ORDER BY id")]
+        self.assertEqual(actions, ['internet_whitelist', 'internet_sperren', 'internet_freigeben'])
+
+    def test_unanswered_command_expires_and_unlock_overtakes_lock(self):
+        self.install_client(self.start_server())
+        with app.con() as c:
+            c.execute('UPDATE agents SET last_seen_at=?,capabilities=?', (int(time.time()), '["internet-lock"]'))
+        with patch.object(app, 'INTERNET_WAIT', 0):
+            first = self.call('/api/internet-lock', 'POST', {'device_ids': [1]}, self.admin)[2]['results'][0]
+            self.assertFalse(first['ok'])
+            self.assertIn('Noch keine Rückmeldung', first['error'])
+            self.call('/api/internet-unlock', 'POST', {'device_ids': [1]}, self.admin)
+        with app.con() as c:
+            self.assertEqual([x['action'] for x in agent_server.pending_commands(c, 1)], ['internet-unlock'])
+            c.execute('UPDATE internet_lock_states SET command_expires=0')
+            self.assertEqual(agent_server.pending_commands(c, 1), [])
+        self.assertEqual((self.states()[0]['pending'], self.states()[0]['error']), (False, 'Gerät nicht erreicht'))
+
+    def test_old_agent_command_never_overrides_a_later_failed_intent(self):
+        self.install_client(self.start_server())
+
+        def agent_seen(ago):
+            with app.con() as c:
+                c.execute('UPDATE agents SET last_seen_at=?,capabilities=?', (int(time.time()) - ago, '["internet-lock"]'))
+
+        def failing_ssh(host, action, data=None):
+            raise RuntimeError('nicht erreichbar')
+        for configured in (True, False):
+            agent_seen(0)
+            with patch.object(app, 'INTERNET_WAIT', 0):
+                self.call('/api/internet-unlock', 'POST', {'device_ids': [1]}, self.admin)
+            agent_seen(3600)
+            with patch.object(app, 'maint_ssh', failing_ssh):
+                if configured:
+                    with patch.object(app, 'maintenance_config', lambda: {}):
+                        self.assertFalse(self.call('/api/internet-lock', 'POST', {'device_ids': [1]}, self.admin)[2]['results'][0]['ok'])
+                else:
+                    self.assertEqual(self.call('/api/internet-lock', 'POST', {'device_ids': [1]}, self.admin)[0], '400 Bad Request')
+            with app.con() as c:
+                self.assertEqual(agent_server.pending_commands(c, 1), [], configured)
+
+    def test_without_capable_agent_the_maintenance_channel_is_used(self):
+        calls = []
+
+        def ssh(host, action, data=None):
+            calls.append((host, action))
+            return {'ok': True, 'blocked': True, 'filter_running': True}
+        with patch.object(app, 'maintenance_config', lambda: {}), patch.object(app, 'maint_ssh', ssh):
+            data = self.call('/api/internet-lock', 'POST', {'device_ids': [2]}, self.admin)[2]
+        self.assertEqual((calls, data['results'][0]['ok']), ([('pc2', 'internet-on')], True))
+        self.assertEqual((self.states()[0]['device_id'], self.states()[0]['blocked']), (2, True))
+
+    def test_lock_endpoints_require_csrf(self):
+        for path in ('/api/internet-lock', '/api/internet-unlock'):
+            self.assertEqual(self.call(path, 'POST', {'device_ids': [1]}, {'Cookie': self.admin['Cookie']})[0], '403 Forbidden')
+        self.assertEqual(self.call('/api/internet-lock/status')[0], '403 Forbidden')
+
+    def test_helper_accepts_only_the_fixed_actions(self):
+        helper = SourceFileLoader('slmc_helper_fixed', str(ROOT / 'client/schullinux-helper')).load_module()
+        with patch.object(helper.subprocess, 'run', side_effect=AssertionError('darf nicht laufen')):
+            for line in (b'', b'x', b'[]', b'{"action":"apply"}', b'{"action":"internet-lock"}', b'{"action":["internet-status"]}',
+                         b'{"action":"internet-status; reboot"}'):
+                self.assertEqual(helper.handle(line), {'ok': False, 'error': 'Aktion nicht erlaubt'}, line)
+
+    def test_heartbeat_rejects_malformed_reports(self):
+        for data in ({}, [], {'protocol': 2}, {'protocol': 1, 'version': 'x' * 21, 'capabilities': []},
+                     {'protocol': 1, 'version': '1', 'capabilities': ['rm -rf']}):
+            self.assertEqual(agent_server.heartbeat(app.con, 'x', data)[0], 400)
+
+    def test_enroll_pins_the_web_certificate(self):
+        # Der Empfangsport dient hier nur als beliebiger TLS-Server mit bekanntem Zertifikat.
+        port = self.start_server()
+        other = self.base / 'agent-pki' / 'ca.crt'
+        with self.assertRaises((ValueError, OSError)):
+            client.enroll(f'https://127.0.0.1:{port}', str(other), 'x' * 43)
+        self.assertFalse((client.STATE / 'client.key').exists())
+
+    # Zentrale Auswahl
+
+    def test_selection_is_per_user_filtered_and_expires(self):
+        teacher = self.teacher()
+        status, _, data = self.call('/api/device-selection', 'PUT', {'device_ids': [2, 1, 2, 99]}, self.admin)
+        self.assertEqual((status, data['device_ids']), ('200 OK', [2, 1]))
+        self.assertEqual(self.call('/api/device-selection', headers=teacher)[2]['device_ids'], [])
+        self.assertEqual(self.call('/api/device-selection', headers=self.admin)[2]['device_ids'], [2, 1])
+        with app.con() as c:
+            c.execute('UPDATE device_selection SET updated_at=?', (int(time.time()) - app.TTL - 1,))
+        self.assertEqual(self.call('/api/device-selection', headers=self.admin)[2]['device_ids'], [])
+
+    def test_selection_requires_csrf_and_valid_ids(self):
+        self.assertEqual(self.call('/api/device-selection')[0], '403 Forbidden')
+        self.assertEqual(self.call('/api/device-selection', 'PUT', {'device_ids': [1]}, {'Cookie': self.admin['Cookie']})[0], '403 Forbidden')
+        for bad in (None, 'x', [0], ['1'], [True], [2 ** 70], list(range(1, 502))):
+            self.assertEqual(self.call('/api/device-selection', 'PUT', {'device_ids': bad}, self.admin)[0], '400 Bad Request', bad)
+
+
+if __name__ == '__main__':
+    unittest.main()

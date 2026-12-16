@@ -86,3 +86,13 @@ Anmeldung, tatsächliches Livebild, Sperren/Entsperren, Nachricht, Webseite, Pro
 
 ## Historische Reparaturen
 0.2.3 benötigte lokal Benutzer-ID- und Rollenreparatur, Migration ip -> host, framebuffer ohne Query, PNG-Erkennung, 30s Timeout, 2s nach Login und 5s nach Aktion, Nachrichtenargument text, Traceback-Protokollierung. Diese Referenz nicht blind auf neuere Versionen anwenden. Release-Migration und Funktionsregression separat prüfen.
+
+## SchulLinux-Agent (optional)
+
+Der Agent meldet die Erreichbarkeit und steuert die Internetsperre; alles andere läuft weiter über Veyon. Für die Sperre muss der Filter wie oben unter „Internetsperre“ eingerichtet sein (`install-maintenance-client.sh … SCHULNETZ`).
+
+1. Server: `/etc/schullinux/agent.json` anlegen (Format in docs/AGENT_PROTOCOL.md), `chown root:schullinux`, `chmod 640`, dann `systemctl restart schullinux`. In der Firewall TCP 8444 nur aus dem Schulnetz freigeben.
+2. Eine Kopie von `/etc/schullinux/tls.crt` auf den Client bringen (nie `tls.key`).
+3. Dashboard → Geräte → „Agent registrieren“, am Client `sudo bash client/install-agent-client.sh https://SERVER:8443 tls.crt` und den Token einfügen.
+
+Abschalten: `agent.json` entfernen und den Dienst neu starten; am Client `systemctl disable --now schullinux-agent`.

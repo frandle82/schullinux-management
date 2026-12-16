@@ -3,7 +3,9 @@
 Stand: 16. Dezember 2026. Dieses Dokument beschreibt den Teststatus des
 Stands v0.6.1, veröffentlicht am 16. Dezember 2026. Vor der Veröffentlichung wurde genau der getaggte Stand praktisch abgenommen (siehe unten).
 
-## Unveröffentlichte Änderungen nach 0.6.1
+## Änderungen in 0.7.0 (nicht praktisch abgenommen)
+
+0.7.0 wird auf Entscheidung von Andreas vor der Praxisabnahme veröffentlicht, um sie auf einem Testserver durchzuführen. Stand der automatischen Tests: 92 Python-Tests, Update/Rollback und Browsertest.
 
 `bash scripts/test.sh` erfolgreich am 16. Dezember 2026 (macOS, lokales Chrome): 42 Backend-/Release-Tests, Update/Rollback, Hilfsskript, Browsertest. Neu abgedeckt, nur gegen Attrappen: Wiederverwendung und Neuaufbau der WebAPI-Leseverbindungen (401, 429, 503, Leerlauf, volle Grenze, abschaltbar), getrennte Kontingente, Anmeldung gegen gleichzeitiges Zurücksetzen/Löschen, doppeltes Prüfungsende, parallele Aktionen, gleichzeitige Anfragen am echten Server-Socket, Geräte-Reservierung beim Prüfungsstart, Zeitstempel im Screenshot-ZIP, Vorschauen nur im Sichtbereich, Fehlerabstand und Vorrang der Einzelansicht. Nicht geprüft: echtes Veyon, Last, Debian 13 / Python 3.13. Praxisabnahme: [docs/PRAXISABNAHME.md](docs/PRAXISABNAHME.md).
 

@@ -1,9 +1,12 @@
 # Änderungsprotokoll
 
-## Unveröffentlicht
+## v0.7.0
 
-Noch nicht praktisch mit echten Clients geprüft (docs/PRAXISABNAHME.md).
+**Nicht praktisch abgenommen.** Zum Erproben auf einem Testserver (docs/PRAXISABNAHME.md), nicht für den Unterrichtsbetrieb.
 
+- Eine gemeinsame Geräteauswahl mit dauerhafter Leiste für Übersicht, Dateien, Prüfung, Internet und Wartung; auf dem Server je Konto gespeichert (8 Stunden). **Geändert:** Der Raumfilter schränkt Aktionen nicht mehr ein, ausgewählte Geräte anderer Räume sind mit betroffen; Leiste und Rückfragen nennen die Räume. Die eigenen Auswahllisten in „Dateien“ und „Wartung“ entfallen.
+- Grundlage für den SchulLinux-Agenten (docs/AGENT_PROTOCOL.md): Registrierung mit Einmal-Token, mTLS-Lebenszeichen auf Port 8444, Anzeige und Sperren des Zertifikats. Ohne `agent.json` abgeschaltet. Neue Tabellen `agents`, `enrollment_tokens`, `device_selection`, `internet_lock_states` (additiv).
+- Internetsperre über den Agenten (Root-Helfer mit fester Befehlsliste, `POST /api/internet-lock`/`-unlock`, Sperrzustand auf der Gerätekarte). Regeln und Freigaben unverändert; Geräte ohne Agent laufen weiter über den Wartungskanal.
 - Internetsperre mit Whitelist (neue Ansicht „Internet“, alle Lehrkräfte): Das Schülerkonto erreicht nur das Schulnetz und freigegebene Domains. Läuft über den Wartungskanal (`internet-on/off/status`); Clients brauchen `nftables` und eine erneute Ausführung von `install-maintenance-client.sh` mit Schulnetz. Keine Datenbankmigration.
 - Prüfungsmodus: Beim Start wählbares automatisches Ende (Einsammeln und/oder Sperren, standardmäßig aus). Der Server schließt etwa 75 s nach Ablauf ab; mehr als 15 Minuten Überfälliges bleibt zur Entscheidung der Lehrkraft offen. Keine Datenbankmigration.
 - Server bearbeitet Anfragen parallel (ein Thread je Anfrage, höchstens 32) statt nacheinander. Aktionen auf mehrere Geräte laufen gleichzeitig; die Veyon-Wartezeiten (2 s nach Anmeldung, 5 s vor dem Abbau) bleiben.

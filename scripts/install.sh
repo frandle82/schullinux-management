@@ -14,7 +14,7 @@ install -d -o schullinux -g schullinux -m 750 /var/lib/schullinux
 install -d -o root -g schullinux -m 750 /etc/schullinux
 getent group veyon-lehrer >/dev/null || groupadd --system veyon-lehrer
 usermod -aG veyon-lehrer schullinux
-install -m 644 "$src/app.py" "$src/manage.py" "$src/VERSION" /opt/schullinux/
+install -m 644 "$src/app.py" "$src/manage.py" "$src/agent_server.py" "$src/VERSION" /opt/schullinux/
 rm -rf /opt/schullinux/static
 cp -a "$src/static" /opt/schullinux/
 chown -R root:root /opt/schullinux

@@ -1,5 +1,7 @@
 # Entscheidungen
 - Zentrale lokale Veyon-WebAPI, keine per-Client-WebAPI.
+- 2026-12-16: Ablösung von Veyon durch einen eigenen Agenten in Phasen (docs/AGENT_PROTOCOL.md), Veyon läuft bis zur Abnahme weiter. Der Agent verbindet sich nur ausgehend. mTLS auf eigenem Port mit eigener CA statt Änderungen an Nginx und den TLS-Dateien; Zertifikate über das `openssl`-Kommando, keine neue Python-Abhängigkeit.
+- 2026-12-16: Die vorhandene Internetsperre (je Schülerkonto, Domain-Freigaben) bleibt; nur die Steuerung geht auf den Agenten über (Entscheidung Andreas). Die Sperre mit reiner IP-Freigabeliste aus der ursprünglichen Anweisung wird nicht gebaut.
 - Bestehendes HTTPS 8443 und TLS-Pfade erhalten.
 - Profilreset per rsync vor LightDM statt ungetestetem Overlayroot.
 - SFTP nur mit dediziertem Konto und verifizierten Hostkeys; sichere Synchronisation noch zu entwickeln.

@@ -4,6 +4,7 @@ let userInfo = new Map(), auditState = "idle", auditEntries = [], auditSeq = 0;
 const auditLabels = {
   sperren: "Bildschirm sperren", entsperren: "Bildschirm entsperren", eingaben_sperren: "Eingaben sperren", eingaben_entsperren: "Eingaben freigeben",
   nachricht: "Nachricht", programm: "Programm starten", webseite: "Webseite öffnen", abmelden: "Benutzer abmelden", neustarten: "Neustart", herunterfahren: "Herunterfahren",
+  agent_token: "Agent-Token erzeugt", agent_registriert: "Agent registriert", agent_sperren: "Agent gesperrt",
   einschalten: "Einschalten", screenshots: "Screenshots", dateiverteilung: "Dateien verteilen", dateien_einsammeln: "Dateien einsammeln",
   praesentation_start: "Präsentation starten", praesentation_beenden: "Präsentation beenden", pruefung_start: "Prüfung starten", pruefung_ende: "Prüfung beenden",
   internet_sperren: "Internet sperren", internet_freigeben: "Internet freigeben", internet_whitelist: "Internet-Freigaben geändert",

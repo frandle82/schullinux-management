@@ -1,0 +1,457 @@
+"""SchulLinux-Agent: Zertifikate, Registrierung und mTLS-Empfang (Protokoll 1, docs/AGENT_PROTOCOL.md).
+
+Ohne agent.json mit "enabled": true ist alles abgeschaltet: kein Port, keine Registrierung.
+Die Identität eines Clients ist allein der Fingerabdruck seines Zertifikats in der Tabelle agents;
+Angaben aus dem Zertifikatsantrag oder aus Meldungen ordnen nie ein Gerät zu.
+"""
+import hashlib, ipaddress, json, logging, os, re, secrets, socket, ssl, subprocess, tempfile, threading, time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+LOG = logging.getLogger("schullinux.agent")
+CFG = Path(os.getenv("SCHULLINUX_AGENT_CONFIG", "/etc/schullinux/agent.json"))
+PROTOCOL, INTERVAL, ONLINE_AFTER, TOKEN_TTL = 1, 30, 90, 24 * 3600
+LONG_POLL, COMMAND_TTL = 25, 120  # Sekunden: Warten auf Aufträge, Gültigkeit eines Auftrags
+CHANGED = threading.Condition()  # neuer Auftrag oder neue Rückmeldung
+MAX_BODY, MAX_CONNECTIONS, DAYS_CA, DAYS_LEAF = 8192, 256, 3650, 825
+DEADLINE, PER_ADDRESS = 15, 4  # Sekunden je Verbindung insgesamt, gleichzeitige Verbindungen je Client
+# DER-Anfang eines öffentlichen EC-P-256-Schlüssels (SubjectPublicKeyInfo).
+P256 = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
+SERVER_NAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
+CAPABILITY = re.compile(r"[a-z][a-z0-9-]{0,39}")
+PKI_LOCK = threading.Lock()
+
+
+def config():
+    """Geprüfte Konfiguration oder None (abgeschaltet)."""
+    try:
+        data = json.loads(CFG.read_text())
+        names = data["server_names"]
+        port = int(data.get("port", 8444))
+        bind = str(data.get("bind", "0.0.0.0"))
+        if data.get("enabled") is not True:
+            return None
+        if not (isinstance(names, list) and names and all(isinstance(n, str) and SERVER_NAME.fullmatch(n) for n in names)):
+            raise ValueError("server_names")
+        if not 1 <= port <= 65535:
+            raise ValueError("port")
+        ipaddress.ip_address(bind)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        LOG.warning("Agent-Konfiguration %s ungültig, Agent bleibt abgeschaltet: %s", CFG, error)
+        return None
+    return {"bind": bind, "port": port, "server_names": names}
+
+
+def openssl(*args, data=None):
+    done = subprocess.run(["openssl", *args], input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+    if done.returncode != 0:
+        raise RuntimeError("openssl fehlgeschlagen: " + done.stderr.decode(errors="replace")[-200:])
+    return done.stdout
+
+
+def new_key(path):
+    openssl("ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(path))
+    os.chmod(path, 0o600)
+
+
+def extensions(path, lines):
+    path.write_text("[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=unused\n[v3]\n" + "\n".join(lines) + "\n")
+
+
+def sign(directory, csr, out, lines):
+    with tempfile.TemporaryDirectory(dir=directory) as work:
+        ext = Path(work) / "ext.cnf"
+        extensions(ext, ["basicConstraints=critical,CA:FALSE", "keyUsage=critical,digitalSignature",
+                         "subjectKeyIdentifier=hash", "authorityKeyIdentifier=keyid", *lines])
+        openssl("x509", "-req", "-sha256", "-days", str(DAYS_LEAF), "-in", str(csr), "-CA", str(directory / "ca.crt"),
+                "-CAkey", str(directory / "ca.key"), "-set_serial", str(secrets.randbits(63) + 1),
+                "-extfile", str(ext), "-extensions", "v3", "-out", str(out))
+
+
+def ensure_pki(data_dir, names):
+    """CA einmalig anlegen; das Serverzertifikat neu ausstellen, wenn Namen oder Restlaufzeit nicht passen."""
+    directory = Path(data_dir) / "agent-pki"
+    with PKI_LOCK:
+        directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not (directory / "ca.crt").is_file():
+            new_key(directory / "ca.key")
+            cnf = directory / "ca.cnf"
+            extensions(cnf, ["basicConstraints=critical,CA:TRUE", "keyUsage=critical,keyCertSign,cRLSign",
+                             "subjectKeyIdentifier=hash"])
+            openssl("req", "-x509", "-new", "-sha256", "-days", str(DAYS_CA), "-key", str(directory / "ca.key"),
+                    "-subj", "/CN=SchulLinux Agent CA", "-config", str(cnf), "-extensions", "v3",
+                    "-out", str(directory / "ca.crt.new"))
+            (directory / "ca.crt.new").replace(directory / "ca.crt")
+        marker, crt = directory / "server.names", directory / "server.crt"
+        wanted = json.dumps(names)
+        current = crt.is_file() and marker.is_file() and marker.read_text() == wanted
+        if current:
+            try:
+                openssl("x509", "-in", str(crt), "-noout", "-checkend", str(30 * 86400))
+            except RuntimeError:
+                current = False
+        if not current:
+            san = []
+            for name in names:
+                try:
+                    san.append(f"IP:{ipaddress.ip_address(name)}")
+                except ValueError:
+                    san.append(f"DNS:{name}")
+            new_key(directory / "server.key")
+            openssl("req", "-new", "-key", str(directory / "server.key"), "-subj", "/CN=schullinux-agent-server",
+                    "-out", str(directory / "server.csr"))
+            sign(directory, directory / "server.csr", crt,
+                 ["extendedKeyUsage=serverAuth", "subjectAltName=" + ",".join(san)])
+            marker.write_text(wanted)
+    return directory
+
+
+def fingerprint(der):
+    return hashlib.sha256(der).hexdigest()
+
+
+def sign_client(data_dir, names, csr):
+    """Zertifikat zu einem Antrag; nur EC-P-256-Schlüssel, Erweiterungen des Antrags werden nicht übernommen."""
+    if not isinstance(csr, str) or len(csr) > 4000 or not csr.startswith("-----BEGIN CERTIFICATE REQUEST-----"):
+        raise ValueError("Zertifikatsantrag ungültig")
+    directory = ensure_pki(data_dir, names)
+    with tempfile.TemporaryDirectory(dir=directory) as work:
+        request, out = Path(work) / "client.csr", Path(work) / "client.crt"
+        request.write_text(csr)
+        try:
+            openssl("req", "-in", str(request), "-noout", "-verify")
+            public = openssl("req", "-in", str(request), "-noout", "-pubkey")
+            der = openssl("pkey", "-pubin", "-outform", "DER", data=public)
+        except RuntimeError:
+            raise ValueError("Zertifikatsantrag ungültig")
+        # Nur der Schlüssel selbst zählt; Textausgaben enthielten auch den frei wählbaren Antragsnamen.
+        if not der.startswith(P256):
+            raise ValueError("Zertifikatsantrag ungültig (erwartet EC P-256)")
+        sign(directory, request, out, ["extendedKeyUsage=clientAuth"])
+        certificate = out.read_text()
+    return certificate, fingerprint(ssl.PEM_cert_to_DER_cert(certificate)), (directory / "ca.crt").read_text()
+
+
+def migrate(c):
+    c.execute("CREATE TABLE IF NOT EXISTS agents(device_id INTEGER PRIMARY KEY,certificate_fingerprint TEXT UNIQUE NOT NULL,"
+              "enrolled_at INTEGER NOT NULL,last_seen_at INTEGER,version TEXT NOT NULL DEFAULT '',"
+              "capabilities TEXT NOT NULL DEFAULT '[]',status TEXT NOT NULL DEFAULT 'active')")
+    c.execute("CREATE TABLE IF NOT EXISTS enrollment_tokens(token_hash TEXT PRIMARY KEY,device_id INTEGER NOT NULL,"
+              "created_by TEXT NOT NULL,expires_at INTEGER NOT NULL,used_at INTEGER)")
+    # locked: zuletzt angeforderter Zustand, reported_*: vom Client gemeldet, command_*: noch offener Auftrag.
+    c.execute("CREATE TABLE IF NOT EXISTS internet_lock_states(device_id INTEGER PRIMARY KEY,locked INTEGER,changed_at INTEGER,"
+              "changed_by TEXT,reported_locked INTEGER,filter_running INTEGER,reported_at INTEGER,error TEXT NOT NULL DEFAULT '',"
+              "command_id TEXT,command_domains TEXT,command_expires INTEGER)")
+
+
+def token_hash(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def create_token(c, device_id, username):
+    """Ein neuer Token ersetzt alle älteren dieses Geräts."""
+    token, expires = secrets.token_urlsafe(32), int(time.time()) + TOKEN_TTL
+    c.execute("DELETE FROM enrollment_tokens WHERE device_id=? OR expires_at<?", (device_id, int(time.time())))
+    c.execute("INSERT INTO enrollment_tokens VALUES(?,?,?,?,NULL)", (token_hash(token), device_id, username, expires))
+    return token, expires
+
+
+def enroll(connect, data_dir, names, token, csr):
+    """(device_id, Zertifikat, CA-Zertifikat). Der Token gilt genau einmal."""
+    if not isinstance(token, str) or not 20 <= len(token) <= 100:
+        raise PermissionError("Registrierungs-Token ungültig")
+    digest, now = token_hash(token), int(time.time())
+    with connect() as c:
+        claimed = c.execute("UPDATE enrollment_tokens SET used_at=? WHERE token_hash=? AND used_at IS NULL AND expires_at>?",
+                            (now, digest, now)).rowcount
+        row = c.execute("SELECT device_id FROM enrollment_tokens WHERE token_hash=?", (digest,)).fetchone()
+    if not claimed:
+        raise PermissionError("Registrierungs-Token ungültig")
+    try:
+        certificate, print_, ca = sign_client(data_dir, names, csr)
+    except BaseException:
+        with connect() as c:
+            c.execute("UPDATE enrollment_tokens SET used_at=NULL WHERE token_hash=?", (digest,))
+        raise
+    device_id = row["device_id"]
+    with connect() as c:
+        # Während des Signierens kann das Gerät gelöscht oder der Token widerrufen worden sein.
+        c.execute("BEGIN IMMEDIATE")
+        if not c.execute("SELECT 1 FROM enrollment_tokens WHERE token_hash=?", (digest,)).fetchone() \
+                or not c.execute("SELECT 1 FROM devices WHERE id=? AND enabled=1", (device_id,)).fetchone():
+            raise PermissionError("Registrierungs-Token ungültig")
+        c.execute("INSERT OR REPLACE INTO agents(device_id,certificate_fingerprint,enrolled_at) VALUES(?,?,?)",
+                  (device_id, print_, now))
+    return device_id, certificate, ca
+
+
+def revoke(c, device_id):
+    c.execute("DELETE FROM enrollment_tokens WHERE device_id=?", (device_id,))
+    c.execute("UPDATE internet_lock_states SET command_id=NULL WHERE device_id=?", (device_id,))
+    return c.execute("UPDATE agents SET status='revoked' WHERE device_id=?", (device_id,)).rowcount
+
+
+def forget(c, device_id):
+    """Beim Löschen eines Geräts: SQLite vergibt dessen ID später neu."""
+    c.execute("DELETE FROM enrollment_tokens WHERE device_id=?", (device_id,))
+    c.execute("DELETE FROM agents WHERE device_id=?", (device_id,))
+    c.execute("DELETE FROM internet_lock_states WHERE device_id=?", (device_id,))
+
+
+def list_agents(c, admin=False):
+    now, result = time.time(), []
+    for row in c.execute("SELECT * FROM agents"):
+        state = "gesperrt" if row["status"] != "active" else \
+            "verbunden" if row["last_seen_at"] and now - row["last_seen_at"] < ONLINE_AFTER else "getrennt"
+        item = {"device_id": row["device_id"], "state": state, "version": row["version"],
+                "capabilities": json.loads(row["capabilities"]), "enrolled_at": row["enrolled_at"],
+                "last_seen_at": row["last_seen_at"]}
+        if admin:
+            item["certificate_fingerprint"] = row["certificate_fingerprint"]
+        result.append(item)
+    return result
+
+
+def notify():
+    with CHANGED:
+        CHANGED.notify_all()
+
+
+def reachable(c, capability):
+    """Geräte, deren Agent verbunden ist und diese Fähigkeit meldet."""
+    return {a["device_id"] for a in list_agents(c) if a["state"] == "verbunden" and capability in a["capabilities"]}
+
+
+def state_row(c, device_id):
+    c.execute("INSERT OR IGNORE INTO internet_lock_states(device_id) VALUES(?)", (device_id,))
+
+
+def request_lock(c, device_id, locked, domains, username):
+    """Offenen Auftrag setzen; ein neuer ersetzt den alten (Freigeben muss ein Sperren überholen können)."""
+    command, now = secrets.token_hex(16), int(time.time())
+    state_row(c, device_id)
+    c.execute("UPDATE internet_lock_states SET locked=?,changed_at=?,changed_by=?,error='',command_id=?,command_domains=?,"
+              "command_expires=? WHERE device_id=?",
+              (int(locked), now, username, command, json.dumps(domains) if locked else None, now + COMMAND_TTL, device_id))
+    return command
+
+
+def cancel(c, device_ids):
+    """Offene Aufträge verwerfen: Die neue Absicht gilt, auch wenn sie nicht zugestellt werden kann."""
+    c.executemany("UPDATE internet_lock_states SET command_id=NULL WHERE device_id=?", [(x,) for x in device_ids])
+
+
+def record(c, device_id, locked, username, blocked, filter_running):
+    """Ergebnis über den Wartungskanal festhalten; ein noch offener Agent-Auftrag ist damit überholt."""
+    now = int(time.time())
+    state_row(c, device_id)
+    if locked is not None:
+        c.execute("UPDATE internet_lock_states SET locked=?,changed_at=?,changed_by=?,command_id=NULL WHERE device_id=?",
+                  (int(locked), now, username, device_id))
+    c.execute("UPDATE internet_lock_states SET reported_locked=?,filter_running=?,reported_at=?,error='' WHERE device_id=?",
+              (None if blocked is None else int(bool(blocked)), None if filter_running is None else int(bool(filter_running)),
+               now, device_id))
+
+
+def lock_states(c):
+    now, result = int(time.time()), []
+    for r in c.execute("SELECT * FROM internet_lock_states"):
+        pending = bool(r["command_id"]) and r["command_expires"] > now
+        error = "Gerät nicht erreicht" if r["command_id"] and not pending else r["error"]
+        result.append({"device_id": r["device_id"], "locked": None if r["locked"] is None else bool(r["locked"]),
+                       "blocked": None if r["reported_locked"] is None else bool(r["reported_locked"]),
+                       "filter_running": None if r["filter_running"] is None else bool(r["filter_running"]),
+                       "reported_at": r["reported_at"], "pending": pending, "error": error})
+    return result
+
+
+def wait_results(connect, commands, timeout):
+    """Wartet, bis die Aufträge {device_id: command_id} beantwortet sind; liefert die Zustände je Gerät."""
+    deadline = time.monotonic() + timeout
+    while True:
+        with connect() as c:
+            open_ = {r[0] for r in c.execute("SELECT command_id FROM internet_lock_states WHERE command_id IS NOT NULL")}
+            states = {s["device_id"]: s for s in lock_states(c)}
+        left = deadline - time.monotonic()
+        if not open_ & set(commands.values()) or left <= 0:
+            return {d: {**states.get(d, {}), "answered": command not in open_} for d, command in commands.items()}
+        with CHANGED:
+            CHANGED.wait(min(left, 0.5))
+
+
+def valid_report(data):
+    version, capabilities = data.get("version"), data.get("capabilities")
+    internet, result, wait = data.get("internet"), data.get("result"), data.get("wait", 0)
+    return (isinstance(version, str) and len(version) <= 20 and isinstance(capabilities, list) and len(capabilities) <= 20
+            and all(isinstance(x, str) and CAPABILITY.fullmatch(x) for x in capabilities)
+            and type(wait) is int and 0 <= wait <= 3600
+            and (internet is None or isinstance(internet, dict)
+                 and all(type(internet.get(k)) is bool for k in ("blocked", "filter_running")))
+            and (result is None or isinstance(result, dict) and isinstance(result.get("id"), str) and len(result["id"]) <= 64
+                 and type(result.get("ok")) is bool and isinstance(result.get("error", ""), str)))
+
+
+def pending_commands(c, device_id):
+    r = c.execute("SELECT * FROM internet_lock_states WHERE device_id=? AND command_id IS NOT NULL AND command_expires>?",
+                  (device_id, int(time.time()))).fetchone()
+    if not r:
+        return []
+    command = {"id": r["command_id"], "action": "internet-lock" if r["locked"] else "internet-unlock"}
+    if r["locked"]:
+        command["domains"] = json.loads(r["command_domains"])
+    return [command]
+
+
+def heartbeat(connect, print_, data, authenticated=lambda: None):
+    """(HTTP-Status, Antwort). Hält die Anfrage bis zu "wait" Sekunden offen, solange kein Auftrag vorliegt."""
+    if not isinstance(data, dict) or data.get("protocol") != PROTOCOL:
+        return 400, {"error": "Protokollversion nicht unterstützt"}
+    if not valid_report(data):
+        return 400, {"error": "Meldung ungültig"}
+    refused = 403, {"error": "Zertifikat ist nicht (mehr) zugelassen"}
+    active = "SELECT device_id FROM agents WHERE certificate_fingerprint=? AND status='active'"
+    with connect() as c:
+        row = c.execute(active, (print_,)).fetchone()
+        if not row:
+            return refused
+        device_id, internet, result = row["device_id"], data.get("internet"), data.get("result")
+        c.execute("UPDATE agents SET last_seen_at=?,version=?,capabilities=? WHERE device_id=?",
+                  (int(time.time()), data["version"], json.dumps(data["capabilities"]), device_id))
+        if internet:
+            state_row(c, device_id)
+            c.execute("UPDATE internet_lock_states SET reported_locked=?,filter_running=?,reported_at=? WHERE device_id=?",
+                      (int(internet["blocked"]), int(internet["filter_running"]), int(time.time()), device_id))
+        if result:
+            c.execute("UPDATE internet_lock_states SET command_id=NULL,error=? WHERE device_id=? AND command_id=?",
+                      ("" if result["ok"] else result.get("error", "")[:300] or "Fehlgeschlagen", device_id, result["id"]))
+    authenticated()
+    if result:
+        notify()  # nur wenn jemand darauf wartet; jede Meldung weckte sonst alle wartenden Threads
+    deadline = time.monotonic() + min(data.get("wait", 0), LONG_POLL)
+    while True:
+        with connect() as c:
+            if not c.execute(active, (print_,)).fetchone():
+                return refused
+            commands = pending_commands(c, device_id)
+        left = deadline - time.monotonic()
+        if commands or left <= 0:
+            break
+        with CHANGED:
+            CHANGED.wait(min(left, 2))
+    return 200, {"protocol": PROTOCOL, "interval": 1 if data.get("wait") else INTERVAL, "commands": commands}
+
+
+class Handler(BaseHTTPRequestHandler):
+    def handle(self):
+        # Das Socket-Timeout beginnt mit jedem Byte neu; die Frist begrenzt die ganze Verbindung.
+        self.timer = timer = threading.Timer(DEADLINE, self.abort)
+        timer.daemon = True
+        timer.start()
+        try:
+            self.connection.do_handshake()
+            super().handle()
+        except (OSError, ValueError) as error:
+            LOG.info("Agent-Verbindung von %s abgebrochen: %s", self.client_address[0], error)
+        finally:
+            timer.cancel()
+
+    def abort(self):
+        try:
+            # Am TLS-Objekt vorbei, das gerade im Anfrage-Thread benutzt wird.
+            socket.socket.shutdown(self.connection, socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def do_POST(self):
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+            if self.path != "/v1/heartbeat" or not 0 < length <= MAX_BODY:
+                return self.answer(404, {"error": "Nicht gefunden"})
+            data = json.loads(self.rfile.read(length))
+        except (ValueError, RecursionError):
+            return self.answer(400, {"error": "Meldung ungültig"})
+        print_ = fingerprint(self.connection.getpeercert(binary_form=True))
+        # Die Frist gilt bis zur geprüften Meldung, nicht für das anschließende Warten auf Aufträge.
+        self.answer(*heartbeat(self.server.connect_db, print_, data, self.timer.cancel))
+
+    def answer(self, status, value):
+        raw = json.dumps(value, ensure_ascii=False).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def log_message(self, *args):
+        pass
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 128
+
+    def __init__(self, address, context, connect_db):
+        self.context, self.connect_db = context, connect_db
+        self.lock, self.active = threading.Lock(), {}
+        if ":" in address[0]:
+            self.address_family = socket.AF_INET6
+        super().__init__(address, Handler)
+
+    def get_request(self):
+        sock, address = self.socket.accept()
+        sock.settimeout(DEADLINE)
+        # Handschlag erst im Anfrage-Thread, sonst blockiert ein stummer Client die Annahme.
+        return self.context.wrap_socket(sock, server_side=True, do_handshake_on_connect=False), address
+
+    def process_request(self, request, client_address):
+        address = client_address[0]
+        with self.lock:
+            full = sum(self.active.values()) >= MAX_CONNECTIONS or self.active.get(address, 0) >= PER_ADDRESS
+            if not full:
+                self.active[address] = self.active.get(address, 0) + 1
+        if full:
+            return self.shutdown_request(request)
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.release(address)
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.release(client_address[0])
+
+    def release(self, address):
+        with self.lock:
+            self.active[address] -= 1
+            if not self.active[address]:
+                del self.active[address]
+
+
+def make_server(settings, data_dir, connect_db):
+    directory = ensure_pki(data_dir, settings["server_names"])
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.verify_mode = ssl.CERT_REQUIRED
+    context.load_cert_chain(directory / "server.crt", directory / "server.key")
+    context.load_verify_locations(directory / "ca.crt")
+    return Server((settings["bind"], settings["port"]), context, connect_db)
+
+
+def start(data_dir, connect_db):
+    """Empfang im Hintergrund starten, falls eingerichtet. Ein Fehler hält die Weboberfläche nicht auf."""
+    settings = config()
+    if not settings:
+        return None
+    try:
+        server = make_server(settings, data_dir, connect_db)
+    except (OSError, RuntimeError, ssl.SSLError, subprocess.SubprocessError) as error:
+        LOG.error("Agent-Empfang nicht gestartet: %s", error)
+        return None
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    LOG.info("Agent-Empfang auf Port %s", settings["port"])
+    return server

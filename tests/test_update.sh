@@ -16,8 +16,9 @@ c=sqlite3.connect(sys.argv[1]); assert c.execute("SELECT name FROM devices WHERE
 PY
 [[ "$(cat "$root/nginx.conf")" == 'nginx und tls bleiben extern' ]]
 grep -q -- '-rc\\.' "$launcher"
-for f in install-transfer-client.sh schullinux-transfer-sync install-maintenance-client.sh schullinux-maint schullinux-maint-gate schullinux-internet; do [[ -x "$app/client/$f" ]]; done
-[[ "$(cat "$app/VERSION")" == '0.6.1' ]]
+for f in install-transfer-client.sh schullinux-transfer-sync install-maintenance-client.sh schullinux-maint schullinux-maint-gate schullinux-internet install-agent-client.sh schullinux-agent schullinux-helper; do [[ -x "$app/client/$f" ]]; done
+[[ -f "$app/agent_server.py" ]]
+[[ "$(cat "$app/VERSION")" == '0.7.0' ]]
 rm -rf "$app/client"
 printf 'old application\n' > "$app/app.py"; printf 'old unit\n' > "$unit"; printf 'old launcher\n' > "$launcher"
 if SCHULLINUX_TEST_MODE=1 SCHULLINUX_FORCE_FAIL_AFTER_COPY=1 SCHULLINUX_APP_DIR="$app" SCHULLINUX_DATA_DIR="$data" SCHULLINUX_DB="$data/db.sqlite" SCHULLINUX_UNIT_FILE="$unit" SCHULLINUX_UPDATER_BIN="$launcher" SCHULLINUX_BACKUP_BASE="$backup" bash scripts/update.sh; then exit 1; fi
