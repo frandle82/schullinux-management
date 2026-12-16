@@ -28,10 +28,11 @@ class ReleaseTest(unittest.TestCase):
   self.assertNotIn('User=root',unit)
   for value in ('listen 8443 ssl;', '/etc/schullinux/tls.crt','/etc/schullinux/tls.key','client_max_body_size 100m;'):
    self.assertIn(value,nginx)
- def test_transfer_helper_compiles(self):
-  source=(ROOT/'client/install-transfer-client.sh').read_text()
-  helper=source.split("cat >/usr/local/libexec/schullinux-transfer-sync <<'EOF'\n",1)[1].split('\nEOF',1)[0]
-  compile(helper,'transfer-sync','exec')
+ def test_transfer_helper_is_installed_from_file(self):
+  client=(ROOT/'client/install-transfer-client.sh').read_text()
+  compile((ROOT/'client/schullinux-transfer-sync').read_text(),'transfer-sync','exec')
+  self.assertIn('"$here/schullinux-transfer-sync" /usr/local/libexec/schullinux-transfer-sync',client)
+  self.assertIn('client/schullinux-transfer-sync',(ROOT/'scripts/update.sh').read_text())
  def test_verified_veyon_api_shape(self):
   app=(ROOT/'app.py').read_text()
   for endpoint in ('http://127.0.0.1:11080/api/v1','authentication/{self.host}','"framebuffer"','feature/{uid}','Connection-Uid'):
