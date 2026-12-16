@@ -296,6 +296,9 @@ class AgentTest(unittest.TestCase):
             c.execute('UPDATE agents SET last_seen_at=?,capabilities=?', (int(time.time()), '["internet-lock"]'))
         with patch.object(app, 'INTERNET_WAIT', 0):
             first = self.call('/api/internet-lock', 'POST', {'device_ids': [1]}, self.admin)[2]['results'][0]
+            self.call('/api/internet/networks', 'POST', {'networks': ['10.9.0.0/16']}, self.admin)
+            with app.con() as c:
+                self.assertEqual(agent_server.pending_commands(c, 1)[0]['domains']['networks'], ['10.9.0.0/16'])
             self.assertFalse(first['ok'])
             self.assertIn('Noch keine Rückmeldung', first['error'])
             self.call('/api/internet-unlock', 'POST', {'device_ids': [1]}, self.admin)

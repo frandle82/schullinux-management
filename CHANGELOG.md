@@ -1,5 +1,12 @@
 # Änderungsprotokoll
 
+## v0.8.0
+
+**Nur für den Testserver.** Praktisch bestätigt ist die Internetsperre über den Agenten (A.7–A.10, mit von Hand korrigiertem 0.7.0-Client); die Einstellung der Schulnetze ist nur automatisch getestet.
+
+- Schulnetze und interne Endungen für die Internetsperre lassen sich unter „Internet“ einstellen (nur Administratoren, nur private Netze, im Protokoll). Ohne Eintrag behalten die Clients ihren bisherigen Stand. Clients brauchen dafür einmalig den neuen Stand.
+- Behoben: Die Internetsperre ließ sich nicht aktivieren („Firewall-Regeln abgelehnt“), weil eine nftables-Kette `redirect` hieß, was `nft` als reserviertes Wort ablehnt. Clients brauchen eine erneute Ausführung von `install-maintenance-client.sh`.
+
 ## v0.7.0
 
 **Nicht praktisch abgenommen.** Zum Erproben auf einem Testserver (docs/PRAXISABNAHME.md), nicht für den Unterrichtsbetrieb.

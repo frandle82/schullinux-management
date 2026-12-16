@@ -14,7 +14,7 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
 import agent_server
 
-VERSION="0.7.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.8.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None),
@@ -465,12 +465,42 @@ def clean_domains(value):
 def internet_whitelist():
  try:return clean_domains(json.loads((DATA/"internet-whitelist.json").read_text()))
  except (FileNotFoundError,ValueError):return []
+PRIVATE_NETS=tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8","172.16.0.0/12","192.168.0.0/16","fc00::/7","fe80::/10"))
+LOCAL_SUFFIXES=("lan","internal","intern","home.arpa","fritz.box")
+def clean_networks(value):
+ """Schulnetze und interne Namensendungen; nur private Netze, gleiche Regel wie auf dem Client."""
+ if not isinstance(value,list) or len(value)>20:raise ValueError("Höchstens 20 Einträge")
+ nets=[];suffixes=[]
+ for raw in value:
+  text=str(raw).strip().lower().rstrip(".")
+  if not text:continue
+  try:net=ipaddress.ip_network(text,strict=False)
+  except ValueError:
+   # Unter Endungen wird alles aufgelöst; eine öffentliche Domain öffnete so DNS-Tunnel.
+   if len(text)>253 or not re.fullmatch(r"([a-z0-9-]{1,63}\.)*[a-z0-9-]{1,63}",text) or not any(text==s or text.endswith("."+s) for s in LOCAL_SUFFIXES):raise ValueError(f"Weder privates Netz noch interne Endung ({', '.join('.'+s for s in LOCAL_SUFFIXES)}): {text[:80]}")
+   if text not in suffixes:suffixes.append(text)
+   continue
+  if not any(net.version==p.version and net.subnet_of(p) for p in PRIVATE_NETS):raise ValueError(f"Nur private Netze sind erlaubt: {text[:80]}")
+  if str(net) not in nets:nets.append(str(net))
+ if suffixes and not nets:raise ValueError("Zu den Endungen fehlt mindestens ein Schulnetz, z. B. 10.1.1.0/24")
+ return nets+suffixes
+def internet_networks():
+ try:return clean_networks(json.loads((DATA/"internet-networks.json").read_text()))
+ except (FileNotFoundError,ValueError):return []
+def internet_payload():
+ """Ohne vorgegebene Netze bleibt es bei der reinen Domainliste, die auch ältere Clients verstehen."""
+ networks=internet_networks()
+ return {"domains":internet_whitelist(),"networks":networks} if networks else internet_whitelist()
+def internet_error(error):
+ return "Client veraltet: install-maintenance-client.sh erneut ausführen" if error=="Whitelist ungültig" else error
+def save_setting(filename,value):
+ DATA.mkdir(parents=True,exist_ok=True);tmp=DATA/f"{filename}.{uuid.uuid4().hex}";tmp.write_text(json.dumps(value));tmp.replace(DATA/filename)
 def internet_apply(devices,action):
- data=json.dumps(internet_whitelist()).encode() if action=="internet-on" else None
+ data=json.dumps(internet_payload()).encode() if action=="internet-on" else None
  def one(x):
   try:
    r=maint_ssh(x["host"],action,data)
-   return {"id":x["id"],"name":x["name"],"ok":bool(r.get("ok")),"blocked":r.get("blocked"),"filter_running":r.get("filter_running"),"error":str(r.get("error",""))[:300]}
+   return {"id":x["id"],"name":x["name"],"ok":bool(r.get("ok")),"blocked":r.get("blocked"),"filter_running":r.get("filter_running"),"error":internet_error(str(r.get("error",""))[:300])}
   except Exception as e:
    LOG.warning("Internetsperre %s auf %s fehlgeschlagen: %s",action,x["host"],e);return {"id":x["id"],"name":x["name"],"ok":False,"error":str(e)}
  with ThreadPoolExecutor(max_workers=16) as pool:return list(pool.map(one,devices))
@@ -486,15 +516,15 @@ def internet_set(devices,action,username):
   with con() as c:agent_server.cancel(c,[x["id"] for x in devices])
  if by_ssh and not by_agent:maintenance_config()
  if by_agent and locked is not None:
-  domains=internet_whitelist()
-  with con() as c:commands={x["id"]:agent_server.request_lock(c,x["id"],locked,domains,username) for x in by_agent}
+  payload=internet_payload()
+  with con() as c:commands={x["id"]:agent_server.request_lock(c,x["id"],locked,payload,username) for x in by_agent}
   agent_server.notify();states=agent_server.wait_results(con,commands,INTERNET_WAIT)
  elif by_agent:
   with con() as c:states={s["device_id"]:{**s,"answered":True} for s in agent_server.lock_states(c)}
  for x in by_agent:
   s=states.get(x["id"],{})
   if not s.get("answered"):error=f"Noch keine Rückmeldung; der Auftrag gilt {agent_server.COMMAND_TTL//60} Minuten"
-  elif locked is not None and s.get("error"):error=s["error"]
+  elif locked is not None and s.get("error"):error=internet_error(s["error"])
   elif s.get("blocked") is None or (locked is not None and s["blocked"]!=locked):error="Der Client meldet nicht den erwarteten Zustand"
   else:error=""
   results[x["id"]]={"id":x["id"],"name":x["name"],"ok":not error,"blocked":s.get("blocked"),"filter_running":s.get("filter_running"),"error":error}
@@ -885,14 +915,20 @@ def api(env,start):
    return respond(start,"200 OK",{"now":int(time.time()),"exam":exam_row(row,True)})
   finally:release_exam(row["id"])
  if path=="/api/internet" and method=="GET":
-  protect_read(env)
+  u=protect_read(env)
   with con() as c:able=bool(agent_server.config()) and bool(agent_server.reachable(c,"internet-lock"))
-  return respond(start,"200 OK",{"domains":internet_whitelist(),"ready":able or channel_state(MAINT_CFG)["ready"]})
+  return respond(start,"200 OK",{"domains":internet_whitelist(),"networks":internet_networks(),"editable":u["role"]=="administrator","ready":able or channel_state(MAINT_CFG)["ready"]})
  if path=="/api/internet/whitelist" and method=="POST":
   u=protect(env);domains=clean_domains(d.get("domains"))
-  DATA.mkdir(parents=True,exist_ok=True);tmp=DATA/f"internet-whitelist.{uuid.uuid4().hex}";tmp.write_text(json.dumps(domains));tmp.replace(DATA/"internet-whitelist.json")
+  save_setting("internet-whitelist.json",domains)
   audit(u,"internet_whitelist",[],{"domains":domains})
   return respond(start,"200 OK",{"domains":domains})
+ if path=="/api/internet/networks" and method=="POST":
+  u=protect(env,True);networks=clean_networks(d.get("networks"))
+  save_setting("internet-networks.json",networks)
+  with con() as c:agent_server.refresh_locks(c,internet_payload())
+  audit(u,"internet_netze",[],{"networks":networks})
+  return respond(start,"200 OK",{"networks":networks})
  if path=="/api/internet-lock/status" and method=="GET":
   protect_read(env)
   with con() as c:return respond(start,"200 OK",{"states":agent_server.lock_states(c)})

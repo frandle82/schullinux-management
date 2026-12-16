@@ -112,7 +112,9 @@ In `/etc/schullinux/veyon.json`, danach `systemctl restart schullinux`:
 | A.4 | Client neu starten, später Server-Dienst neu starten | wird ohne Eingriff wieder verbunden (bis 5 Minuten) | |
 | A.5 | „Agent sperren“ | „Agent gesperrt“, Meldungen werden abgelehnt | |
 | A.6 | Am iPad: Geräte aus zwei Räumen wählen, Ansichten wechseln, neu anmelden | Leiste nennt Anzahl und Räume, Auswahl bleibt | |
-| A.7 | Filter eingerichtet: über den Agenten sperren, am Client freigegebene und gesperrte Seite, Schulserver und IPv6 prüfen | wie bei der Sperre über den Wartungskanal; Karte „Internet gesperrt“ | |
-| A.8 | Client neu starten | Sperre besteht, Status wird gemeldet | |
-| A.9 | Client ausschalten, sperren, nach mehr als 2 Minuten einschalten | keine nachträgliche Sperre | |
-| A.10 | Freigeben | Internet wieder erreichbar | |
+| A.7 | Filter eingerichtet: über den Agenten sperren, am Client freigegebene und gesperrte Seite, Schulserver und IPv6 prüfen | wie bei der Sperre über den Wartungskanal; Karte „Internet gesperrt“ | bestanden¹ |
+| A.8 | Client neu starten | Sperre besteht, Status wird gemeldet | bestanden¹ |
+| A.9 | Client ausschalten, sperren, nach mehr als 2 Minuten einschalten | keine nachträgliche Sperre | bestanden¹ |
+| A.10 | Freigeben | Internet wieder erreichbar | bestanden¹ |
+
+¹ Andreas, 16. Dezember 2026, Testserver mit 0.7.0 und ein Xubuntu-Testclient. Der nftables-Kettenname war auf dem Client von Hand korrigiert.
