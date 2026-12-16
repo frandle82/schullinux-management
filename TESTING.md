@@ -1,7 +1,7 @@
 # Testprotokoll v0.6.1
 
-Stand: 15. Dezember 2026. Dieses Dokument beschreibt den Teststatus des
-Stands v0.6.1 (noch nicht veröffentlicht). Die Wartung ist an einem Testclient praktisch bestätigt (siehe docs/CURRENT_STATE.md); die praktische Abnahme von 0.6.1 selbst steht aus.
+Stand: 16. Dezember 2026. Dieses Dokument beschreibt den Teststatus des
+Stands v0.6.1, veröffentlicht am 16. Dezember 2026. Vor der Veröffentlichung wurde genau der getaggte Stand praktisch abgenommen (siehe unten).
 
 ## Automatisiert erfolgreich
 
@@ -43,6 +43,12 @@ Sperren/Entsperren, Nachrichten, Programm-/Webstart, Energieaktionen,
 Dateiverteilung und -sammlung mit mehreren Geräten, großen Dateien und nach
 einem Schülerprofil-Reset. Nginx, TLS, Veyon-Schlüssel und die SQLite-Datenbank
 werden vom Update nicht verändert.
+
+## Praxisabnahme 0.6.1
+
+Stand `c1c570f22cc86d286c5c571e9db8c2386aca3c4a`, abgenommen von Andreas in einer getrennten Instanz auf dem Server (eigene Datenbank, nur localhost, echter Wartungsschlüssel) gegen einen Testclient (Ubuntu 26.04.1). Bestanden: Versionsanzeige, Gerät anlegen, Hinweise in Wartung und Dateien, Status, Updates prüfen mit Doppelklick, Neustart mit Anzeige "Neustart läuft", Sperre während des Neustarts, Rückkehr des Clients, Protokoll. Das Serverupdate auf 0.6.1 ist danach erfolgt.
+
+Nicht Teil dieser Abnahme: die Punkte unter "Erforderliche Praxisabnahme" außerhalb der Wartung (Anmeldung über HTTPS:8443, Veyon-Funktionen, Dateiverteilung und -sammlung, Profil-Reset). Ebenfalls nicht praktisch geprüft: der Hinweis bei leerer `known_hosts` (nur automatischer Test) und `deployment/server/maintenance-add-client.sh` an einem echten Client (nur Attrappen).
 
 ## Installation
 
