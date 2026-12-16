@@ -468,6 +468,61 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(actions, ['live_start', 'live_ende'] * 3)
         self.assertEqual(leftover, 0)
 
+    def open_live(self, username):
+        with app.con() as c:
+            now = int(time.time())
+            c.execute("INSERT INTO live_sessions(id,username,device_id,mode,created_at,renewed_at,answer) VALUES(?,?,1,'ansehen',?,?,'v=0')",
+                      (os.urandom(16).hex(), username, now, now))
+
+    def open_users(self):
+        with app.con() as c:
+            return sorted(r[0] for r in c.execute('SELECT username FROM live_sessions WHERE ended_at IS NULL'))
+
+    def ended(self):
+        with app.con() as c:
+            return c.execute("SELECT COUNT(*) FROM audit WHERE action='live_ende'").fetchone()[0]
+
+    def test_invalidated_logins_end_live_views(self):
+        teacher = self.teacher()
+        with app.con() as c:
+            uid = c.execute("SELECT id FROM users WHERE username='lehrer'").fetchone()[0]
+        self.open_live('lehrer')
+        self.open_live('admin')
+        with patch.object(agent_server, 'notify') as notify:
+            # Rollenwechsel und das eigene Passwort über die Verwaltung beenden keine Anmeldung.
+            self.call(f'/api/users/{uid}', 'PUT', {'role': 'lehrkraft'}, self.admin)
+            self.call('/api/users/1', 'PUT', {'password': 'NeuesAdminPasswort1'}, self.admin)
+            self.assertEqual((self.open_users(), notify.call_count), (['admin', 'lehrer'], 0))
+            self.assertEqual(self.call(f'/api/users/{uid}', 'PUT', {'password': 'NeuesLehrerPasswort1'}, self.admin)[0], '200 OK')
+            self.assertEqual((self.open_users(), notify.call_count, self.ended()), (['admin'], 1, 1))
+            self.open_live('lehrer')
+            own = self.login('lehrer', 'NeuesLehrerPasswort1')
+            status = self.call('/api/me/password', 'POST', {'current_password': 'NeuesLehrerPasswort1',
+                                                            'new_password': 'NochEinPasswort123'}, own)[0]
+            self.assertEqual((status, self.open_users(), notify.call_count, self.ended()), ('200 OK', ['admin'], 2, 2))
+            self.open_live('lehrer')
+            self.assertEqual(self.call(f'/api/users/{uid}', 'DELETE', {}, self.admin)[0], '200 OK')
+            self.assertEqual((self.open_users(), notify.call_count, self.ended()), (['admin'], 3, 3))
+            self.assertEqual(self.call('/api/logout', 'POST', {}, self.admin)[0], '200 OK')
+            self.assertEqual((self.open_users(), notify.call_count, self.ended()), ([], 4, 4))
+
+    def test_live_start_gets_a_longer_deadline_within_the_server_limits(self):
+        session = SourceFileLoader('slmc_session_times', str(ROOT / 'client/schullinux-session-agent')).load_module()
+        # drei Schritte von webrtcbin und das Sammeln der ICE-Kandidaten
+        self.assertLess(3 * session.PATIENCE + 3, client.START_TIMEOUT)
+        self.assertLess(client.START_TIMEOUT, app.LIVE_WAIT)
+        self.assertLess(app.LIVE_WAIT, agent_server.LIVE_ANSWER)
+        timeouts = []
+
+        class Link:
+            def request(self, message, timeout=8):
+                timeouts.append((message['op'], timeout))
+                return {'ok': True, 'streams': []}
+        with patch.object(client, 'LINK', Link()):
+            client.execute({'id': 'a', 'action': 'live-start', 'offer': 'v=0'})
+        client.SessionLink.sync(Link(), [])
+        self.assertEqual(timeouts, [('start', client.START_TIMEOUT), ('sync', 8)])
+
     def test_live_view_stops_without_renewal_and_reports_failures(self):
         running = self.live_setup()
         for bad in ('', 'x', self.OFFER + 'm=audio 9 RTP 0\r\n', 'v=0\r\n' + 'a' * 30000):

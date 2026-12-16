@@ -5,8 +5,12 @@ Läuft als root, greift auf Dateien aber nur mit den Rechten des jeweiligen
 Kontos zu: gelesen wird als Eigentümer der Quelle, geschrieben als Eigentümer
 des Ziels. Ein untergeschobener Link erreicht so nichts, was dieses Konto nicht
 ohnehin darf.
+
+Mit --zurueckholen ORDNER kommen beim Profilreset gesicherte Abgaben wieder in
+den Austauschordner; gelesen wird als root aus der nur für root erreichbaren
+Sicherung, geschrieben als Transferkonto, ohne je etwas zu überschreiben.
 """
-import contextlib, errno, fcntl, os, pwd, secrets, stat, sys
+import contextlib, errno, fcntl, os, pwd, re, secrets, stat, sys, unicodedata
 
 LOCK_DIR = "/run/schullinux-transfer"
 UNTERRICHT = "/srv/schullinux-transfer/unterricht"
@@ -17,6 +21,11 @@ MAX_FILE = 100 * 1024 * 1024
 MAX_ABGABE_FILES = 200
 MAX_ABGABE_TOTAL = 500 * 1024 * 1024
 MIN_FREE = 1024 * 1024 * 1024
+BACKUPS = "/var/lib/schulprofil/abgaben"
+BACKUP_NAME = re.compile(r"[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9]{6}")
+# Zurückgeholte Abgaben haben eigene Mengengrenzen und verdrängen keine neuen.
+RESTORED = re.compile("frueher-" + BACKUP_NAME.pattern + "_")
+MAX_DEPTH = 20
 
 
 def warn(message):
@@ -55,8 +64,11 @@ def directory(path):
         raise
 
 
-def publish(inp, st, name, target_dir):
-    """Neue Datei schreiben und atomar umbenennen. False, wenn die Quelle sich änderte."""
+def publish(inp, st, name, target_dir, replace=True):
+    """Neue Datei schreiben und atomar umbenennen. False, wenn die Quelle sich änderte.
+
+    Ohne replace wird nie überschrieben (FileExistsError).
+    """
     tmp = ".sync-" + secrets.token_hex(16)
     out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=target_dir)
     try:
@@ -72,7 +84,8 @@ def publish(inp, st, name, target_dir):
             if remaining or (after.st_size, after.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
                 return False
             os.fchmod(target.fileno(), 0o640)
-        os.replace(tmp, name, src_dir_fd=target_dir, dst_dir_fd=target_dir)
+        move = os.replace if replace else os.link
+        move(tmp, name, src_dir_fd=target_dir, dst_dir_fd=target_dir)
         return True
     finally:
         with contextlib.suppress(FileNotFoundError):
@@ -101,15 +114,16 @@ def copy_entries(a, b, src, reader, writer, max_files, max_total):
     # Die Grenzen gelten für den Zielbestand, nicht je Lauf: Umbenennen in der
     # Quelle darf das Ziel nicht unbegrenzt wachsen lassen.
     sizes = {}
-    if max_files is not None or max_total is not None:
+    limited = max_files is not None or max_total is not None
+    if limited:
         with as_user(writer):
-            for name in os.listdir(b):
-                info = os.stat(name, dir_fd=b, follow_symlinks=False)
-                if stat.S_ISREG(info.st_mode) and not name.startswith("."):
-                    sizes[name] = info.st_size
+            sizes = present(b, lambda name: not name.startswith(".") and not RESTORED.match(name))
     for name in names:
         if name.startswith("."):
             continue
+        if limited and RESTORED.match(name):
+            warn(f"{src}: {name!r} beginnt wie eine zurückgeholte Abgabe und wird nicht übertragen")
+            continue  # kein Fehlerstatus: sonst verdeckt ein Schüler echte Fehler im Journal
         try:
             with as_user(reader):
                 fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=a)
@@ -145,6 +159,135 @@ def copy_entries(a, b, src, reader, writer, max_files, max_total):
     return ok
 
 
+def present(fd, wanted):
+    """Größen der regulären Dateien eines Verzeichnisses, deren Name passt."""
+    sizes = {}
+    for name in os.listdir(fd):
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if stat.S_ISREG(info.st_mode) and wanted(name):
+            sizes[name] = info.st_size
+    return sizes
+
+
+def restored_name(folder, name, number=1):
+    """Name, den der Server annimmt: höchstens 120 Zeichen, nur unbedenkliche."""
+    name = unicodedata.normalize("NFC", name)
+    name = "".join(c if c.isalpha() or c in "0123456789 ._-()+," else "_" for c in name)
+    while RESTORED.match(name):
+        name = name[RESTORED.match(name).end():]
+    stem, ext = os.path.splitext(name)
+    if len(ext) > 16:
+        stem, ext = name, ""
+    prefix = f"frueher-{folder}_"
+    if number > 1:
+        ext = f"_{number}{ext}"
+    # Auch die Byte-Grenze der Dateisysteme einhalten (Server stellt die Geräte-ID voran).
+    while stem and (len(prefix + stem + ext) > 120 or len((prefix + stem + ext).encode()) > 230):
+        stem = stem[:-1]
+    return (prefix + stem + ext).rstrip(" ")
+
+
+def backup_files(fd, names, depth=0):
+    """(Verzeichnis, Name) aller regulären Dateien, ohne Links zu folgen."""
+    for name in names:
+        try:
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
+            yield fd, name
+        elif stat.S_ISDIR(info.st_mode):
+            if depth >= MAX_DEPTH:
+                warn("Sehr tief verschachtelte Ordner werden nicht zurückgeholt")
+                continue
+            child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            try:
+                visible = sorted(n for n in os.listdir(child) if not n.startswith("."))
+                yield from backup_files(child, visible, depth + 1)
+            finally:
+                os.close(child)
+
+
+def same_content(inp, name, target_dir):
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=target_dir)
+    except OSError:
+        return False
+    with os.fdopen(fd, "rb") as other:
+        a, b = os.fstat(inp.fileno()), os.fstat(other.fileno())
+        if not stat.S_ISREG(b.st_mode) or a.st_size != b.st_size:
+            return False
+        inp.seek(0)
+        while True:
+            chunk = inp.read(1048576)
+            if chunk != other.read(1048576):
+                return False
+            if not chunk:
+                return True
+
+
+def restore(source, folder, dst, writer):
+    """Gesicherte Abgaben flach in den Austauschordner legen. False, wenn etwas fehlt."""
+    a = directory(source)
+    try:
+        with as_user(writer):
+            b = directory(dst)
+        try:
+            return restore_entries(a, b, folder, writer)
+        finally:
+            os.close(b)
+    finally:
+        os.close(a)
+
+
+def restore_entries(a, b, folder, writer):
+    ok, done, there = True, 0, 0
+    with as_user(writer):
+        sizes = present(b, RESTORED.match)
+    for parent, name in backup_files(a, ("home", "austausch")):
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
+            with os.fdopen(fd, "rb") as inp:
+                st = os.fstat(inp.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                    continue
+                if st.st_size > MAX_FILE:
+                    warn(f"{name!r} ist zu groß und wird nicht zurückgeholt")
+                    ok = False
+                    continue
+                with as_user(writer):
+                    for number in range(1, 1000):
+                        target = restored_name(folder, name, number)
+                        try:
+                            os.stat(target, dir_fd=b, follow_symlinks=False)
+                        except FileNotFoundError:
+                            break
+                        if same_content(inp, target, b):
+                            target = None
+                            break
+                    if target is None:
+                        there += 1
+                        continue
+                    space = os.fstatvfs(b)
+                    if (len(sizes) >= MAX_ABGABE_FILES or sum(sizes.values()) + st.st_size > MAX_ABGABE_TOTAL
+                            or space.f_bavail * space.f_frsize - st.st_size < MIN_FREE):
+                        warn(f"Mengengrenze oder zu wenig Speicher: {name!r} wird nicht zurückgeholt")
+                        ok = False
+                        continue
+                    inp.seek(0)
+                    if publish(inp, st, target, b, replace=False):
+                        sizes[target] = st.st_size
+                        done += 1
+                    else:
+                        warn(f"{name!r} wurde während der Übertragung geändert")
+                        ok = False
+        except OSError as error:
+            warn(f"{name!r} nicht zurückgeholt: {error.strerror}")
+            ok = False
+    print(f"{done} Dateien zurückgeholt, {there} waren bereits vorhanden")
+    return ok
+
+
 def sync(teacher_src, home, submit_dst, student, transfer):
     """Beide Richtungen unabhängig voneinander abarbeiten."""
     jobs = (
@@ -162,14 +305,23 @@ def sync(teacher_src, home, submit_dst, student, transfer):
     return ok
 
 
-def main():
+def main(argv):
+    if argv and not (len(argv) == 2 and argv[0] == "--zurueckholen" and BACKUP_NAME.fullmatch(argv[1])):
+        warn("Aufruf: schullinux-transfer-sync [--zurueckholen ORDNER]")
+        return 2
     # Nur root darf die Sperre erreichen; sonst könnte ein Konto sie dauerhaft halten.
     os.makedirs(LOCK_DIR, mode=0o700, exist_ok=True)
     with open(LOCK_DIR + "/lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if argv:
+            try:
+                return 0 if restore(f"{BACKUPS}/{argv[1]}", argv[1], ABGABE, pwd.getpwnam("slmc-transfer")) else 1
+            except (OSError, KeyError) as error:
+                warn(f"Zurückholen nicht möglich: {error}")
+                return 1
         return 0 if sync(UNTERRICHT, HOME, ABGABE, pwd.getpwnam("schueler"),
                          pwd.getpwnam("slmc-transfer")) else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv[1:]))

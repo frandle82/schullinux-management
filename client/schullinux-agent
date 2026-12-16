@@ -8,7 +8,9 @@ import argparse, hashlib, hmac, http.client, json, os, pwd, re, select, socket, 
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION, PROTOCOL = "0.3.0", 1
+VERSION, PROTOCOL = "0.3.1", 1
+# Der Sitzungs-Agent darf zum Aushandeln etwa 12 s brauchen; der Server wartet 17 s (LIVE_WAIT).
+START_TIMEOUT = 15
 SESSION_SOCKET = os.getenv("SCHULLINUX_SESSION_SOCKET", "/run/schullinux-agent/session.sock")
 STUDENT = "schueler"
 HELPER = os.getenv("SCHULLINUX_HELPER_SOCKET", "/run/schullinux-helper.sock")
@@ -185,7 +187,8 @@ def helper(request):
 def execute(command):
     action = command.get("action")
     if action == "live-start":
-        answer = LINK.request({"op": "start", "session": command.get("id"), "offer": command.get("offer")}) if LINK else None
+        answer = LINK.request({"op": "start", "session": command.get("id"), "offer": command.get("offer")},
+                              START_TIMEOUT) if LINK else None
         if not answer:
             return {"id": str(command.get("id")), "ok": False, "error": "Keine Schülersitzung angemeldet"}
         return {"id": str(command.get("id")), "ok": answer.get("ok") is True, "answer": str(answer.get("answer", "")),

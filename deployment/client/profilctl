@@ -4,36 +4,234 @@ set -Eeuo pipefail
 u=schueler
 h=/home/schueler
 m=/opt/schule/musterprofil
+# Gesicherte Abgaben: nur für root. Namen wie 20261216T080000Z-Ab12Cd (UTC).
+backups=/var/lib/schulprofil/abgaben
+name_re='^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9]{6}$'
+aufbewahrung=$((14*86400))
+# Grenzen der Sicherung: Schüler dürfen die Platte nicht über "Abgaben" füllen.
+max_sicherung=$((1024*1024*1024))
+max_dateien=2000
+max_gesamt_kb=$((5*1024*1024))
+# Eine Systemzeit vor diesem Datum (01.12.2026) ist sicher falsch.
+zeit_min=1796083200
 [[ $(getent passwd "$u" | cut -d: -f6) == "$h" && -d "$h" && ! -L "$h" && -d "$m" && ! -L "$m" ]]
+
+die() { echo "$*" >&2; exit 1; }
+
+sperren() {
+ # Sperre in einem nur für root erreichbaren Verzeichnis, wie schullinux-transfer-sync.
+ # Vor jeder Prozessprüfung: ein laufender Abgleich arbeitet mit der Kennung des Schülers.
+ install -d -m 700 /run/schullinux-transfer
+ exec 9>/run/schullinux-transfer/lock
+ flock -x 9
+}
+
+laeuft() {
+ local art rc
+ for art in -u -U; do
+  rc=0; pgrep "$art" "$u" >/dev/null || rc=$?
+  case $rc in 0) return 0;; 1) ;; *) die 'Prozesse nicht prüfbar';; esac
+ done
+ return 1
+}
+
+angemeldet() {
+ # Beim Booten läuft logind noch nicht (Reihenfolge in schulprofil.service): keine Sitzung möglich.
+ systemctl is-active --quiet systemd-logind.service || return 1
+ local liste nr uid rest eigene zustand art
+ eigene=$(getent passwd "$u" | cut -d: -f3)
+ liste=$(loginctl list-sessions --no-legend) || die 'Sitzungen nicht prüfbar'
+ while read -r nr uid rest; do
+  [[ -n $nr && $uid == "$eigene" ]] || continue
+  zustand=$(loginctl show-session "$nr" -p State --value </dev/null) || continue
+  art=$(loginctl show-session "$nr" -p Class --value </dev/null) || continue
+  # "closing" sind Reste einer beendeten Anmeldung.
+  [[ $zustand == closing || $art != user* ]] || return 0
+ done <<<"$liste"
+ return 1
+}
+
+verweigern() { # erlaubnisliste sperrliste anlegen(0/1)
+ local erlaubt=$1 gesperrt=$2 rest
+ if [[ -f $erlaubt ]]; then
+  # Mit Erlaubnisliste zählt die Sperrliste nicht.
+  if grep -qxF "$u" "$erlaubt"; then
+   rest=$(grep -vxF "$u" "$erlaubt") || [[ $? == 1 ]]
+   if [[ -n $rest ]]; then printf '%s\n' "$rest" >"$erlaubt"; else : >"$erlaubt"; fi
+  fi
+ elif [[ -f $gesperrt ]]; then
+  if ! grep -qxF "$u" "$gesperrt"; then
+   [[ -z $(tail -c1 "$gesperrt") ]] || echo >>"$gesperrt"
+   echo "$u" >>"$gesperrt"
+  fi
+ elif [[ $3 == 1 ]]; then
+  echo "$u" >"$gesperrt"; chmod 644 "$gesperrt"
+ fi
+}
+
+zeitauftraege_entfernen() {
+ local d
+ verweigern /etc/cron.allow /etc/cron.deny 1
+ # Ohne at.allow und at.deny darf nur root; eine neue at.deny würde alle anderen freischalten.
+ verweigern /etc/at.allow /etc/at.deny 0
+ rm -f "/var/spool/cron/crontabs/$u" "/var/lib/systemd/linger/$u"
+ for d in /var/spool/cron/atjobs /var/spool/cron/atspool; do
+  [[ ! -d $d ]] || find "$d" -mindepth 1 -maxdepth 1 -user "$u" -delete
+ done
+}
+
+prozesse_beenden() {
+ local uid signal i
+ uid=$(getent passwd "$u" | cut -d: -f3)
+ systemctl stop "user@$uid.service" "user-$uid.slice" || true
+ for signal in TERM KILL; do
+  laeuft || return 0
+  pkill "-$signal" -u "$u" || true
+  pkill "-$signal" -U "$u" || true
+  for i in 1 2 3 4 5 6 7 8 9 10; do laeuft || return 0; sleep 0.5; done
+ done
+ ! laeuft || die 'Schülerprozesse lassen sich nicht beenden; Profil nicht zurückgesetzt'
+}
+
+keine_mounts() {
+ local ziele
+ ziele=$(findmnt -rn -o TARGET)
+ ! grep -qE "^$h(/|\$)" <<<"$ziele" || die 'Eingehängte Dateisysteme im Home'
+}
+
+anzahl() { { find "$1" -type f ! -path "$1/gesehen" 2>/dev/null || true; } | wc -l | tr -d ' '; }
+
+# Löscht Sicherungen nach 14 Tagen. Gegen eine falsch gestellte Uhr führt jede Sicherung in
+# "gesehen" die Zeitpunkte der Resets: gelöscht wird erst, wenn Resets sie an mindestens drei
+# verschiedenen Tagen gesehen haben und der früheste glaubwürdige Zeitpunkt 14 Tage zurückliegt.
+aufraeumen() {
+ local jetzt d n
+ jetzt=$(date +%s)
+ if (( jetzt < zeit_min )); then echo 'Systemzeit unplausibel: keine Sicherung gelöscht' >&2; return 0; fi
+ for d in "$backups"/*; do
+  [[ -d $d && ! -L $d && ${d##*/} =~ $name_re ]] || continue
+  echo "$jetzt" >>"$d/gesehen" || { echo "Warnung: ${d##*/} nicht fortschreibbar" >&2; continue; }
+  awk -v jetzt="$jetzt" -v min="$zeit_min" -v dauer="$aufbewahrung" '
+   /^[0-9]+$/ && $1+0>=min && $1+0<=jetzt { tag[int($1/86400)]=1; if (!erst || $1+0<erst) erst=$1+0 }
+   END { for (t in tag) n++; exit !(n>=3 && jetzt-erst>dauer) }' "$d/gesehen" || continue
+  n=$(anzahl "$d")
+  if rm -rf -- "$d" 2>/dev/null; then echo "Abgaben-Sicherung nach 14 Tagen gelöscht: ${d##*/} ($n Dateien)"
+  else echo "Warnung: ${d##*/} nicht vollständig gelöscht" >&2; fi
+ done
+}
+
+# Verschiebt noch vorhandene Abgaben in eine neue Sicherung. Nur Umbenennen: keine Kopie
+# über Pfade, die der Schüler bestimmt, und keinem Link folgen. Scheitert etwas, endet der Reset.
+abgaben_sichern() {
+ local fehler='Abgaben nicht gesichert; Profil nicht zurückgesetzt, nichts gelöscht'
+ local austausch=/srv/schullinux-transfer/abgabe eigene='' geholt='' inhalt ziel
+ if [[ -L $h/Abgabe ]]; then
+  echo 'Warnung: ~/Abgabe ist ein Link und wird nicht gesichert' >&2
+ elif [[ -e $h/Abgabe ]]; then
+  inhalt=$(find "$h/Abgabe" ! -type d -print -quit) || die "$fehler"
+  [[ -z $inhalt ]] || eigene=$h/Abgabe
+ fi
+ # Ohne Dateitransfer gibt es den Austauschordner nicht.
+ if [[ -d $austausch && ! -L $austausch ]]; then
+  inhalt=$(find "$austausch" -mindepth 1 ! -type d -print -quit) || die "$fehler"
+  [[ -z $inhalt ]] || geholt=$austausch
+ fi
+ [[ -n $eigene$geholt ]] || return 0
+ install -d -m 700 /var/lib/schulprofil "$backups" || die "$fehler"
+ ziel=$(mktemp -d "$backups/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX") || die "$fehler"
+ date +%s >"$ziel/gesehen" || die "$fehler"
+ python3 -I - "$eigene" "$geholt" "$ziel" "$max_sicherung" "$max_dateien" <<'PY' || die "$fehler"
+import os, sys
+eigene, geholt, ziel = sys.argv[1:4]
+grenze, anzahl = int(sys.argv[4]), int(sys.argv[5])
+# Erst alles prüfen, dann verschieben: kein halber Stand bei getrennten Dateisystemen.
+if any(q and os.lstat(q).st_dev != os.stat(ziel).st_dev for q in (eigene, geholt)):
+    sys.exit("Abgaben liegen auf einem anderen Dateisystem als die Sicherung")
+# os.rename kopiert nie; über Dateisystemgrenzen scheitert es.
+if eigene:
+    os.rename(eigene, ziel + "/home")
+if geholt:
+    os.mkdir(ziel + "/austausch", 0o700)
+    for name in os.listdir(geholt):
+        os.rename(os.path.join(geholt, name), os.path.join(ziel, "austausch", name))
+# Über der Grenze: flach liegende und kleine Dateien bleiben, der Rest wird gemeldet und entfernt.
+gefunden = []
+for ordner, unter, namen in os.walk(ziel):
+    links = [n for n in unter if os.path.islink(os.path.join(ordner, n))]
+    for name in namen + links:
+        pfad = os.path.join(ordner, name)
+        if pfad != ziel + "/gesehen":
+            gefunden.append((pfad.count(os.sep), os.lstat(pfad).st_size, pfad))
+summe = behalten = verworfen = 0
+for _, groesse, pfad in sorted(gefunden):
+    if behalten < anzahl and summe + groesse <= grenze:
+        summe, behalten = summe + groesse, behalten + 1
+    else:
+        os.unlink(pfad)
+        verworfen += 1
+if verworfen:
+    print(f"Warnung: Mengengrenze der Sicherung, {verworfen} Dateien wurden nicht gesichert", file=sys.stderr)
+PY
+ echo "Abgaben gesichert: ${ziel##*/} ($(anzahl "$ziel") Dateien)"
+ begrenzen "$ziel"
+}
+
+# Alle Sicherungen zusammen: die ältesten weichen, die eben angelegte nie.
+begrenzen() {
+ local d kb
+ for d in "$backups"/*; do
+  kb=$(du -sk "$backups" | cut -f1)
+  (( kb > max_gesamt_kb )) || return 0
+  [[ -d $d && ! -L $d && ${d##*/} =~ $name_re && $d != "$1" ]] || continue
+  if rm -rf -- "$d" 2>/dev/null; then echo "Warnung: Sicherungen zu groß, älteste gelöscht: ${d##*/}"; fi
+ done
+}
+
 case ${1:-} in
- sichern|reset)
- [[ $(findmnt -n -o FSTYPE /) != overlay ]]
- ! pgrep -u "$u" >/dev/null || { echo 'Schueler abmelden'; exit 1; }
- if findmnt -rn -o TARGET | grep -q "^$h/"; then echo 'Eingehängte Dateisysteme im Home'; exit 1; fi
- if [[ $1 == sichern ]]; then
+ sichern)
+  sperren
+  [[ $(findmnt -n -o FSTYPE /) != overlay ]]
+  ! laeuft || die 'Schueler abmelden'
+  keine_mounts
   rm -f /opt/schule/profil-bereit
   rsync -ax --delete --delete-excluded --exclude='/.cache/' --exclude='/.local/share/Trash/' --exclude='/.ssh/' --exclude='/.gnupg/' --exclude='/.local/share/keyrings/' --exclude='/Downloads/' --exclude='/Abgabe/' --exclude='/Unterricht/' --exclude='/.Xauthority' --exclude='/.ICEauthority' "$h/" "$m/"
-  touch /opt/schule/profil-bereit
- else
+  touch /opt/schule/profil-bereit;;
+ reset)
+  # Serialize reset and synchronization; local exchange cache must not leak into the next session.
+  sperren
+  [[ $(findmnt -n -o FSTYPE /) != overlay ]]
   [[ -f /opt/schule/profil-bereit ]]
-  # Serialize reset and synchronization. Preserve collected submissions on server
-  # before reset; local exchange cache must not leak into the next session.
-  # Sperre in einem nur für root erreichbaren Verzeichnis, wie schullinux-transfer-sync.
-  install -d -m 700 /run/schullinux-transfer
-  exec 9>/run/schullinux-transfer/lock
-  flock -x 9
-  for d in /srv/schullinux-transfer/unterricht /srv/schullinux-transfer/abgabe; do
-   if [[ -d "$d" && ! -L "$d" ]]; then
-    runuser -u slmc-transfer -- find "$d" -mindepth 1 -maxdepth 1 -type f -delete
-   fi
-  done
+  ! angemeldet || die 'Schueler abmelden'
+  zeitauftraege_entfernen
+  prozesse_beenden
+  keine_mounts
+  aufraeumen
+  abgaben_sichern
+  d=/srv/schullinux-transfer/unterricht
+  if [[ -d "$d" && ! -L "$d" ]]; then
+   runuser -u slmc-transfer -- find "$d" -mindepth 1 -maxdepth 1 -type f -delete
+  fi
   rsync -ax --delete --chown="$u:$(id -gn "$u")" "$m/" "$h/"
   chown "$u:$(id -gn "$u")" "$h"; chmod 700 "$h"
-  install -d -o "$u" -g "$(id -gn "$u")" -m 700 "$h/Unterricht" "$h/Abgabe"
- fi;;
+  install -d -o "$u" -g "$(id -gn "$u")" -m 700 "$h/Unterricht" "$h/Abgabe";;
+ abgaben)
+  gefunden=''
+  for d in "$backups"/*; do
+   [[ -d $d && ! -L $d && ${d##*/} =~ $name_re ]] || continue
+   echo "${d##*/}  $(anzahl "$d") Dateien"; gefunden=1
+  done
+  [[ -n $gefunden ]] || echo 'Keine gesicherten Abgaben';;
+ zurueckholen)
+  d=${2:-}
+  [[ $d =~ $name_re && -d $backups/$d && ! -L $backups/$d ]] || die 'Unbekannte Sicherung (Liste: schulprofil abgaben)'
+  s=/usr/local/libexec/schullinux-transfer-sync
+  [[ -x $s ]] || die "Dateitransfer nicht installiert; die Sicherung liegt unter $backups/$d"
+  grep -q -- '--zurueckholen' "$s" || die 'Zuerst den Transfer-Installer erneut ausführen'
+  # Die Sperre nimmt das Abgleichprogramm selbst.
+  "$s" --zurueckholen "$d";;
  an) [[ -f /opt/schule/profil-bereit ]]; touch /etc/schulprofil-aktiv;;
  aus) rm -f /etc/schulprofil-aktiv;;
  boot) [[ ! -f /etc/schulprofil-aktiv ]] || exec "$0" reset;;
  status) if [[ -f /etc/schulprofil-aktiv ]]; then echo aktiv; else echo inaktiv; fi; systemctl status schulprofil.service --no-pager || true;;
- *) echo 'schulprofil {sichern|reset|an|aus|status}'; exit 2;;
+ *) echo 'schulprofil {sichern|reset|an|aus|status|abgaben|zurueckholen ORDNER}'; exit 2;;
 esac

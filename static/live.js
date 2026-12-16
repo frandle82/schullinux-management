@@ -1,8 +1,17 @@
 "use strict";
 // Live-Einzelansicht über den Agenten (WebRTC). Fällt auf das Standbild über Veyon zurück.
-let liveVideo = null;
-const LIVE_TRIES = 3;
+let liveVideo = null, liveRetry = null;
+const LIVE_TRIES = 3;         // Versuche hintereinander ohne Bild, dann Standbild
+const LIVE_OFFLINE_TRIES = 8; // Angebote, die den Server nicht erreichen (kurzer WLAN-Ausfall)
+const LIVE_GRACE = 5000;      // So lange darf sich eine unterbrochene Verbindung selbst erholen
 let liveDiagnosis = "";
+
+// Anfrage mit Frist: Bei weggebrochenem WLAN kann ein Abruf sonst beliebig lange hängen.
+function liveApi(path, options, limit) {
+  const control = new AbortController(), timer = setTimeout(() => control.abort(), limit);
+  return api(path, { ...options, signal: control.signal }).finally(() => clearTimeout(timer));
+}
+const liveRenew = id => liveApi("/api/live-sessions/" + id, { method: "POST", body: "{}" }, 10000);
 
 // Was der Browser beim Fehlschlag getan hat: ohne diese Zahlen ist er von außen nicht zu erkennen.
 async function liveStats(pc) {
@@ -25,11 +34,17 @@ function liveViaAgent(d) {
 function stopLive() {
   const live = liveVideo;
   liveVideo = null;
+  clearTimeout(liveRetry);
   if (live) {
-    clearTimeout(live.timeout); clearInterval(live.renewal); live.pc.close();
+    clearTimeout(live.timeout); clearTimeout(live.grace); clearInterval(live.renewal); live.pc.close();
     if (live.id) api("/api/live-sessions/" + live.id, { method: "DELETE", keepalive: true }).catch(() => {});
   }
   $("#live-video").srcObject = null;
+}
+
+function endLive(reason) {
+  stopLive();
+  $("#live-error").textContent = reason + " Zum Fortsetzen neu öffnen.";
 }
 
 function showLiveVideo(video) {
@@ -37,20 +52,41 @@ function showLiveVideo(video) {
   $("#live-image").classList.toggle("hidden", video);
 }
 
-async function startLive(d, attempt = 1) {
-  if (attempt === 1) liveDiagnosis = "";
+async function startLive(d, attempt = 1, offline = 0) {
+  if (attempt === 1 && !offline) liveDiagnosis = "";
   stopLive();
-  const live = liveVideo = { pc: new RTCPeerConnection() };
+  const live = liveVideo = { pc: new RTCPeerConnection(), attempt, misses: 0 };
+  // Neuer Aufbau nach einer Pause; stopLive bricht auch diese Pause ab.
+  const retry = (reason, delay, ...next) => {
+    stopLive();
+    $("#live-error").textContent = reason + " Neuer Versuch …";
+    liveRetry = setTimeout(() => { if (liveDevice === d && !liveVideo && $("#live-dialog").open) startLive(d, ...next); }, delay);
+  };
+  const giveUp = reason => {
+    stopLive();
+    showLiveVideo(false);
+    liveStills(reason + " Es wird das Standbild über Veyon angezeigt.");
+  };
   const fail = reason => {
     if (liveVideo !== live) return;
-    stopLive();
-    if (attempt < LIVE_TRIES) {
-      $("#live-error").textContent = reason + " Neuer Versuch …";
-      setTimeout(() => { if (liveDevice === d && !liveVideo && $("#live-dialog").open) startLive(d, attempt + 1); }, attempt * 2000);
-    } else {
-      showLiveVideo(false);
-      liveStills(reason + " Es wird das Standbild über Veyon angezeigt.");
-    }
+    if (live.attempt < LIVE_TRIES) retry(reason, Math.max(1, live.attempt) * 2000, live.attempt + 1);
+    else giveUp(reason);
+  };
+  const unreachable = () => {
+    if (liveVideo !== live) return;
+    const reason = "Server nicht erreichbar.";
+    if (offline < LIVE_OFFLINE_TRIES) retry(reason, 3000, live.attempt, offline + 1);
+    else giveUp(reason);
+  };
+  // Vor jedem Neuaufbau nachsehen, ob die Sitzung noch gilt: Bei 404 wurde sie beendet oder durch
+  // eine andere ersetzt. Dann nicht neu aufbauen, sonst verdrängen sich zwei Ansichten gegenseitig.
+  const lost = async reason => {
+    if (liveVideo !== live || live.checking) return;
+    live.checking = true;
+    try { if (live.id) await liveRenew(live.id); }
+    catch (e) { if ([401, 404].includes(e.status) && liveVideo === live) return endLive(e.message + "."); }
+    live.checking = false;
+    if (live.pc.connectionState !== "connected") fail(reason);
   };
   showLiveVideo(true);
   $("#live-error").textContent = "Verbindung wird aufgebaut …";
@@ -59,8 +95,15 @@ async function startLive(d, attempt = 1) {
     pc.ontrack = e => { $("#live-video").srcObject = e.streams[0] || new MediaStream([e.track]); };
     pc.onconnectionstatechange = () => {
       if (liveVideo !== live || live.pc !== pc) return;
-      if (pc.connectionState === "connected") { clearTimeout(live.timeout); $("#live-error").textContent = liveDiagnosis; }
-      if (pc.connectionState === "failed") fail("Die Verbindung zum Gerät ist abgebrochen.");
+      const broken = "Die Verbindung zum Gerät ist abgebrochen.";
+      if (pc.connectionState === "connected") {
+        clearTimeout(live.timeout); clearTimeout(live.grace); live.grace = null;
+        live.attempt = 0; // Ein späterer Abbruch beginnt wieder beim ersten Versuch.
+        $("#live-error").textContent = liveDiagnosis;
+      } else if (pc.connectionState === "disconnected" && !live.grace) {
+        $("#live-error").textContent = "Verbindung unterbrochen. Das Bild steht gerade still.";
+        live.grace = setTimeout(() => { live.grace = null; lost(broken); }, LIVE_GRACE);
+      } else if (pc.connectionState === "failed") lost(broken);
     };
     await pc.setLocalDescription(await pc.createOffer());
     await new Promise(done => {
@@ -77,19 +120,24 @@ async function startLive(d, attempt = 1) {
       await prepare(live.pc);
     }
     if (liveVideo !== live) return;
-    const r = await api("/api/live-sessions", { method: "POST", body: JSON.stringify({ device_id: Number(d.id), offer: live.pc.localDescription.sdp }) });
+    let r;
+    try {
+      // Frist über der des Servers (17 s), damit dessen Fehlermeldung noch ankommt.
+      r = await liveApi("/api/live-sessions", { method: "POST", body: JSON.stringify({ device_id: Number(d.id), offer: live.pc.localDescription.sdp }) }, 25000);
+    } catch (e) { return e.status ? fail(e.message + ".") : unreachable(); }
     // Inzwischen geschlossen: die eben angelegte Sitzung sofort wieder beenden.
     if (liveVideo !== live) return void api("/api/live-sessions/" + r.id, { method: "DELETE" }).catch(() => {});
     live.id = r.id;
     live.timeout = setTimeout(async () => {
       if (liveVideo !== live) return;
       liveDiagnosis = "Versuch " + attempt + " ohne Bild: " + await liveStats(live.pc);
-      fail("Kein Bild vom Gerät (Netz oder Firewall prüfen).");
+      lost("Kein Bild vom Gerät (Netz oder Firewall prüfen).");
     }, 10000);
-    live.renewal = setInterval(() => api("/api/live-sessions/" + r.id, { method: "POST", body: "{}" }).catch(e => {
+    live.renewal = setInterval(() => liveRenew(r.id).then(() => { live.misses = 0; }, e => {
       if (liveVideo !== live) return;
-      stopLive();
-      $("#live-error").textContent = e.message + ". Zum Fortsetzen neu öffnen.";
+      // 404 ist endgültig. Ein einzelner Aussetzer nicht: Der Server hält die Sitzung 45 s.
+      if ([401, 404].includes(e.status)) endLive(e.message + ".");
+      else if (++live.misses >= 2) endLive(e.status ? e.message + "." : "Verbindung zum Server verloren.");
     }), r.renew_after * 1000);
     await live.pc.setRemoteDescription({ type: "answer", sdp: r.answer });
   } catch (e) { fail(e.message + "."); }

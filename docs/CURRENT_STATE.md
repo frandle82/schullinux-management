@@ -1,6 +1,10 @@
 # Aktueller Stand
 
-Veröffentlicht ist **0.6.1** (16. Dezember 2026, Tag `v0.6.1` auf `c1c570f`, auf dem Server eingespielt, keine Migration). `main` enthält danach weitere, noch **nicht veröffentlichte und nicht praktisch geprüfte** Änderungen (CHANGELOG.md, „Unveröffentlicht“).
+**In Arbeit: 0.9.2** (Branch `feat/v0.9.2-stabilisierung`, nicht veröffentlicht, nicht auf echten Geräten geprüft). Aufgaben: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), Änderungen: CHANGELOG.md.
+
+Die folgenden Absätze beschreiben ältere Stände; maßgeblich für die Versionshistorie ist CHANGELOG.md (dort veröffentlicht bis 0.9.1).
+
+Älterer Stand: Veröffentlicht war **0.6.1** (16. Dezember 2026, Tag `v0.6.1` auf `c1c570f`, auf dem Server eingespielt, keine Migration). `main` enthält danach weitere, noch **nicht veröffentlichte und nicht praktisch geprüfte** Änderungen (CHANGELOG.md, „Unveröffentlicht“).
 
 0.9.1 behebt den Verbindungsaufbau der Live-Ansicht. Praktisch bestätigt (16. Dezember 2026, 0.9.0 mit Testfassung): bewegtes Bild an Mac und iPad, sichtbarer Hinweis, Betrieb mit Internetsperre, 5–8 % CPU am Client.
 
@@ -33,9 +37,9 @@ Ablauf und Ergebnisse gehören in [PRAXISABNAHME.md](PRAXISABNAHME.md).
 - Kein Fehlversuchszähler bei Anmeldung und Passwortwechsel. Passwortprüfungen laufen weiterhin nacheinander.
 
 ## Offen
-- SFTP-Synchronisation abgesichert (unveröffentlicht, nur ohne root auf macOS getestet, unabhängig geprüft); Rechtewechsel noch am echten Client abzunehmen. Installierte Clients laufen bis zur Neuinstallation mit dem alten, angreifbaren Stand.
-- Profilreset (älter, aus der Sicherheitsprüfung): Schülerprozesse aus crontab oder linger können den Boot-Reset blockieren oder gegen die root-Schritte im Home laufen (am Client zu verifizieren).
-- Profilreset löscht noch nicht abgeholte Abgaben ohne Sicherung; Aufbewahrungsregel fehlt.
+- 0.9.2 (SFTP-Abgleich, Profilreset, Abgabensicherung, Liveansicht) am echten Client abnehmen (PRAXISABNAHME.md, P1). Installierte Clients laufen bis zur Neuinstallation mit dem alten, angreifbaren Stand.
+- Restrisiken aus der Sicherheitsprüfung (niedrig): zurückgeholte Abgaben erscheinen beim aktuellen Gerät (Präfix `frueher-` zeigt die Herkunft); die polkit-Sperre gegen linger wirkt erst ab polkit 0.106; Prozesse unter Sub-UIDs werden nur über das Beenden der Benutzer-Slice erfasst.
+- Uploads zum Verteilen erlauben weiterhin keine Umlaute im Dateinamen.
 - `scripts/install.sh` wurde nicht auf einem leeren Server erprobt und installiert das Verzeichnis `client/` nicht (nur `scripts/update.sh` tut das).
 - Keine kryptografische Prüfung der Release-Tags durch den Launcher.
 

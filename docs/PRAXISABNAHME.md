@@ -17,6 +17,24 @@ run python3 manage.py serve --bind 127.0.0.1 --port 8001
 
 Vom Arbeitsplatz: `ssh -L 8001:127.0.0.1:8001 ADMIN@SERVER`, dann `http://127.0.0.1:8001`. Die Testinstanz nutzt dieselbe Veyon-WebAPI wie die laufende Installation; beide zählen auf deren Verbindungsgrenze. Danach beenden und `/tmp/slmc-abnahme` löschen.
 
+## P1. Stabilisierung und Datensicherheit (0.9.2)
+
+Nur an Testgeräten ohne echte Schülerdaten. Vorher je Client: `setup.sh profil`, Transfer-Installer, Agent-Installer erneut ausführen; `systemd-analyze verify /etc/systemd/system/schulprofil.service` und im Boot-Journal nach „ordering cycle“ suchen.
+
+| Nr | Schritt | Erwartet | Ergebnis |
+| --- | --- | --- | --- |
+| P1.1 | Als schueler `crontab` mit `@reboot sleep 999`, einen `at`-Auftrag und `loginctl enable-linger` versuchen; neu starten | enable-linger abgelehnt; LightDM erscheint; kein Prozess des Schülers aus den Aufträgen; `crontab` danach verweigert | |
+| P1.2 | Bei angemeldetem Schüler `sudo schulprofil reset` | Verweigert, nichts verändert | |
+| P1.3 | In `~/Abgabe` „Lösung (1).odt“ und eine Datei in einem Unterordner anlegen, sofort neu starten | `schulprofil abgaben` zeigt die Sicherung; neue Sitzung sieht die Dateien nicht | |
+| P1.4 | `schulprofil zurueckholen ORDNER`, im Dashboard einsammeln | Beide Dateien mit Präfix `frueher-` im ZIP | |
+| P1.5 | Reset bei voller Platte (Test-VM) | Home unverändert, Meldung im Journal, Admin-Anmeldung möglich | |
+| P1.6 | Alte Sicherung (Testuhr) und Resets an drei Tagen | Gelöscht, Journal nennt Ordner und Anzahl | |
+| P1.7 | Abgabe mit `;` im Namen und Datei mit Umlaut einsammeln, auch als Prüfungsende | Umlautdatei im ZIP; die andere wird im Dashboard als nicht eingesammelt genannt | |
+| P1.8 | Abgleich: Link in `~/Abgabe` auf `/etc/shadow`, Datei über 100 MiB | Nichts davon wird übertragen | |
+| P1.9 | Live-Ansicht 10 Minuten am iPad | Bild bleibt, Ende nach 10 Minuten mit Meldung | |
+| P1.10 | Während der Ansicht WLAN 10 s aus: erst iPad, dann Client | Bild kommt ohne Neuöffnen wieder | |
+| P1.11 | Während der Ansicht abmelden | Hinweis am Client verschwindet binnen 5 s | |
+
 ## 1. Live-Bild
 
 | Nr | Schritt | Erwartet | Ergebnis |
