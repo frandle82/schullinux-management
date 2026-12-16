@@ -13,8 +13,12 @@ const kinds = {
   },
   devices: {
     noun: "Gerät", endpoint: "/api/devices",
-    head: ["Name", "Host", "MAC-Adresse", "Raum", "Status"],
-    rows: () => devices.map(d => ({ item: d, name: d.name, cells: [text(d.name), text(d.host), text(d.mac || "–"), text(d.room || "Ohne Raum"), stateOf(d)[1]], mono: [1, 2] })),
+    head: ["Name", "Host", "MAC-Adresse", "Raum", "Status", "Agent"],
+    rows: () => devices.map(d => ({ item: d, name: d.name, cells: [text(d.name), text(d.host), text(d.mac || "–"), text(d.room || "Ohne Raum"), stateOf(d)[1], agentText(d.id)], mono: [1, 2] })),
+    actions: d => agentsEnabled && $("#user-name").textContent.endsWith("administrator") ? [
+      el("button", { type: "button", className: "quiet small", "aria-label": "Agent auf " + d.name + " registrieren", onclick: () => registerAgent(d) }, "Agent registrieren"),
+      ...(agents.get(Number(d.id))?.state && agents.get(Number(d.id)).state !== "gesperrt" ? [el("button", { type: "button", className: "quiet small danger-text", "aria-label": "Agent auf " + d.name + " sperren", onclick: () => revokeAgent(d) }, "Agent sperren")] : [])
+    ] : [],
     fields: item => [
       { name: "name", label: "Name", required: true, maxlength: 80 },
       { name: "host", label: "Hostname oder IP-Adresse", required: true, maxlength: 253, mono: true },
@@ -54,6 +58,7 @@ function renderAdmin(kind) {
   const head = el("tr", {}, ...cfg.head.map(h => el("th", { scope: "col" }, h)), el("th", { scope: "col", className: "actions-col" }, "Aktionen"));
   const body = rows.map(row => el("tr", {}, ...row.cells.map((c, i) => el("td", { className: (row.mono || []).includes(i) ? "mono" : "" }, c)),
     el("td", { className: "actions-col" },
+      ...(cfg.actions ? cfg.actions(row.item) : []),
       el("button", { type: "button", className: "quiet small", "aria-label": cfg.noun + " " + row.name + " bearbeiten", onclick: () => openForm(kind, row.item) }, "Bearbeiten"),
       el("button", { type: "button", className: "quiet small danger-text", "aria-label": cfg.noun + " " + row.name + " löschen", onclick: () => remove(kind, row) }, "Löschen"))));
   box.replaceChildren(el("table", { className: "grid-table" }, el("thead", {}, head), el("tbody", {}, ...body)));

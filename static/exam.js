@@ -16,8 +16,7 @@ function renderExamForm() {
   const ready = [...uploaded.values()].filter(x => x.id);
   if (!ready.length) list.append(el("p", { className: "hint" }, "Noch keine Dateien hochgeladen. Dateien werden unter „Dateien“ hochgeladen. Eine Prüfung ohne Dateien ist möglich."));
   for (const f of ready) list.append(el("label", { className: "check-row" }, el("input", { type: "checkbox", value: f.id, name: "exam-file" }), " " + f.name));
-  const n = selectedActiveDevices().length;
-  $("#exam-recipients").textContent = n ? n + " Gerät(e) ausgewählt. Die Auswahl erfolgt in der Übersicht." : "Noch keine Geräte ausgewählt. Bitte in der Übersicht die Prüflinge auswählen.";
+  renderSelection();
 }
 function examCard(x) {
   const running = x.status === "running", end = x.results && x.results.end && x.results.end.collection;

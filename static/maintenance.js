@@ -1,6 +1,6 @@
 "use strict";
 // Zentrale Wartung (nur Administratoren): Zustand abfragen, Updates prüfen, installieren, Neustart.
-let maint = [], maintState = "idle", maintConfigured = true, maintChannel = { configured: true, ready: true }, maintOffset = 0, maintTimer = null, maintSelected = new Set();
+let maint = [], maintState = "idle", maintConfigured = true, maintChannel = { configured: true, ready: true }, maintOffset = 0, maintTimer = null;
 const maintLabels = { status: "Status", check: "Updatesuche", upgrade: "Installation", reboot: "Neustart" };
 const maintTime = t => t ? new Date(t * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "";
 const maintDur = s => s == null ? "?" : s >= 86400 ? Math.floor(s / 86400) + " d" : s >= 3600 ? Math.floor(s / 3600) + " h" : Math.floor(s / 60) + " min";
@@ -41,17 +41,15 @@ function renderMaint() {
   if (maintState.startsWith("error:")) return stateLine(box, "error", maintState.slice(6));
   const rows = visibleMaint();
   if (!rows.length) return stateLine(box, "empty", maint.length ? "Keine Geräte in dieser Auswahl." : "Noch keine Geräte angelegt.");
-  const head = el("tr", {}, el("th", { scope: "col" }, el("input", { type: "checkbox", id: "maint-all", "aria-label": "Alle sichtbaren Geräte auswählen", checked: rows.filter(d => d.enabled).every(d => maintSelected.has(d.id)) && rows.some(d => d.enabled), onchange: e => { rows.filter(d => d.enabled).forEach(d => e.target.checked ? maintSelected.add(d.id) : maintSelected.delete(d.id)); renderMaint(); } })), ...["Gerät", "Zustand", "Updates", "Letzte Aktion"].map(h => el("th", { scope: "col" }, h)));
+  const head = el("tr", {}, ...["Gerät", "Zustand", "Updates", "Letzte Aktion"].map(h => el("th", { scope: "col" }, h)));
   const body = rows.map(d => el("tr", { className: d.enabled ? "" : "muted" },
-    el("td", {}, el("input", { type: "checkbox", disabled: !d.enabled, checked: maintSelected.has(d.id), "aria-label": text(d.name) + " auswählen", onchange: e => { e.target.checked ? maintSelected.add(d.id) : maintSelected.delete(d.id); $("#maint-count").textContent = maintSelected.size + " ausgewählt"; } })),
-    el("td", {}, text(d.name), el("br"), el("span", { className: "mono hint" }, text(d.host) + (d.enabled ? "" : " (deaktiviert)"))),
+    el("td", {}, text(d.name), el("br"), el("span", { className: "mono hint" }, text(d.host) + (d.enabled ? "" : " (deaktiviert)")), ...(d.enabled && selectedIds.has(Number(d.id)) ? [el("br"), el("strong", { className: "tag chosen" }, "ausgewählt")] : [])),
     el("td", {}, runCell(d.runs.status, stateText)), el("td", {}, runCell(d.runs.check, updatesText)), el("td", {}, lastActionText(d))));
   box.replaceChildren(el("table", { className: "grid-table" }, el("thead", {}, head), el("tbody", {}, ...body)));
-  $("#maint-count").textContent = maintSelected.size + " ausgewählt";
 }
 async function loadMaint(quiet) {
   if (!quiet) { maintState = "loading"; renderMaint(); }
-  try { const r = await api("/api/maintenance"); maint = r.devices; maintChannel = { configured: r.configured, ready: r.ready }; maintConfigured = r.configured && r.ready; maintOffset = r.now - Date.now() / 1000; maintState = "idle"; for (const id of [...maintSelected]) if (!maint.some(d => d.id === id && d.enabled)) maintSelected.delete(id); }
+  try { const r = await api("/api/maintenance"); maint = r.devices; maintChannel = { configured: r.configured, ready: r.ready }; maintConfigured = r.configured && r.ready; maintOffset = r.now - Date.now() / 1000; maintState = "idle"; }
   catch (e) { maintState = "error:" + e.message; }
   renderMaint(); schedulePoll();
 }
@@ -60,10 +58,10 @@ function schedulePoll() {
   if (currentView === "maintenance" && maint.some(d => Object.values(d.runs).some(r => r.status === "running"))) maintTimer = setTimeout(() => loadMaint(true), 4000);
 }
 function showMaintenance(view, fresh) { if (view !== "maintenance") { clearTimeout(maintTimer); return; } if (fresh) loadMaint(false); else renderMaint(); }
-function resetMaintenance() { clearTimeout(maintTimer); maintChannel = { configured: true, ready: true }; maintConfigured = true; maint = []; maintSelected.clear(); maintState = "idle"; }
+function resetMaintenance() { clearTimeout(maintTimer); maintChannel = { configured: true, ready: true }; maintConfigured = true; maint = []; maintState = "idle"; }
 async function startMaint(action) {
-  const ids = [...maintSelected]; if (!ids.length) return message("Bitte mindestens ein Gerät auswählen.", true);
-  const warn = { upgrade: "Updates auf " + ids.length + " Gerät(en) installieren? Auf Geräten mit angemeldetem Schüler wird nichts installiert.", reboot: ids.length + " Gerät(e) neu starten? Der Neustart beginnt nach 10 Sekunden." }[action];
+  const ids = selected(); if (!ids.length) return message("Bitte mindestens ein Gerät auswählen.", true);
+  const warn = { upgrade: "Updates auf " + selectionTarget() + " installieren? Auf Geräten mit angemeldetem Schüler wird nichts installiert.", reboot: "Neustart auf " + selectionTarget() + " ausführen? Der Neustart beginnt nach 10 Sekunden." }[action];
   if (warn && !confirm(warn)) return;
   document.querySelectorAll(".maint-act").forEach(b => b.disabled = true);
   try {

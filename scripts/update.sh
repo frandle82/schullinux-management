@@ -5,7 +5,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 [[ $EUID == 0 || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Als root ausführen'; exit 1; }
 cd "$(dirname "$0")/.."
 [[ "$(cat VERSION)" == "0.6.1" ]] || { echo 'Dieses Update ist ausschließlich für 0.6.1'; exit 1; }
-[[ -f app.py && -f manage.py && -f static/index.html && -f static/style.css && -f static/app.js && -f client/install-transfer-client.sh && -f client/schullinux-transfer-sync && -f client/install-maintenance-client.sh && -f client/schullinux-maint && -f client/schullinux-maint-gate && -f client/schullinux-internet && -f systemd/schullinux.service && -f scripts/schullinux-update ]] || { echo 'Release unvollständig'; exit 1; }
+[[ -f app.py && -f manage.py && -f agent_server.py && -f client/schullinux-agent && -f client/schullinux-helper && -f client/install-agent-client.sh && -f static/index.html && -f static/style.css && -f static/app.js && -f client/install-transfer-client.sh && -f client/schullinux-transfer-sync && -f client/install-maintenance-client.sh && -f client/schullinux-maint && -f client/schullinux-maint-gate && -f client/schullinux-internet && -f systemd/schullinux.service && -f scripts/schullinux-update ]] || { echo 'Release unvollständig'; exit 1; }
 APP_DIR=${SCHULLINUX_APP_DIR:-/opt/schullinux}
 DATA_DIR=${SCHULLINUX_DATA_DIR:-/var/lib/schullinux}
 UNIT_FILE=${SCHULLINUX_UNIT_FILE:-/etc/systemd/system/schullinux.service}
@@ -15,7 +15,7 @@ UPDATER_BIN=${SCHULLINUX_UPDATER_BIN:-/usr/local/sbin/schullinux-update}
 [[ "$DATA_DIR" == /var/lib/schullinux || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Ungültiges Datenverzeichnis'; exit 1; }
 [[ "$UPDATER_BIN" == /usr/local/sbin/schullinux-update || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Ungültiger Updater-Pfad'; exit 1; }
 [[ -f "$APP_DIR/app.py" && -f "$DATA_DIR/db.sqlite" ]] || { echo 'Bestehende 0.1-Installation fehlt'; exit 1; }
-python3 -m py_compile app.py manage.py
+python3 -m py_compile app.py manage.py agent_server.py
 SCHULLINUX_APP_DIR="$APP_DIR" SCHULLINUX_DATA_DIR="$DATA_DIR" SCHULLINUX_DB="$DATA_DIR/db.sqlite" python3 manage.py check-compatibility
 mkdir -p "$BACKUP_BASE"
 backup=$(mktemp -d "$BACKUP_BASE/schullinux-XXXXXXXX")
@@ -45,12 +45,12 @@ mkdir -p "$backup/launcher"
 trap restore ERR
 # Nur Anwendung und Service-Unit werden aktualisiert. Vorhandene Nginx-/TLS-Konfiguration bleibt unverändert.
 install -d -m 755 "$APP_DIR/static"
-install -m 644 app.py manage.py VERSION "$APP_DIR/"
+install -m 644 app.py manage.py agent_server.py VERSION "$APP_DIR/"
 cp -a static/. "$APP_DIR/static/"
 install -d -m 755 "$APP_DIR/client"
 install -m 755 client/install-transfer-client.sh "$APP_DIR/client/install-transfer-client.sh"
 install -m 755 client/schullinux-transfer-sync "$APP_DIR/client/schullinux-transfer-sync"
-for f in install-maintenance-client.sh schullinux-maint schullinux-maint-gate schullinux-internet; do install -m 755 "client/$f" "$APP_DIR/client/$f"; done
+for f in install-maintenance-client.sh schullinux-maint schullinux-maint-gate schullinux-internet install-agent-client.sh schullinux-agent schullinux-helper; do install -m 755 "client/$f" "$APP_DIR/client/$f"; done
 install -m 644 systemd/schullinux.service "$UNIT_FILE"
 install -d -m 755 "$(dirname "$UPDATER_BIN")"
 install -m 755 scripts/schullinux-update "$UPDATER_BIN"

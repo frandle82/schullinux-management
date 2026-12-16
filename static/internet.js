@@ -3,8 +3,6 @@
 let internetSaved = "";
 function showInternet(view) {
   if (view !== "internet") return;
-  const n = selectedActiveDevices().length;
-  $("#internet-recipients").textContent = n ? n + " Gerät(e) ausgewählt. Die Auswahl erfolgt in der Übersicht." : "Noch keine Geräte ausgewählt. Bitte in der Übersicht auswählen.";
   loadInternet();
 }
 async function loadInternet() {
@@ -13,7 +11,7 @@ async function loadInternet() {
   try {
     const r = await api("/api/internet");
     field.value = internetSaved = r.domains.join("\n"); field.disabled = $("#internet-save").disabled = false;
-    if (!r.ready) { notice.textContent = "Der Wartungskanal ist auf dem Server nicht eingerichtet. Ohne ihn lässt sich nicht sperren."; notice.classList.remove("hidden"); }
+    if (!r.ready) { notice.textContent = "Weder ist der Wartungskanal eingerichtet noch ein Agent mit Internetsperre verbunden. So lässt sich nicht sperren."; notice.classList.remove("hidden"); }
   } catch (e) { notice.textContent = "Die Liste konnte nicht geladen werden: " + e.message; notice.classList.remove("hidden"); }
 }
 async function saveDomains() {
@@ -39,7 +37,9 @@ document.querySelectorAll(".internet-act").forEach(button => button.addEventList
   try {
     // Nur eigene Änderungen speichern, sonst überschriebe ein alter Stand die Liste anderer Lehrkräfte.
     if (action === "sperren" && $("#internet-domains").value !== internetSaved) await saveDomains();
-    const r = await api("/api/internet", { method: "POST", body: JSON.stringify({ action, device_ids: ids }) });
+    const path = { sperren: "/api/internet-lock", freigeben: "/api/internet-unlock" }[action] || "/api/internet";
+    const r = await api(path, { method: "POST", body: JSON.stringify({ action, device_ids: ids }) });
+    if (await loadAgents()) render();
     box.replaceChildren(el("ul", {}, ...r.results.map(x => el("li", x.ok ? {} : { className: "error" }, internetLine(x)))));
   } catch (err) { stateLine(box, "error", err.message); } finally { all.forEach(b => b.disabled = false); }
 }));

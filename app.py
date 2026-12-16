@@ -12,6 +12,7 @@ from urllib.parse import parse_qs
 from urllib.request import Request, urlopen
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
+import agent_server
 
 VERSION="0.6.1"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
@@ -78,6 +79,8 @@ def migrate(c):
  c.execute("CREATE TABLE IF NOT EXISTS exams(id TEXT PRIMARY KEY,title TEXT NOT NULL,username TEXT NOT NULL,status TEXT NOT NULL,started_at INTEGER NOT NULL,ends_at INTEGER NOT NULL,ended_at INTEGER,devices TEXT NOT NULL,results TEXT NOT NULL DEFAULT '{}')")
  c.execute("CREATE TABLE IF NOT EXISTS maintenance_runs(id TEXT PRIMARY KEY,device_id INTEGER NOT NULL,action TEXT NOT NULL,username TEXT NOT NULL,started_at INTEGER NOT NULL,finished_at INTEGER,status TEXT NOT NULL,result TEXT NOT NULL DEFAULT '{}')")
  c.execute("CREATE INDEX IF NOT EXISTS maintenance_runs_device ON maintenance_runs(device_id,action)")
+ c.execute("CREATE TABLE IF NOT EXISTS device_selection(user_id INTEGER PRIMARY KEY,device_ids TEXT NOT NULL,updated_at INTEGER NOT NULL)")
+ agent_server.migrate(c)
  c.execute("INSERT OR REPLACE INTO schema_migrations(version,applied_at) VALUES('0.3.0',?)",(now(),))
 def password_hash(pw,salt=None):
  salt=salt or secrets.token_bytes(16); return base64.b64encode(salt+hashlib.pbkdf2_hmac("sha256",pw.encode(),salt,310000)).decode()
@@ -369,6 +372,19 @@ def device_ids(value):
  return list(dict.fromkeys(ids))
 def selected_devices(ids):
  with con() as c:return [dict(x) for x in c.execute("SELECT id,name,host FROM devices WHERE id IN (%s) AND enabled=1"%",".join("?"*len(ids)),ids)]
+def stored_selection(user_id):
+ """Gemeinsame Geräteauswahl der Lehrkraft. Sie verfällt wie eine Sitzung, damit keine Auswahl vom Vortag wirkt."""
+ with con() as c:
+  row=c.execute("SELECT device_ids FROM device_selection WHERE user_id=? AND updated_at>?",(user_id,int(time.time())-TTL)).fetchone()
+  if not row:return []
+  known={r[0] for r in c.execute("SELECT id FROM devices")}
+ return [x for x in json.loads(row[0]) if x in known]
+def forget_device(c,device_id):
+ """SQLite vergibt die ID eines gelöschten Geräts erneut: Agent und gespeicherte Auswahlen dürfen nicht übergehen."""
+ agent_server.forget(c,device_id)
+ for user_id,value in c.execute("SELECT user_id,device_ids FROM device_selection").fetchall():
+  ids=json.loads(value)
+  if device_id in ids:c.execute("UPDATE device_selection SET device_ids=? WHERE user_id=?",(json.dumps([x for x in ids if x!=device_id]),user_id))
 def collect_archive(user,devices):
  job=uuid.uuid4().hex; work=DATA/"collections"/job;work.mkdir(mode=0o700,parents=True,exist_ok=False);results=[]
  with ThreadPoolExecutor(max_workers=4) as pool:
@@ -458,6 +474,37 @@ def internet_apply(devices,action):
   except Exception as e:
    LOG.warning("Internetsperre %s auf %s fehlgeschlagen: %s",action,x["host"],e);return {"id":x["id"],"name":x["name"],"ok":False,"error":str(e)}
  with ThreadPoolExecutor(max_workers=16) as pool:return list(pool.map(one,devices))
+INTERNET_WAIT=10
+def internet_set(devices,action,username):
+ """Sperren, freigeben oder abfragen: über den Agenten, wenn er verbunden ist und es kann, sonst über den Wartungskanal."""
+ with con() as c:able=agent_server.reachable(c,"internet-lock") if agent_server.config() else set()
+ by_agent=[x for x in devices if x["id"] in able];by_ssh=[x for x in devices if x["id"] not in able]
+ locked={"internet-on":True,"internet-off":False}.get(action);results={};states={}
+ channel=channel_state(MAINT_CFG)["configured"]
+ if locked is not None:
+  # Vor allem anderen: ein älterer Agent-Auftrag darf die jetzige Absicht nicht später umkehren.
+  with con() as c:agent_server.cancel(c,[x["id"] for x in devices])
+ if by_ssh and not by_agent:maintenance_config()
+ if by_agent and locked is not None:
+  domains=internet_whitelist()
+  with con() as c:commands={x["id"]:agent_server.request_lock(c,x["id"],locked,domains,username) for x in by_agent}
+  agent_server.notify();states=agent_server.wait_results(con,commands,INTERNET_WAIT)
+ elif by_agent:
+  with con() as c:states={s["device_id"]:{**s,"answered":True} for s in agent_server.lock_states(c)}
+ for x in by_agent:
+  s=states.get(x["id"],{})
+  if not s.get("answered"):error=f"Noch keine Rückmeldung; der Auftrag gilt {agent_server.COMMAND_TTL//60} Minuten"
+  elif locked is not None and s.get("error"):error=s["error"]
+  elif s.get("blocked") is None or (locked is not None and s["blocked"]!=locked):error="Der Client meldet nicht den erwarteten Zustand"
+  else:error=""
+  results[x["id"]]={"id":x["id"],"name":x["name"],"ok":not error,"blocked":s.get("blocked"),"filter_running":s.get("filter_running"),"error":error}
+ if by_ssh:
+  over_ssh=internet_apply(by_ssh,action) if channel or not by_agent else [{"id":x["id"],"name":x["name"],"ok":False,"error":"Weder Agent verbunden noch Wartungskanal eingerichtet"} for x in by_ssh]
+  with con() as c:
+   for r in over_ssh:
+    if r["ok"]:agent_server.record(c,r["id"],locked,username,r.get("blocked"),r.get("filter_running"))
+  results.update({r["id"]:r for r in over_ssh})
+ return [results[x["id"]] for x in devices]
 def spawn(fn):threading.Thread(target=fn,daemon=True).start()
 def maint_finish(run_id,status,result):
  with con() as c:c.execute("UPDATE maintenance_runs SET status=?,finished_at=?,result=? WHERE id=?",(status,int(time.time()),json.dumps(result,ensure_ascii=False)[:20000],run_id))
@@ -568,6 +615,23 @@ def api(env,start):
    with con() as c:
     c.execute("UPDATE users SET password=? WHERE id=?",(password_hash(new),u["id"]));c.execute("DELETE FROM sessions WHERE user_id=?",(u["id"],));c.execute("INSERT INTO sessions VALUES(?,?,?,?)",(token,u["id"],csrf,int(time.time())+TTL))
   audit(u,"eigenes_passwort",[u["id"]],{"sessions_renewed":True});return respond(start,"200 OK",{"ok":True,"csrf":csrf},[("Set-Cookie",session_cookie(token))])
+ if path=="/api/agents/enroll" and method=="POST":
+  # Ohne Sitzung: der Einmal-Token ist die Berechtigung.
+  settings=agent_server.config()
+  if not settings:raise PermissionError("Die Agent-Registrierung ist nicht eingerichtet")
+  d=body(env)
+  if not isinstance(d,dict):raise ValueError("Anfrage ungültig")
+  device_id,certificate,ca=agent_server.enroll(con,DATA,settings["server_names"],d.get("token"),d.get("csr"))
+  audit({"username":"agent"},"agent_registriert",[device_id],{})
+  server=settings["server_names"][0];server=f"[{server}]" if ":" in server else server
+  return respond(start,"201 Created",{"device_id":device_id,"certificate":certificate,"ca_certificate":ca,"agent_url":f"https://{server}:{settings['port']}"})
+ if path=="/api/agents" and method=="GET":
+  u=protect_read(env)
+  with con() as c:agents=agent_server.list_agents(c,u["role"]=="administrator")
+  return respond(start,"200 OK",{"enabled":bool(agent_server.config()),"agents":agents})
+ if path=="/api/device-selection" and method=="GET":
+  u=protect_read(env)
+  return respond(start,"200 OK",{"device_ids":stored_selection(u["id"])})
  if path=="/api/audit" and method=="GET":
   protect_read(env,True);q=parse_qs(env.get("QUERY_STRING",""))
   try:limit=max(1,min(500,int((q.get("limit") or ["200"])[0])))
@@ -674,6 +738,24 @@ def api(env,start):
   if root not in archive.parents or not archive.is_file():return respond(start,"404 Not Found",{"error":"Archiv nicht gefunden"})
   return download(start,archive,"schullinux-abgaben.zip")
  d=body(env) if method in ("POST","PUT","DELETE") else {}
+ if path=="/api/device-selection" and method=="PUT":
+  u=protect(env);ids=d.get("device_ids")
+  if not isinstance(ids,list) or len(ids)>500 or not all(type(x) is int and 0<x<2**63 for x in ids):raise ValueError("Auswahl ungültig")
+  with con() as c:
+   known={r[0] for r in c.execute("SELECT id FROM devices")};ids=[x for x in dict.fromkeys(ids) if x in known]
+   c.execute("INSERT OR REPLACE INTO device_selection VALUES(?,?,?)",(u["id"],json.dumps(ids),int(time.time())))
+  return respond(start,"200 OK",{"device_ids":ids})
+ if path in ("/api/agents/tokens","/api/agents/revoke") and method=="POST":
+  u=protect(env,True);ids=device_ids([d.get("device_id")])
+  if path.endswith("revoke"):
+   with con() as c:n=agent_server.revoke(c,ids[0])
+   audit(u,"agent_sperren",ids,{"revoked":n})
+   return respond(start,"200 OK",{"ok":True,"revoked":n})
+  if not agent_server.config():raise ValueError("Die Agent-Registrierung ist nicht eingerichtet (siehe deployment/README.md)")
+  if not selected_devices(ids):raise ValueError("Gerät nicht gefunden oder deaktiviert")
+  with con() as c:token,expires=agent_server.create_token(c,ids[0],u["username"])
+  audit(u,"agent_token",ids,{})
+  return respond(start,"201 Created",{"token":token,"expires_at":expires})
  if path=="/api/rooms" and method=="POST":
   protect(env,True)
   with con() as c:c.execute("INSERT INTO rooms(name,created_at) VALUES(?,?)",(name(d.get("name","")),now()))
@@ -702,7 +784,9 @@ def api(env,start):
      else:
       old=c.execute("SELECT mac FROM devices WHERE id=?",(rid,)).fetchone();mac=old[0] if old else None
      n=c.execute("UPDATE devices SET name=?,host=?,room_id=?,enabled=?,mac=? WHERE id=?",(name(d.get("name","")),host(d.get("host","")),room,1 if d.get("enabled",True) else 0,mac,rid)).rowcount
-    else:n=c.execute("DELETE FROM devices WHERE id=?",(rid,)).rowcount
+    else:
+     n=c.execute("DELETE FROM devices WHERE id=?",(rid,)).rowcount
+     forget_device(c,rid)
    else:
     target=c.execute("SELECT * FROM users WHERE id=?",(rid,)).fetchone();n=1 if target else 0
     if target:
@@ -710,7 +794,7 @@ def api(env,start):
      if method=="DELETE":
       if rid==u["id"]:raise ValueError("Das eigene Konto kann nicht gelöscht werden")
       if target["role"]=="administrator" and admins<2:raise ValueError("Der letzte Administrator kann nicht gelöscht werden")
-      c.execute("DELETE FROM sessions WHERE user_id=?",(rid,));c.execute("DELETE FROM users WHERE id=?",(rid,))
+      c.execute("DELETE FROM sessions WHERE user_id=?",(rid,));c.execute("DELETE FROM device_selection WHERE user_id=?",(rid,));c.execute("DELETE FROM users WHERE id=?",(rid,))
      else:
       role=d.get("role",target["role"])
       if role not in ("lehrkraft","administrator"):raise ValueError("Rolle ungültig")
@@ -802,19 +886,25 @@ def api(env,start):
   finally:release_exam(row["id"])
  if path=="/api/internet" and method=="GET":
   protect_read(env)
-  return respond(start,"200 OK",{"domains":internet_whitelist(),"ready":channel_state(MAINT_CFG)["ready"]})
+  with con() as c:able=bool(agent_server.config()) and bool(agent_server.reachable(c,"internet-lock"))
+  return respond(start,"200 OK",{"domains":internet_whitelist(),"ready":able or channel_state(MAINT_CFG)["ready"]})
  if path=="/api/internet/whitelist" and method=="POST":
   u=protect(env);domains=clean_domains(d.get("domains"))
   DATA.mkdir(parents=True,exist_ok=True);tmp=DATA/f"internet-whitelist.{uuid.uuid4().hex}";tmp.write_text(json.dumps(domains));tmp.replace(DATA/"internet-whitelist.json")
   audit(u,"internet_whitelist",[],{"domains":domains})
   return respond(start,"200 OK",{"domains":domains})
- if path=="/api/internet" and method=="POST":
-  u=protect(env);action={"sperren":"internet-on","freigeben":"internet-off","status":"internet-status"}.get(d.get("action"))
+ if path=="/api/internet-lock/status" and method=="GET":
+  protect_read(env)
+  with con() as c:return respond(start,"200 OK",{"states":agent_server.lock_states(c)})
+ if method=="POST" and path in ("/api/internet-lock","/api/internet-unlock","/api/internet"):
+  u=protect(env)
+  act={"/api/internet-lock":"sperren","/api/internet-unlock":"freigeben"}.get(path) or d.get("action")
+  action={"sperren":"internet-on","freigeben":"internet-off","status":"internet-status"}.get(act)
   if not action:raise ValueError("Aktion ungültig")
   ids=device_ids(d.get("device_ids",[]));devices=selected_devices(ids)
   if not devices:raise ValueError("Kein aktives Gerät ausgewählt")
-  maintenance_config();results=internet_apply(devices,action)
-  if action!="internet-status":audit(u,"internet_"+d["action"],ids,{"errors":sum(1 for x in results if not x["ok"])})
+  results=internet_set(devices,action,u["username"])
+  if action!="internet-status":audit(u,"internet_"+act,ids,{"errors":sum(1 for x in results if not x["ok"])})
   return respond(start,"200 OK",{"results":results})
  if path=="/api/maintenance" and method=="GET":
   protect_read(env,True)
@@ -922,4 +1012,4 @@ class RequestHandler(WSGIRequestHandler):
  timeout=60  # Ein hängender Client darf keinen Thread dauerhaft belegen.
 def make_app_server(bind,port): return make_server(bind,port,application,server_class=AppServer,handler_class=RequestHandler)
 if __name__=="__main__":
- init_db();threading.Thread(target=watch_exams,daemon=True).start();make_app_server("127.0.0.1",8000).serve_forever()
+ init_db();agent_server.start(DATA,con);threading.Thread(target=watch_exams,daemon=True).start();make_app_server("127.0.0.1",8000).serve_forever()

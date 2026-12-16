@@ -2,6 +2,8 @@
 
 Veröffentlicht ist **0.6.1** (16. Dezember 2026, Tag `v0.6.1` auf `c1c570f`, auf dem Server eingespielt, keine Migration). `main` enthält danach weitere, noch **nicht veröffentlichte und nicht praktisch geprüfte** Änderungen (CHANGELOG.md, „Unveröffentlicht“).
 
+Phase 1 und 2 der Veyon-Ablösung (gemeinsame Geräteauswahl, Agent-Registrierung und -Status, Internetsperre über den Agenten) ist auf dem Branch `feat/agent-grundlage` umgesetzt (noch nicht in `main`), nur automatisch auf macOS getestet. Weder der Installer noch der Agent liefen auf einem echten Debian-Server oder Xubuntu-Client.
+
 ## Praktisch bestätigt
 - Wartungskanal an einem Testclient (Ubuntu 26.04.1), 2026-12-15 durch Andreas: Status, Updates prüfen, Updates installieren (bei angemeldetem Schüler verweigert, nach Abmeldung erfolgreich), Neustart, Doppelstart, Kanalsperre.
 - Abnahme 0.6.1 (TESTING.md, „Praxisabnahme 0.6.1“): Wartung samt Anzeige "Neustart läuft".

@@ -1,0 +1,29 @@
+#!/usr/bin/python3 -I
+"""Root-Helfer für den SchulLinux-Agenten (systemd-Socket, nur Benutzer slmc-agent).
+
+Eine JSON-Zeile rein, eine raus. Feste Befehlsliste; keine Pfade, Netze oder Befehle vom Aufrufer.
+Die Domainliste prüft schullinux-internet selbst.
+"""
+import json, subprocess, sys
+
+INTERNET = "/usr/local/libexec/schullinux-internet"
+ACTIONS = {"internet-status": "status", "internet-lock": "on", "internet-unlock": "off"}
+
+
+def handle(line):
+    try:
+        request = json.loads(line)
+        action = ACTIONS[request["action"]]
+        data = json.dumps(request["domains"]).encode() if action == "on" else b""
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return {"ok": False, "error": "Aktion nicht erlaubt"}
+    try:
+        done = subprocess.run([INTERNET, action], input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=90,
+                              env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"})
+        return json.loads(done.stdout.splitlines()[-1])
+    except (OSError, subprocess.SubprocessError, ValueError, IndexError):
+        return {"ok": False, "error": "Internetsperre antwortet nicht"}
+
+
+if __name__ == "__main__":
+    print(json.dumps(handle(sys.stdin.buffer.readline(65536)), ensure_ascii=False), flush=True)

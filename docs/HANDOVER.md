@@ -5,6 +5,8 @@ Vor der ersten fachlichen Anfrage die Skill-Prüfung gemäß `docs/SKILL_PREFLIG
 Start: Repository und Branch prüfen, AGENTS.md lesen, docs/CURRENT_STATE.md und ROADMAP.md abgleichen. Keine Installation oder Veröffentlichung ohne Freigabe.
 
 ## Nächster Schritt
+Phase 1 und 2 an einem Testclient abnehmen (PRAXISABNAHME.md, Abschnitt „Agent“). Erst danach Phase 3 (Live-Ansicht).
+
 Die unveröffentlichten Änderungen (CHANGELOG.md, „Unveröffentlicht“) in einer Testinstanz nach [PRAXISABNAHME.md](PRAXISABNAHME.md) prüfen, zuerst Live-Bild, Programm- und Webseitenstart. Erst danach Release vorbereiten.
 
 ## Stand SFTP-Absicherung

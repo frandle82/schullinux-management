@@ -1,0 +1,92 @@
+"use strict";
+// Die eine Geräteauswahl aller Ansichten: Leiste, Speichern auf dem Server und Agent-Status.
+const SELECTION_VIEWS = ["dashboard", "files", "exam", "internet", "maintenance", "devices"];
+const AGENT_LABELS = { verbunden: "Agent verbunden", getrennt: "Agent getrennt", gesperrt: "Agent gesperrt" };
+let agents = new Map(), agentsEnabled = false, internetStates = new Map(), selectionSave = Promise.resolve();
+
+function selectedActiveDevices() { return devices.filter(d => d.enabled && selectedIds.has(Number(d.id))); }
+function selectionRooms(list) { return [...new Set(list.map(d => d.room || "Ohne Raum"))].join(", "); }
+function selectionText() {
+  const list = selectedActiveDevices();
+  return list.length ? list.length + (list.length === 1 ? " Gerät" : " Geräte") + " ausgewählt · " + selectionRooms(list) : "Keine Geräte ausgewählt";
+}
+// Für Rückfragen: Die Auswahl kann Räume enthalten, die gerade nicht angezeigt werden.
+function selectionTarget() { const list = selectedActiveDevices(); return list.length + " Gerät(en) (" + selectionRooms(list) + ")"; }
+
+function renderSelection() {
+  const list = selectedActiveDevices(), n = list.length;
+  $("#selection-bar").classList.toggle("hidden", !SELECTION_VIEWS.includes(currentView));
+  $("#selection-bar").classList.toggle("has-selection", n > 0);
+  $("#selection-summary").textContent = selectionText();
+  $("#selection-change").classList.toggle("hidden", currentView === "dashboard");
+  $("#selection-clear").disabled = !selectedIds.size;
+  $("#metric-selected").textContent = n;
+  const count = n ? "Ausgewählt: " + n + (n === 1 ? " Gerät" : " Geräte") : "Noch keine Geräte ausgewählt.";
+  $("#internet-recipients").textContent = $("#exam-recipients").textContent = count;
+}
+// Speicheraufträge laufen nacheinander und senden immer den neuesten Stand.
+function saveSelection() {
+  selectionSave = selectionSave.then(() => csrf && api("/api/device-selection", { method: "PUT", body: JSON.stringify({ device_ids: [...selectedIds] }) }))
+    .catch(e => message("Auswahl nicht gespeichert: " + e.message, true));
+}
+function selectionChanged() {
+  renderSelection(); saveSelection();
+  if (currentView === "maintenance") renderMaint();
+}
+async function loadSelection() {
+  try {
+    const known = new Set(devices.map(d => Number(d.id)));
+    selectedIds = new Set((await api("/api/device-selection")).device_ids.filter(id => known.has(id)));
+  } catch (e) { message("Gespeicherte Auswahl nicht geladen: " + e.message, true); }
+  render(); renderSelection();
+}
+async function loadAgents() {
+  try {
+    const [r, locks] = await Promise.all([api("/api/agents"), api("/api/internet-lock/status")]);
+    const states = new Map(locks.states.map(x => [x.device_id, x]));
+    const shown = m => JSON.stringify([...m.keys()].map(id => [id, internetText(id, m)]));
+    const internetChanged = shown(states) !== shown(internetStates);
+    internetStates = states;
+    const next = new Map(r.agents.map(a => [a.device_id, a]));
+    const key = m => JSON.stringify([...m].map(([id, a]) => [id, a.state]));
+    const changed = internetChanged || agentsEnabled !== r.enabled || key(next) !== key(agents);
+    agents = next; agentsEnabled = r.enabled;
+    return changed;
+  } catch (e) { return false; } // Der Agent-Status ist Zusatzinformation; Fehler der Sitzung meldet die Statusabfrage.
+}
+function agentText(id) {
+  const agent = agents.get(Number(id));
+  return agent ? AGENT_LABELS[agent.state] : "Kein Agent";
+}
+// Zuletzt gemeldeter Sperrzustand für die Gerätekarte; ohne Meldung wird nichts behauptet.
+function internetText(id, states = internetStates) {
+  const s = states.get(Number(id));
+  if (!s) return "";
+  if (s.pending) return s.locked ? "Internetsperre ausstehend" : "Internetfreigabe ausstehend";
+  return s.blocked ? "Internet gesperrt" : "";
+}
+function resetSelection() { agents.clear(); internetStates.clear(); agentsEnabled = false; }
+
+async function registerAgent(device) {
+  try {
+    const r = await api("/api/agents/tokens", { method: "POST", body: JSON.stringify({ device_id: Number(device.id) }) });
+    $("#agent-title").textContent = "Agent registrieren: " + text(device.name);
+    $("#agent-token").value = r.token;
+    $("#agent-expires").textContent = "Gültig bis " + new Date(r.expires_at * 1000).toLocaleString("de-DE") + ", nur einmal verwendbar.";
+    $("#agent-command").textContent = "sudo bash client/install-agent-client.sh " + location.origin + " tls.crt";
+    $("#agent-dialog").showModal(); $("#agent-token").select();
+  } catch (e) { message(e.message, true); }
+}
+async function revokeAgent(device) {
+  if (!confirm("Zertifikat des Agenten auf „" + device.name + "“ sperren? Er muss danach neu registriert werden.")) return;
+  try {
+    await api("/api/agents/revoke", { method: "POST", body: JSON.stringify({ device_id: Number(device.id) }) });
+    await loadAgents(); renderAdmin("devices"); message("Agent gesperrt");
+  } catch (e) { message(e.message, true); }
+}
+$("#agent-close").addEventListener("click", () => $("#agent-dialog").close());
+$("#agent-dialog").addEventListener("close", () => { $("#agent-token").value = ""; });
+$("#selection-change").addEventListener("click", () => switchView("dashboard"));
+$("#selection-clear").addEventListener("click", () => {
+  selectedIds.clear(); render(); selectionChanged();
+});
