@@ -18,7 +18,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{ou
 button.small{font-size:.85rem}.grid-table .quiet:hover{background:#e8f2ff}
 .form-fields{display:grid;gap:.8rem;min-width:min(22rem,80vw)}.form-fields label{display:grid;gap:.3rem;color:#42526b}
 .form-fields input:not([type=checkbox]),.form-fields select{border:1px solid #c9d4e4;border-radius:.45rem;padding:.6rem}
-.form-fields .check-row{display:flex;gap:.5rem;align-items:center}
+.form-fields .check-row{display:flex;gap:.5rem;align-items:center;cursor:pointer;min-height:44px}
 #admin-dialog .quiet{color:#17233b;background:#e6ecf5}
 @media(max-width:600px){.grid-table th,.grid-table td{padding:.5rem .4rem}.actions-col{white-space:normal}button{min-height:44px}}
 @media(max-width:800px){.app{grid-template-columns:minmax(0,1fr)}.app aside{min-width:0}.app nav{min-width:0;flex:1 1 0}.nav{white-space:nowrap}.account #user-name{display:none}.actionbar{gap:.4rem}.workspace header{gap:.5rem}}

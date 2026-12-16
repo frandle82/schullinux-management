@@ -4,6 +4,7 @@
 
 Noch nicht praktisch mit echten Clients geprüft (docs/PRAXISABNAHME.md).
 
+- Prüfungsmodus: Beim Start wählbares automatisches Ende (Einsammeln und/oder Sperren, standardmäßig aus). Der Server schließt etwa 75 s nach Ablauf ab; mehr als 15 Minuten Überfälliges bleibt zur Entscheidung der Lehrkraft offen. Keine Datenbankmigration.
 - Server bearbeitet Anfragen parallel (ein Thread je Anfrage, höchstens 32) statt nacheinander. Aktionen auf mehrere Geräte laufen gleichzeitig; die Veyon-Wartezeiten (2 s nach Anmeldung, 5 s vor dem Abbau) bleiben.
 - Bildabrufe halten die WebAPI-Verbindung je Gerät offen und verwenden sie wieder; Befehle und Bilder haben getrennte Verbindungskontingente, HTTP 429 bei der Anmeldung wird wiederholt. Neue optionale Einträge in `veyon.json`: `webapi_connection_limit` (Standard 32), `session_reuse` (`false` = Verhalten wie 0.6.1), `preview_width` (verkleinerte Vorschauen, Standard aus).
 - Dashboard lädt nur sichtbare Vorschauen, höchstens vier gleichzeitig. Nach Fehlern verdoppelt sich der Abstand (bis 5 Minuten), die Karte nennt den Grund. Die geöffnete Einzelansicht hat Vorrang. Gilt auch für die Prüfungsaufsicht.

@@ -19,7 +19,7 @@ Ablauf und Ergebnisse gehören in [PRAXISABNAHME.md](PRAXISABNAHME.md).
 
 ## Bekannte Grenzen
 - Keine Fernsteuerung mit Maus und Tastatur: Die Veyon-WebAPI 4.11.7 hat dafür keinen Endpunkt. Dafür den Veyon Master verwenden.
-- Kein Internet- oder Programmfilter. Die Prüfungs-Restzeit läuft nur im Browser und beendet nichts.
+- Kein Internet- oder Programmfilter. Das automatische Prüfungsende ist nur gegen Attrappen getestet; nach einem Fehler wird es nicht wiederholt, die Prüfung bleibt zum Beenden von Hand offen.
 - Die Veyon-WebAPI erlaubt standardmäßig 32 gleichzeitige Verbindungen. Die Anwendung teilt sie in 10 für Befehle, 18 offene Leseverbindungen und 2 einmalige Abrufe auf; 2 bleiben frei. Sind mehr Vorschauen gleichzeitig sichtbar, kosten die überzähligen je Abruf wieder 2 s Anmeldung (siehe deployment/README.md, „Viele Geräte“).
 - Server: `wsgiref` mit einem Thread je Anfrage, höchstens 32 gleichzeitig. Reine Standardbibliothek, kein eigenständiger Produktions-WSGI-Server.
 - Kein Fehlversuchszähler bei Anmeldung und Passwortwechsel. Passwortprüfungen laufen weiterhin nacheinander.
