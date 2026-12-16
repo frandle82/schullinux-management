@@ -1,6 +1,6 @@
 # SchulLinux Management Center
 
-Version **0.6.1** enthält die authentifizierte Live-Ansicht, Live-Dialog, Vollbild, Einzel- und Sammel-Screenshots sowie einstellbare Bildschirmaktualisierung. SQLite, Nutzer, Räume, Geräte sowie Nginx-, TLS- und Veyon-Einstellungen bleiben erhalten.
+Version **0.7.0** (noch nicht praktisch abgenommen, nur Testserver; siehe CHANGELOG.md) enthält die authentifizierte Live-Ansicht, Live-Dialog, Vollbild, Einzel- und Sammel-Screenshots sowie einstellbare Bildschirmaktualisierung. SQLite, Nutzer, Räume, Geräte sowie Nginx-, TLS- und Veyon-Einstellungen bleiben erhalten.
 
 ## Entwicklung mit Claude Code und Antigravity
 
@@ -38,7 +38,7 @@ Optionale Einträge in `/etc/schullinux/veyon.json` (noch nicht veröffentlicht,
 Die GitHub-Releases haben **keine Release-Assets**. Der vorhandene Deploy-Key-Launcher lädt benannte Release-Tags direkt aus dem Repository; es gibt kein Archiv, das heruntergeladen werden muss. Für eine Neuinstallation den Tag auschecken (das von GitHub erzeugte Source-Archiv enthält denselben Stand). Ein Update wird so ausgeführt:
 
 ```bash
-sudo schullinux-update v0.6.1
+sudo schullinux-update v0.7.0
 ```
 
 Bei einer vorhandenen Installation bis einschließlich v0.4.0 akzeptiert der
