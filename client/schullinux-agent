@@ -8,7 +8,7 @@ import argparse, hashlib, hmac, http.client, json, os, pwd, re, select, socket, 
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION, PROTOCOL = "0.4.0", 1
+VERSION, PROTOCOL = "0.5.0", 1
 # Der Sitzungs-Agent darf zum Aushandeln etwa 12 s brauchen; der Server wartet 17 s (LIVE_WAIT).
 START_TIMEOUT = 15
 SESSION_SOCKET = os.getenv("SCHULLINUX_SESSION_SOCKET", "/run/schullinux-agent/session.sock")
@@ -16,6 +16,8 @@ STUDENT = "schueler"
 HELPER = os.getenv("SCHULLINUX_HELPER_SOCKET", "/run/schullinux-helper.sock")
 INTERNET_CONF = Path("/etc/schullinux-internet.conf")
 STATE = Path(os.getenv("SCHULLINUX_AGENT_STATE", "/var/lib/schullinux-agent"))
+# Freischaltung der Fernsteuerung (docs/REMOTE_CONTROL.md): nur der Agent-Installer (root) legt die Datei an.
+CONTROL_FILE = Path(os.getenv("SCHULLINUX_CONTROL_FILE", "/etc/schullinux-remote-control"))
 
 
 def fingerprint(der):
@@ -95,6 +97,7 @@ class SessionLink:
     def __init__(self, path):
         self.lock, self.connection = threading.Lock(), None
         self.preview = False  # erst nach "preview": true des Sitzungs-Agenten; ein alter sendete sonst 720p
+        self.control = False  # erst nach "control": true (XTEST und SCTP vorhanden)
         if os.path.exists(path):
             os.unlink(path)
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -117,7 +120,7 @@ class SessionLink:
                 self.connection = connection
 
     def drop(self):
-        self.preview = False
+        self.preview = self.control = False
         if self.connection:
             self.connection.close()
             self.connection = None
@@ -161,10 +164,17 @@ class SessionLink:
         answer = self.request({"op": "sync", "sessions": sessions})
         streams = answer.get("streams") if answer else None
         self.preview = bool(answer) and answer.get("preview") is True
+        self.control = bool(answer) and answer.get("control") is True
         return [str(x) for x in streams][:8] if isinstance(streams, list) else []
 
 
 LINK, STREAMS = None, []
+MODES = {}  # Sitzung -> Modus der hier gestarteten Ströme
+
+
+def may_control():
+    """Bei jeder Meldung und jedem Auftrag neu geprüft."""
+    return CONTROL_FILE.is_file() and bool(LINK) and LINK.control
 
 
 def capabilities():
@@ -172,7 +182,8 @@ def capabilities():
     able = ["heartbeat", "internet-lock"] if INTERNET_CONF.is_file() and os.path.exists(HELPER) else ["heartbeat"]
     if not (LINK and LINK.connected()):
         return able
-    return able + (["live", "preview"] if LINK.preview else ["live"])
+    able += ["live", "preview"] if LINK.preview else ["live"]
+    return able + (["control"] if may_control() else [])
 
 
 def helper(request):
@@ -193,14 +204,18 @@ def execute(command):
     action = command.get("action")
     if action == "live-start":
         mode = command.get("mode", "ansehen")  # älterer Server: ohne Angabe
-        if mode not in ("ansehen", "vorschau"):
+        if mode not in ("ansehen", "vorschau", "steuern"):
             return {"id": str(command.get("id")), "ok": False, "error": "Aktion nicht erlaubt"}
         if mode == "vorschau" and not (LINK and LINK.preview):
             return {"id": str(command.get("id")), "ok": False, "error": "Keine Vorschau in dieser Sitzung"}
+        if mode == "steuern" and not may_control():
+            return {"id": str(command.get("id")), "ok": False, "error": "Fernsteuerung ist an diesem Gerät nicht freigeschaltet"}
         answer = LINK.request({"op": "start", "session": command.get("id"), "offer": command.get("offer"), "mode": mode},
                               START_TIMEOUT) if LINK else None
         if not answer:
             return {"id": str(command.get("id")), "ok": False, "error": "Keine Schülersitzung angemeldet"}
+        if answer.get("ok") is True:
+            MODES[str(command.get("id"))] = mode
         return {"id": str(command.get("id")), "ok": answer.get("ok") is True, "answer": str(answer.get("answer", "")),
                 "error": str(answer.get("error", ""))[:300]}
     if action not in ("internet-lock", "internet-unlock"):
@@ -233,16 +248,26 @@ def beat(result=None, wait=0):
 def step(result, wait=25):
     """Ein Umlauf: melden, Auftrag ausführen. Gibt (Rückmeldung für den nächsten Umlauf, Pause) zurück."""
     global STREAMS
+    if "steuern" in MODES.values():
+        wait = min(wait, 5)  # Der Sitzungs-Agent beendet die Steuerung nach 35 s ohne Abgleich.
     answer = beat(result, wait)
     if LINK:
         live = [str(x) for x in answer.get("live") or []]
+        for session in list(MODES):
+            if session not in live:
+                del MODES[session]
+        # Ohne Freischaltung nur bekannte Ansichten weiterführen; Steuerungen (auch unbekannte) enden so.
+        keep = live if CONTROL_FILE.is_file() else [x for x in live if MODES.get(x) in ("ansehen", "vorschau")]
         # Nur bekannte Sitzungen melden: erfundene ließen den Server ständig sofort antworten.
-        STREAMS = [x for x in LINK.sync(live) if x in live]
+        STREAMS = [x for x in LINK.sync(keep) if x in keep]
     commands = answer.get("commands") or []
     if commands:
         result = execute(commands[0])
         if commands[0].get("action") == "live-start" and result["ok"]:
             STREAMS = STREAMS + [result["id"]]
+        # Ein langer Auftrag zählt sonst zur Lücke zwischen zwei Abgleichen.
+        if LINK and "steuern" in MODES.values():
+            STREAMS = [x for x in LINK.sync(STREAMS) if x in STREAMS]
         return result, 0
     return None, min(max(int(answer.get("interval", 30)), 1), 300)
 

@@ -9,4 +9,7 @@ Reihenfolge ist Planung, keine Freigabe einzelner Features oder Releases. Aufgab
 - 0.9.2 Stabilisierung und Datensicherheit (Profilreset, Abgaben, SFTP, Liveansicht).
 - 0.10.0 Live-Dashboard mit bewegten Vorschauen.
 - 0.11.0 Browserbasierte Fernsteuerung.
+
+0.9.2 bis 0.11.0 sind umgesetzt und automatisch geprüft, aber weder veröffentlicht noch am Gerät abgenommen.
+
 - 1.0.0 Praktische Abnahme, Last- und Sicherheitstests.

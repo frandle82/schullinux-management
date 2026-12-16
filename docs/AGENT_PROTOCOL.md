@@ -63,3 +63,6 @@ Noch nicht umgesetzt: `/api/live-sessions`, `/api/control-sessions`, Sitzungs-Ag
 
 ## Ergänzung 0.10.0
 Der Auftrag `live-start` trägt `mode` (`ansehen` oder `vorschau`). Die Fähigkeit `preview` meldet ein Agent erst, wenn sein Sitzungs-Agent sie beim Abgleich bestätigt. Einzelheiten: LIVE_VIEW.md, „Vertrag Kartenströme“.
+
+## Ergänzung 0.11.0
+`live-start` kennt zusätzlich `mode` `steuern`. Die Fähigkeit `control` meldet ein Agent nur mit `/etc/schullinux-remote-control` und Bestätigung des Sitzungs-Agenten. Einzelheiten: REMOTE_CONTROL.md.

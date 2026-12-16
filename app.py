@@ -14,7 +14,7 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
 import agent_server
 
-VERSION="0.10.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.11.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None),
@@ -666,12 +666,25 @@ def watch_exams(interval=10):
   try:end_due_exams()
   except Exception:LOG.exception("Prüfungsüberwachung fehlgeschlagen")
   time.sleep(interval)
+def valid_offer(offer,mode):
+ "Ansehen/Vorschau: genau ein Video. Steuern: Video, danach der DataChannel, beide in einer BUNDLE-Gruppe."
+ if not isinstance(offer,str) or len(offer)>agent_server.MAX_SDP or not offer.startswith("v=0"):return False
+ if mode!="steuern":return offer.count("\nm=")==1 and "\nm=video " in offer
+ session,media=[],[]
+ for line in (x.rstrip("\r") for x in offer.split("\n")):
+  if line.startswith("m="):media.append([line])
+  else:(media[-1] if media else session).append(line)
+ if len(media)!=2 or not media[0][0].startswith("m=video ") or not re.fullmatch(r"m=application [1-9][0-9]{0,4} UDP/DTLS/SCTP webrtc-datachannel",media[1][0]):return False
+ groups=[x.split()[1:] for x in session if x.startswith("a=group:BUNDLE ")]
+ mids=[[x[6:] for x in section if x.startswith("a=mid:")] for section in media]
+ return len(groups)==1 and all(len(x)==1 for x in mids) and mids[0]!=mids[1] and all(x[0] in groups[0] for x in mids)
 def start_live(env,start,u,device_id,offer,mode):
  "Sitzung anlegen und auf die Antwort des Clients warten."
  with ACCOUNT_LOCK:
   protect(env)  # Die Anmeldung kann inzwischen beendet worden sein.
   with con() as c:
-   if not agent_server.config() or device_id not in agent_server.reachable(c,"preview" if mode=="vorschau" else "live"):raise ValueError("Für dieses Gerät ist die Live-Ansicht nicht verfügbar")
+   needed={"vorschau":"preview","steuern":"control"}.get(mode,"live")
+   if not agent_server.config() or device_id not in agent_server.reachable(c,needed):raise ValueError("Für dieses Gerät ist die "+("Fernsteuerung" if mode=="steuern" else "Live-Ansicht")+" nicht verfügbar")
    session=agent_server.live_create(c,u["username"],device_id,offer,mode)
  answer=None
  try:agent_server.notify();answer,error=agent_server.live_wait(con,session,LIVE_WAIT)
@@ -682,7 +695,7 @@ def start_live(env,start,u,device_id,offer,mode):
   with con() as c:agent_server.live_end(c,"id=?",(session,))
   agent_server.notify()
   return respond(start,"504 Gateway Timeout",{"error":error or "Der Client hat nicht rechtzeitig geantwortet"})
- return respond(start,"201 Created",{"id":session,"answer":answer,"renew_after":agent_server.LIVE_LEASE//3})
+ return respond(start,"201 Created",{"id":session,"answer":answer,"renew_after":agent_server.renew_after(mode)})
 def api(env,start):
  path=env["PATH_INFO"]; method=env["REQUEST_METHOD"]
  if path=="/api/health":return respond(start,"200 OK",{"status":"ok","version":VERSION})
@@ -992,7 +1005,7 @@ def api(env,start):
  if path=="/api/live-sessions" and method=="POST":
   u=protect(env);ids=device_ids([d.get("device_id")]);offer=d.get("offer");mode=d.get("mode","ansehen")
   if mode not in agent_server.LIVE_MODES:raise ValueError("Unbekannter Ansichtsmodus")
-  if not isinstance(offer,str) or len(offer)>agent_server.MAX_SDP or not offer.startswith("v=0") or offer.count("\nm=")!=1 or "\nm=video " not in offer:raise ValueError("Verbindungsangebot ungültig")
+  if not valid_offer(offer,mode):raise ValueError("Verbindungsangebot ungültig")
   if not selected_devices(ids):raise ValueError("Gerät nicht gefunden oder deaktiviert")
   if mode!="vorschau":return start_live(env,start,u,ids[0],offer,mode)
   with preview_slot(u["username"]):return start_live(env,start,u,ids[0],offer,mode)

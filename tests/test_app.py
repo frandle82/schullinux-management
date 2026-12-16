@@ -16,7 +16,7 @@ class AppTest(unittest.TestCase):
   try: payload=json.loads(out)
   except (json.JSONDecodeError,UnicodeDecodeError): payload=out
   return result[0],dict(result[1]),payload
- def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.10.0')
+ def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.11.0')
  def test_static_mime_and_csp(self):
   status,h,_=self.call('/'); self.assertEqual(status,'200 OK'); self.assertIn("style-src 'self'",h['Content-Security-Policy'])
   status,h,_=self.call('/static/style.css'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'text/css; charset=utf-8');self.assertEqual(h['X-Content-Type-Options'],'nosniff')
@@ -685,4 +685,17 @@ class AppTest(unittest.TestCase):
    self.assertEqual(self.call(url,'POST',{},head)[0],'400 Bad Request')
    release.set();first.join(5);self.assertEqual(out[0][0],'200 OK');self.assertEqual(app.EXAM_ENDING,set())
   finally:release.set();app.veyon_features=old
+ def test_offer_is_checked_per_view_mode(self):
+  video='m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\n';data='m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:1\r\n'
+  head='v=0\r\na=group:BUNDLE 0 1\r\n'
+  self.assertTrue(app.valid_offer(head+video+data,'steuern'))
+  for mode in ('ansehen','vorschau'):
+   self.assertTrue(app.valid_offer(head+video,mode));self.assertFalse(app.valid_offer(head+video+data,mode))
+  for bad in (None,'',head+video,head+data+video,head+video+data+video,head+video+video,
+              'v=0\r\n'+video+data,'v=0\r\na=group:BUNDLE 0\r\n'+video+data,head+'a=group:BUNDLE 0 1\r\n'+video+data,
+              'v=0\r\n'+video+data+'a=group:BUNDLE 0 1\r\n',head+video+data.replace('a=mid:1\r\n',''),head+video+data.replace('mid:1','mid:0'),
+              head+video+data.replace('m=application 9','m=application 0'),head+video+data.replace('UDP/DTLS/SCTP','TCP/DTLS/SCTP'),
+              head+video+data.replace('webrtc-datachannel','5000'),head+video+data+'x'*app.agent_server.MAX_SDP):
+   self.assertFalse(app.valid_offer(bad,'steuern'),repr(bad)[:200])
+
 if __name__=='__main__': unittest.main()

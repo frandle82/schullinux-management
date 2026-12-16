@@ -405,10 +405,17 @@ class AgentTest(unittest.TestCase):
         session = SourceFileLoader(f'slmc_session_live{LiveModules.count}', str(ROOT / 'client/schullinux-session-agent')).load_module()
         running, modes = {}, self.modes
         real = session.handle
+        self.reported = False  # was der Sitzungs-Agent beim Abgleich meldet
 
-        def without_preview(request, streams):
+        def handle(request, streams):
+            # Steuerungen hier selbst starten: es zählt das Protokoll, nicht die Pipeline.
+            if request.get('op') == 'start' and request.get('mode') == 'steuern':
+                return {'ok': True, 'answer': streams.start(request['session'], request['offer'], 'steuern')}
             answer = real(request, streams)
-            answer.pop('preview', None)
+            if old:
+                answer.pop('preview', None)
+            if request.get('op') == 'sync':
+                answer['control'] = self.reported
             return answer
 
         class Streams:
@@ -431,7 +438,8 @@ class AgentTest(unittest.TestCase):
         path = short.name + '/s'
         for patcher in (patch.object(client, 'peer_allowed', lambda connection: True),
                         patch.object(client, 'INTERNET_CONF', self.base / 'fehlt'),
-                        patch.object(session, 'handle', without_preview if old else real),
+                        patch.object(session, 'handle', handle), patch.object(client, 'MODES', {}),
+                        patch.object(client, 'CONTROL_FILE', self.base / 'remote-control'),
                         patch.object(client, 'STREAMS', []), patch.object(session, 'SOCKET', path)):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -810,6 +818,167 @@ class AgentTest(unittest.TestCase):
             row = c.execute("SELECT ended_at,answer FROM live_sessions").fetchone()
         self.assertEqual((row['ended_at'], row['answer']), (then + agent_server.LIVE_LEASE, None))
 
+
+    # Fernsteuerung
+
+    CONTROL_OFFER = ('v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\na=group:BUNDLE 0 1\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\n'
+                     'm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:1\r\n')
+
+    def control(self, who, device=1):
+        return self.call('/api/live-sessions', 'POST', {'device_id': device, 'offer': self.CONTROL_OFFER, 'mode': 'steuern'}, who)
+
+    def rows(self):
+        with app.con() as c:
+            return {r['id']: r['ended_at'] for r in c.execute('SELECT id,ended_at FROM live_sessions')}
+
+    def test_control_limits_and_replacement(self):
+        self.add_devices(3)
+        preview = self.create('a', 1, 'vorschau')
+        first = self.create('a', 1, 'steuern')  # beendet die Vorschauen des Geräts
+        self.assertIsNotNone(self.rows()[preview])
+        self.assertRaisesRegex(ValueError, 'Fernsteuerung', self.create, 'b', 1, 'vorschau')
+        self.assertRaisesRegex(ValueError, 'gesteuert', self.create, 'b', 1, 'steuern')  # nicht verdrängt
+        watching = self.create('b', 1, 'ansehen')
+        self.assertRaisesRegex(ValueError, 'bereits', self.create, 'c', 1, 'ansehen')  # zusammen höchstens 2
+        with app.con() as c:
+            self.assertEqual(sorted(agent_server.live_active(c, 1)), sorted([first, watching]))
+        second = self.create('a', 2, 'ansehen')  # beendet die eigene Steuerung
+        self.assertIsNotNone(self.rows()[first])
+        self.create('c', 1, 'ansehen')
+        self.assertRaisesRegex(ValueError, 'bereits', self.create, 'a', 1, 'steuern')
+        self.assertIsNone(self.rows()[second])  # Ablehnung beendet nichts
+        third = self.create('a', 3, 'steuern')  # beendet die eigene Einzelansicht
+        self.assertIsNotNone(self.rows()[second])
+        self.create('a', 3, 'steuern')
+        self.assertIsNotNone(self.rows()[third])
+        with app.con() as c:
+            logged = [(r[0], json.loads(r[1])['mode']) for r in c.execute(
+                "SELECT action,result FROM audit WHERE targets='[3]' ORDER BY id")]
+        self.assertEqual(logged, [('live_start', 'steuern'), ('live_ende', 'steuern'), ('live_start', 'steuern')])
+
+    def test_control_has_its_own_lease_and_maximum(self):
+        now = int(time.time())
+        ages = {'frisch': ('steuern', 15, 15), 'still': ('steuern', 25, 25), 'alt': ('steuern', 310, 1),
+                'sehen': ('ansehen', 310, 25)}
+        with app.con() as c:
+            c.executemany("INSERT INTO live_sessions(id,username,device_id,mode,created_at,renewed_at,answer) VALUES(?,'admin',1,?,?,?,'v=0')",
+                          [(k, m, now - made, now - renewed) for k, (m, made, renewed) in ages.items()])
+            self.assertEqual(sorted(agent_server.live_active(c, 1)), ['frisch', 'sehen'])
+            self.assertEqual(agent_server.live_renew(c, 'still', 'admin'), 0)
+            self.assertEqual(agent_server.live_renew(c, 'frisch', 'admin'), 1)
+        rows = self.rows()
+        self.assertEqual((rows['still'], rows['alt']), (now - 25 + 20, now - 310 + 300))
+        self.assertEqual((rows['frisch'], rows['sehen']), (None, None))
+        with app.con() as c:
+            at = sorted(r[0] for r in c.execute("SELECT at FROM audit WHERE action='live_ende'"))
+        self.assertEqual(at, sorted(agent_server.datetime.fromtimestamp(x, agent_server.timezone.utc).isoformat()
+                                    for x in (now - 5, now - 10)))
+        self.assertEqual([agent_server.renew_after(m) for m in ('steuern', 'ansehen', 'vorschau')], [5, 15, 15])
+
+    def test_answered_control_ends_when_the_report_no_longer_lists_it(self):
+        with app.con() as c:
+            c.execute("INSERT INTO agents(device_id,certificate_fingerprint,enrolled_at) VALUES(1,'fp',0)")
+
+        def report(streams, result=None):
+            status, answer = agent_server.heartbeat(app.con, 'fp', {
+                'protocol': 1, 'version': 't', 'capabilities': ['live', 'control'], 'streams': streams, 'result': result})
+            self.assertEqual(status, 200, answer)
+            return answer
+
+        def answered(sid):
+            return {'id': sid, 'ok': True, 'answer': 'v=0'}
+        session = self.create('a', 1, 'steuern')
+        report([])  # noch unbeantwortet: der Client konnte sie nicht melden
+        self.assertIsNone(self.rows()[session])
+        with app.con() as c:
+            c.execute('UPDATE live_sessions SET created_at=created_at-15,renewed_at=renewed_at-15')
+        self.assertEqual(report([session], answered(session))['live'], [session])  # Antwort und Strom in einer Meldung
+        with app.con() as c:
+            self.assertGreaterEqual(c.execute('SELECT renewed_at FROM live_sessions').fetchone()[0], int(time.time()) - 2)
+        self.assertEqual(report([session])['live'], [session])
+        watching = self.create('b', 1, 'ansehen')
+        report([session], answered(watching))
+        self.assertEqual(report([])['live'], [watching])  # Ansichten enden so nicht
+        self.assertIsNotNone(self.rows()[session])
+        # Antwort ohne laufenden Strom (etwa nach verlorener Verbindung): sofort beendet.
+        lost = self.create('a', 1, 'steuern')
+        report([], answered(lost))
+        self.assertIsNotNone(self.rows()[lost])
+
+    def test_control_ends_with_login_device_and_agent(self):
+        self.add_devices(3)
+        teacher = self.teacher()
+        with app.con() as c:
+            uid = c.execute("SELECT id FROM users WHERE username='lehrer'").fetchone()[0]
+
+        def check(action, username='lehrer', device=1):
+            session = self.create(username, device, 'steuern')
+            self.assertEqual(action()[0], '200 OK')
+            self.assertIsNotNone(self.rows().get(session, 'gelöscht'))
+            with app.con() as c:
+                last = c.execute("SELECT action,result FROM audit WHERE action LIKE 'live%' ORDER BY id DESC").fetchone()
+            self.assertEqual((last[0], json.loads(last[1])['mode']), ('live_ende', 'steuern'))
+
+        check(lambda: self.call('/api/logout', 'POST', {}, teacher))
+        check(lambda: self.call(f'/api/users/{uid}', 'PUT', {'password': 'NeuesLehrerPasswort1'}, self.admin))
+        own = self.login('lehrer', 'NeuesLehrerPasswort1')
+        check(lambda: self.call('/api/me/password', 'POST', {'current_password': 'NeuesLehrerPasswort1',
+                                                           'new_password': 'NochEinPasswort123'}, own))
+        check(lambda: self.call(f'/api/users/{uid}', 'DELETE', {}, self.admin))
+        check(lambda: self.call('/api/devices/2', 'PUT', {'name': 'PC-2', 'host': 'pc2', 'enabled': False}, self.admin), 'admin', 2)
+        check(lambda: self.call('/api/devices/3', 'DELETE', {}, self.admin), 'admin', 3)
+        self.enroll(self.token())
+        check(lambda: self.call('/api/agents/revoke', 'POST', {'device_id': 1}, self.admin), 'admin')
+
+    def test_control_through_the_agent_needs_the_opt_in_file_and_the_session_agent(self):
+        running = self.live_setup()
+        opt_in = self.base / 'remote-control'
+
+        def able():
+            return 'control' in self.agents()[0]['capabilities']
+        for present, reported in ((False, True), (True, False)):
+            self.reported = reported
+            opt_in.touch() if present else opt_in.unlink(missing_ok=True)
+            time.sleep(1.5)
+            self.assertFalse(able(), (present, reported))
+            self.assertEqual(self.control(self.admin)[0], '400 Bad Request')
+            self.assertEqual(client.execute({'id': 'a', 'action': 'live-start', 'offer': 'v=0', 'mode': 'steuern'})['ok'], False)
+        self.assertEqual(running, {})
+        self.reported = True
+        opt_in.touch()
+        self.until(able)
+        status, _, data = self.control(self.admin)
+        self.assertEqual((status, data.get('answer'), data.get('renew_after')), ('201 Created', 'v=0 antwort', 5), data)
+        session = data['id']
+        self.assertEqual((self.modes[session], client.MODES), ('steuern', {session: 'steuern'}))
+        time.sleep(2.5)  # mehrere Meldungen: die laufende Steuerung bleibt
+        self.assertEqual((list(running), self.rows()[session]), ([session], None))
+        running.clear()  # Sitzungs-Agent hat den Strom beendet
+        self.until(lambda: self.rows()[session] is not None)
+        session = self.control(self.admin)[2]['id']
+        self.until(lambda: client.STREAMS == [session])
+        opt_in.unlink()
+        self.until(lambda: not running and self.rows()[session] is not None)
+        self.assertFalse(able())
+        viewing = self.start_live(self.admin)[2]['id']  # Ansehen braucht keine Freischaltung
+        time.sleep(1.5)
+        self.assertEqual((list(running), self.rows()[viewing]), ([viewing], None))
+
+    def test_session_link_forgets_control_on_drop(self):
+        short = tempfile.TemporaryDirectory(dir='/tmp')
+        self.addCleanup(short.cleanup)
+        link = client.SessionLink(short.name + '/s')
+        self.addCleanup(link.server.close)
+        with patch.object(link, 'request', lambda message: {'streams': [], 'control': True}):
+            link.sync([])
+        self.assertTrue(link.control)
+        link.drop()
+        self.assertFalse(link.control)
+        for answer in (None, {'streams': []}, {'streams': [], 'control': 1}):
+            link.control = True
+            with patch.object(link, 'request', lambda message: answer):
+                link.sync([])
+            self.assertFalse(link.control, answer)
 
     def test_session_agent_drops_unresolvable_mdns_candidates(self):
         session = SourceFileLoader('slmc_session_sdp', str(ROOT / 'client/schullinux-session-agent')).load_module()

@@ -16,7 +16,9 @@ LONG_POLL, COMMAND_TTL = 25, 120  # Sekunden: Warten auf Aufträge, Gültigkeit 
 CHANGED = threading.Condition()  # neuer Auftrag oder neue Rückmeldung
 MAX_BODY, MAX_CONNECTIONS, DAYS_CA, DAYS_LEAF = 32768, 256, 3650, 825
 LIVE_LEASE, LIVE_MAX, LIVE_ANSWER, LIVE_PER_DEVICE, MAX_SDP = 45, 600, 20, 2, 20000  # Sekunden; Größe in Zeichen
-LIVE_MODES, PREVIEWS_PER_USER = ("ansehen", "vorschau"), 4  # LIVE_PER_DEVICE gilt je Modus
+LIVE_MODES, PREVIEWS_PER_USER = ("ansehen", "vorschau", "steuern"), 4
+# LIVE_PER_DEVICE: Vorschauen für sich, Einzelansichten und Steuerungen zusammen.
+CONTROL_LEASE, CONTROL_MAX, CONTROL_RENEW = 20, 300, 5  # Fernsteuerung (docs/REMOTE_CONTROL.md)
 DEADLINE, PER_ADDRESS = 15, 4  # Sekunden je Verbindung insgesamt, gleichzeitige Verbindungen je Client
 # DER-Anfang eines öffentlichen EC-P-256-Schlüssels (SubjectPublicKeyInfo).
 P256 = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
@@ -200,7 +202,7 @@ def live_audit(c, username, action, device_id, mode, at=None):
 
 
 def live_log(c, username, action, device_id, mode, at=None):
-    """Einzelansicht: Beginn und Ende. Vorschauen entstehen beim Scrollen von selbst und würden das Protokoll
+    """Einzelansicht und Fernsteuerung: Beginn und Ende. Vorschauen entstehen beim Scrollen von selbst und würden das Protokoll
     verdrängen: je Lehrkraft, Gerät und LIVE_MAX ein Eintrag "live_vorschau"."""
     if mode != "vorschau":
         return live_audit(c, username, action, device_id, mode, at)
@@ -210,11 +212,31 @@ def live_log(c, username, action, device_id, mode, at=None):
         live_audit(c, username, "live_vorschau", device_id, mode)
 
 
+def limits(mode):
+    """(Frist ohne Verlängerung, Höchstdauer) in Sekunden."""
+    return (CONTROL_LEASE, CONTROL_MAX) if mode == "steuern" else (LIVE_LEASE, LIVE_MAX)
+
+
+def renew_after(mode):
+    return CONTROL_RENEW if mode == "steuern" else LIVE_LEASE // 3
+
+
+def earliest(now):
+    """Werte für DEADLINE_SQL: älteste noch gültige Verlängerung und ältester Beginn je Modus."""
+    (lease, longest), (other_lease, other_longest) = limits("steuern"), limits("ansehen")
+    return now - lease, now - other_lease, now - longest, now - other_longest
+
+
+RENEWED_SQL = "renewed_at>=CASE mode WHEN 'steuern' THEN ? ELSE ? END"
+CREATED_SQL = "created_at>=CASE mode WHEN 'steuern' THEN ? ELSE ? END"
+
+
 def live_end(c, where, values):
     """Offene Sitzungen beenden; where ist stets ein fester Ausdruck aus diesem Modul."""
     for row in c.execute("SELECT * FROM live_sessions WHERE ended_at IS NULL AND " + where, values).fetchall():
         # Bei abgelaufenen Sitzungen gilt der Ablauf, nicht der Zeitpunkt des Aufräumens.
-        ended = min(int(time.time()), row["renewed_at"] + LIVE_LEASE, row["created_at"] + LIVE_MAX)
+        lease, longest = limits(row["mode"])
+        ended = min(int(time.time()), row["renewed_at"] + lease, row["created_at"] + longest)
         # Ein anderer Thread kann die Sitzung seit dem SELECT beendet haben: nur einmal protokollieren.
         if not c.execute("UPDATE live_sessions SET ended_at=?,offer=NULL,answer=NULL WHERE id=? AND ended_at IS NULL",
                          (ended, row["id"])).rowcount:
@@ -223,8 +245,7 @@ def live_end(c, where, values):
 
 
 def live_expire(c):
-    now = int(time.time())
-    live_end(c, "(renewed_at<? OR created_at<?)", (now - LIVE_LEASE, now - LIVE_MAX))
+    live_end(c, f"NOT ({RENEWED_SQL} AND {CREATED_SQL})", earliest(int(time.time())))
 
 
 def live_create(c, username, device_id, offer, mode="ansehen"):
@@ -233,19 +254,26 @@ def live_create(c, username, device_id, offer, mode="ansehen"):
         raise ValueError("Unbekannter Ansichtsmodus")
     c.execute("BEGIN IMMEDIATE")  # Zählen und Anlegen als ein Schritt
     live_expire(c)
-    if mode == "ansehen":
-        live_end(c, "username=? AND mode='ansehen'", (username,))
+    if mode != "vorschau":
+        live_end(c, "username=? AND mode IN ('ansehen','steuern')", (username,))
+        controlled = live_active(c, device_id, "steuern")
+        if mode == "steuern" and controlled:
+            raise ValueError("Dieses Gerät wird bereits von anderen gesteuert")
+        taken = len(controlled) + len(live_active(c, device_id, "ansehen"))
     else:
         live_end(c, "username=? AND mode='vorschau' AND device_id=?", (username, device_id))
         if live_active(c, device_id, "ansehen"):
             raise ValueError("An diesem Gerät läuft eine Einzelansicht")
+        if live_active(c, device_id, "steuern"):
+            raise ValueError("An diesem Gerät läuft eine Fernsteuerung")
         if c.execute("SELECT COUNT(*) FROM live_sessions WHERE username=? AND mode='vorschau' AND ended_at IS NULL",
                      (username,)).fetchone()[0] >= PREVIEWS_PER_USER:
             raise ValueError(f"Höchstens {PREVIEWS_PER_USER} Live-Vorschauen gleichzeitig")
-    if len(live_active(c, device_id, mode)) >= LIVE_PER_DEVICE:
+        taken = len(live_active(c, device_id, mode))
+    if taken >= LIVE_PER_DEVICE:
         raise ValueError("Dieses Gerät wird bereits von anderen angesehen")
-    if mode == "ansehen":
-        live_end(c, "device_id=? AND mode='vorschau'", (device_id,))  # Vorrang der Einzelansicht
+    if mode != "vorschau":
+        live_end(c, "device_id=? AND mode='vorschau'", (device_id,))  # Vorrang vor Vorschauen
     session, now = secrets.token_hex(16), int(time.time())
     c.execute("INSERT INTO live_sessions(id,username,device_id,mode,created_at,renewed_at,offer) VALUES(?,?,?,?,?,?,?)",
               (session, username, device_id, mode, now, now, offer))
@@ -261,11 +289,10 @@ def live_renew(c, session, username):
 
 
 def live_active(c, device_id, mode=None):
-    now = int(time.time())
     return [r[0] for r in c.execute(
         "SELECT s.id FROM live_sessions s JOIN devices d ON d.id=s.device_id AND d.enabled=1 "
-        "WHERE s.device_id=? AND s.ended_at IS NULL AND s.renewed_at>=? AND s.created_at>=? AND (? IS NULL OR s.mode=?)",
-        (device_id, now - LIVE_LEASE, now - LIVE_MAX, mode, mode))]
+        f"WHERE s.device_id=? AND s.ended_at IS NULL AND s.{RENEWED_SQL} AND s.{CREATED_SQL} AND (? IS NULL OR s.mode=?)",
+        (device_id, *earliest(int(time.time())), mode, mode))]
 
 
 def live_wait(connect, session, timeout):
@@ -439,8 +466,16 @@ def heartbeat(connect, print_, data, authenticated=lambda: None):
             c.execute("UPDATE internet_lock_states SET command_id=NULL,error=? WHERE device_id=? AND command_id=?",
                       ("" if result["ok"] else result.get("error", "")[:300] or "Fehlgeschlagen", device_id, result["id"]))
             error = "" if result["ok"] and result.get("answer") else result.get("error", "")[:300] or "Fehlgeschlagen"
-            c.execute("UPDATE live_sessions SET offer=NULL,answer=?,error=? WHERE id=? AND device_id=? AND ended_at IS NULL "
-                      "AND offer IS NOT NULL", (None if error else result["answer"], error, result["id"], device_id))
+            # Die kurze Frist der Steuerung beginnt erst mit der Antwort, nicht mit dem Warten darauf.
+            c.execute("UPDATE live_sessions SET offer=NULL,answer=?,error=?,"
+                      "renewed_at=CASE mode WHEN 'steuern' THEN ? ELSE renewed_at END "
+                      "WHERE id=? AND device_id=? AND ended_at IS NULL AND offer IS NOT NULL",
+                      (None if error else result["answer"], error, int(time.time()), result["id"], device_id))
+        # Nach dem Speichern der Antwort: Der Client nennt eine gestartete Sitzung schon in derselben Meldung.
+        # Fehlt eine beantwortete Steuerung, läuft sie nicht mehr (Schüler abgemeldet, Sitzungs-Agent beendet).
+        streams = data.get("streams", [])
+        live_end(c, "device_id=? AND mode='steuern' AND answer IS NOT NULL AND id NOT IN (%s)" % ",".join("?" * len(streams)),
+                 (device_id, *streams))
     authenticated()
     if result:
         notify()  # nur wenn jemand darauf wartet; jede Meldung weckte sonst alle wartenden Threads

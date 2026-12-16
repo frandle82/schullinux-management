@@ -2,6 +2,7 @@
 # Richtet den SchulLinux-Agenten auf einem Xubuntu-Client ein und registriert ihn.
 # Aufruf: sudo bash client/install-agent-client.sh https://SERVER:8443 SERVER_TLS.crt
 # Ein bereits registrierter Client wird nur aktualisiert; mit NEU=1 davor neu registrieren.
+# Fernsteuerung: FERNSTEUERUNG=1 schaltet sie frei, FERNSTEUERUNG=0 sperrt sie; ohne Angabe bleibt alles, wie es ist.
 # SERVER_TLS.crt ist eine Kopie von /etc/schullinux/tls.crt des Servers (nur das Zertifikat, nie der Schluessel).
 # Der Registrierungs-Token wird abgefragt (Geraete -> "Agent registrieren"), er steht nie auf der Befehlszeile.
 set -Eeuo pipefail
@@ -9,6 +10,10 @@ set -Eeuo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 server=${1:-}; cert=${2:-}
 [[ "$server" == https://* && -f "$cert" ]] || { echo "Verwendung: $0 https://SERVER:8443 SERVER_TLS.crt" >&2; exit 1; }
+control=${FERNSTEUERUNG:-}; control_file=/etc/schullinux-remote-control
+[[ -z "$control" || "$control" == 0 || "$control" == 1 ]] || { echo 'FERNSTEUERUNG muss 0 oder 1 sein.' >&2; exit 1; }
+# Das Sperren haengt von nichts Weiterem ab: sofort, auch wenn spaeter etwas fehlschlaegt.
+if [[ "$control" == 0 ]]; then rm -f "$control_file"; echo 'Fernsteuerung gesperrt.'; fi
 for f in schullinux-agent schullinux-helper schullinux-session-agent; do [[ -f "$here/$f" ]] || { echo "Fehlt: $here/$f" >&2; exit 1; }; done
 python3 -I -c 'import gi
 for n in ("Gst","GstWebRTC","GstSdp","Gtk"): gi.require_version(n,"3.0" if n=="Gtk" else "1.0")
@@ -16,6 +21,15 @@ from gi.repository import Gst
 Gst.init(None)
 raise SystemExit(0 if all(Gst.ElementFactory.find(e) for e in ("ximagesrc","x264enc","webrtcbin","nicesrc","dtlsenc","srtpenc","h264parse","rtph264pay")) else 1)' 2>/dev/null \
  || { echo 'Pakete fuer die Live-Ansicht fehlen: apt-get install python3-gi gir1.2-gtk-3.0 gir1.2-gstreamer-1.0 gir1.2-gst-plugins-bad-1.0 gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-x gstreamer1.0-nice' >&2; exit 1; }
+if [[ "$control" == 1 || ( -z "$control" && -f "$control_file" ) ]]; then
+ python3 -I -c 'import ctypes, gi
+gi.require_version("Gst","1.0")
+from gi.repository import Gst
+Gst.init(None)
+for name in ("libX11.so.6","libXtst.so.6","libXext.so.6"): ctypes.CDLL(name)
+raise SystemExit(0 if all(Gst.ElementFactory.find(e) for e in ("sctpenc","sctpdec")) else 1)' 2>/dev/null \
+  || { echo 'Fuer die Fernsteuerung fehlen Pakete: apt-get install libx11-6 libxtst6 libxext6 gstreamer1.0-plugins-bad' >&2; [[ "$control" != 1 ]] || exit 1; }
+fi
 command -v openssl >/dev/null || { echo 'openssl fehlt: apt-get install openssl' >&2; exit 1; }
 openssl x509 -in "$cert" -noout || { echo 'Keine gueltige Zertifikatsdatei.' >&2; exit 1; }
 id slmc-agent >/dev/null 2>&1 || useradd --system --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin slmc-agent
@@ -87,5 +101,12 @@ systemctl daemon-reload
 systemctl enable --now schullinux-helper.socket
 systemctl enable schullinux-agent.service
 systemctl restart schullinux-agent.service
+# Erst zum Schluss: Ein abgebrochener Lauf schaltet nichts frei. Der Agent prueft die Datei bei jeder Meldung.
+if [[ "$control" == 1 ]]; then
+ rm -f "$control_file"
+ : >"$control_file"
+ chmod 644 "$control_file"
+ echo 'Fernsteuerung freigeschaltet (nutzbar nach der naechsten Anmeldung des Schuelers).'
+fi
 [[ -f /etc/schullinux-internet.conf ]] || echo 'Hinweis: Fuer die Internetsperre fehlt der Filter (install-maintenance-client.sh SCHLUESSEL.pub SCHULNETZ).'
 echo 'Agent eingerichtet. Im Dashboard erscheint das Geraet nach etwa 30 Sekunden als "Agent verbunden".'

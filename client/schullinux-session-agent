@@ -3,25 +3,49 @@
 
 Startet mit der grafischen Sitzung und verbindet sich mit dem lokalen SchulLinux-Agenten. Der fragt,
 dieser antwortet; je Zeile ein JSON-Objekt. Solange ein Bild läuft, ist ein Hinweis sichtbar.
+
+Fernsteuerung (docs/REMOTE_CONTROL.md): Eingaben kommen über den DataChannel "input" und gehen per XTEST an
+die X11-Sitzung. Sie werden nirgends protokolliert.
 """
-import faulthandler, json, os, pwd, socket, sys, threading, time
+import collections, ctypes, faulthandler, json, os, pwd, re, signal, socket, subprocess, sys, threading, time
 from types import SimpleNamespace
 
 SOCKET = os.getenv("SCHULLINUX_SESSION_SOCKET", "/run/schullinux-agent/session.sock")
 STUDENT = "schueler"
-MAX_STREAMS, MAX_SECONDS, SILENCE = 2, 600, 90  # MAX_STREAMS je Modus
+MAX_STREAMS, MAX_SECONDS, SILENCE = 2, 600, 90  # Vorschauen für sich, Einzelansichten und Steuerungen zusammen
 # Stufen je Modus (Breite, Höhe, Bilder/s, kbit/s): oben das Profil, abwärts bei hoher CPU-Last.
 LADDER = {"ansehen": ((1280, 720, 10, 2000), (1280, 720, 7, 1500), (960, 540, 7, 1200), (640, 360, 5, 800)),
           "vorschau": ((480, 270, 2, 200), (320, 180, 1, 120))}
+LADDER["steuern"] = LADDER["ansehen"]
 SAMPLE = 3  # Sekunden zwischen zwei Messungen der CPU-Last
 HIGH, LOW, DOWN_AFTER, UP_AFTER = 80, 50, 2, 6  # Prozent; aufeinanderfolgende Messungen
 PATIENCE = 3  # Sekunden je Schritt der Aushandlung
 NOTICE = "● Dein Bildschirm wird angesehen"
+NOTICE_CONTROL = "● Dein Gerät wird ferngesteuert"
+
+# Fernsteuerung: Wächter in Sekunden. CONNECT gilt, bis der DataChannel da ist, SILENCE erst danach.
+CONTROL_MAX, CONTROL_CONNECT, CONTROL_SILENCE, CONTROL_IDLE, CONTROL_SYNC = 300, 30, 6, 120, 35
+MAX_MESSAGE, MAX_RATE, MAX_TEXT = 512, 200, 64  # Byte, Nachrichten je Sekunde, Zeichen
+SETTLE, TYPE_WAIT = 0.02, 0.1  # Sekunden nach dem Belegen und vor dem Zurücksetzen der Keycodes
+# Text blockiert die Hauptschleife und damit die Wächter: je Durchlauf nur wenige Zeichen, begrenzter Rückstau.
+DRAIN_TEXT, MAX_BACKLOG = 16, 512  # Zeichen
+RESTARTS, RESTART_WINDOW = 5, 600  # Neustarts nach einem Absturz je Zeitraum in Sekunden
+NO_DISPLAY = 3  # Endekennung ohne grafische Sitzung (auch nach der Abmeldung): kein weiterer Neustart
+HANDLERS = []  # Xlib hält nur den nackten Zeiger; die Rückrufe dürfen nie freigegeben werden.
+# Keysyms. Nur diese Modifikatoren werden gehalten; alle anderen Tasten sind Drücken und Loslassen.
+SHIFT_KEYS, CTRL_KEYS, ALT_KEYS = {0xffe1, 0xffe2}, {0xffe3, 0xffe4}, {0xffe9, 0xffea}
+SUPER_KEYS, ALTGR_KEY = {0xffeb, 0xffec}, 0xfe03
+MODIFIERS = SHIFT_KEYS | CTRL_KEYS | ALT_KEYS | SUPER_KEYS | {ALTGR_KEY}
+BACKSPACE, DELETE, FUNCTION_KEYS = 0xff08, 0xffff, set(range(0xffbe, 0xffca))  # F1 bis F12
+# Erlaubt ist nur, was hier steht; XF86-Tasten (VT-Wechsel, Ungrab) und Terminate_Server fehlen also.
+SPECIAL_KEYS = FUNCTION_KEYS | {0x20, BACKSPACE, 0xff09, 0xff0d, 0xff1b, DELETE, 0xff63, 0xff67,
+                                *range(0xff50, 0xff58)}  # Pos1, Pfeile, Bild auf/ab, Ende
+COMBINABLE = {ord(c) for c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"}
+LOCK_MASK, CTRL_MASK, ALT_MASK, SUPER_MASK = 2, 4, 8, 64  # X-Zustandsbits
 
 
 def payload_type(sdp):
     """H.264-Nutzlasttyp des Browsers (Baseline, packetization-mode 1)."""
-    import re
     for pt in re.findall(r"a=rtpmap:(\d+) H264/90000", sdp):
         fmtp = re.search(rf"a=fmtp:{pt} ([^\r\n]+)", sdp)
         if fmtp and "packetization-mode=1" in fmtp[1] and "profile-level-id=42" in fmtp[1]:
@@ -72,6 +96,525 @@ def log(text):
     print(f"{time.strftime('%H:%M:%S')} Live: {text}", file=sys.stderr, flush=True)
 
 
+def is_position(value):
+    return type(value) in (int, float) and 0 <= value <= 1  # NaN und Unendlich fallen durch
+
+
+def parse_message(data):
+    """Prüft eine Nachricht des Browsers; None, wenn sie nicht zum Vertrag passt."""
+    try:
+        message = json.loads(data)
+        kind = message["t"]
+        if kind == "ping":
+            valid = all(type(message[k]) is list and len(message[k]) <= 16 and all(type(v) is int for v in message[k])
+                        for k in ("h", "m"))
+        elif kind == "m":
+            valid = is_position(message["x"]) and is_position(message["y"])
+        elif kind == "b":
+            valid = type(message["b"]) is int and message["b"] in (1, 2, 3) and type(message["d"]) is bool \
+                and is_position(message["x"]) and is_position(message["y"])
+        elif kind == "w":
+            valid = all(type(message[k]) is int and message[k] in (-1, 0, 1) for k in ("dx", "dy"))
+        elif kind == "k":
+            valid = type(message["k"]) is int and 0 < message["k"] <= 0x1fffffff and type(message["d"]) is bool
+        elif kind == "text":
+            text = message["s"]
+            valid = type(text) is str and 0 < len(text) <= MAX_TEXT and text.isprintable()
+        else:
+            valid = False
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return message if valid else None
+
+
+def screen_point(x, y, width, height):
+    """Anteile am Videobild (mit schwarzen Rändern, videoscale add-borders) in Bildschirmpunkte."""
+    video_width, video_height = LADDER["steuern"][0][:2]  # alle Stufen haben dasselbe Seitenverhältnis
+    scale = min(video_width / width, video_height / height)
+    px = (x * video_width - (video_width - width * scale) / 2) / scale
+    py = (y * video_height - (video_height - height * scale) / 2) / scale
+    return min(max(int(px), 0), width - 1), min(max(int(py), 0), height - 1)
+
+
+class XErrorEvent(ctypes.Structure):
+    _fields_ = [("type", ctypes.c_int), ("display", ctypes.c_void_p), ("resourceid", ctypes.c_ulong),
+                ("serial", ctypes.c_ulong), ("error_code", ctypes.c_ubyte), ("request_code", ctypes.c_ubyte),
+                ("minor_code", ctypes.c_ubyte)]
+
+
+X_ERROR_HANDLER = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(XErrorEvent))
+
+
+class X11:
+    """Dünne ctypes-Schicht über libX11, libXtst und libXext: eigene Display-Verbindung, nur im Hauptthread.
+    Ohne argtypes/restype schnitte ctypes 64-Bit-Zeiger ab."""
+
+    def __init__(self, load=ctypes.CDLL):
+        x11, xtst, xext = load("libX11.so.6"), load("libXtst.so.6"), load("libXext.so.6")
+        display, xid, keysym = ctypes.c_void_p, ctypes.c_ulong, ctypes.c_ulong
+        int_, uint, ubyte = ctypes.c_int, ctypes.c_uint, ctypes.c_ubyte
+        ints, uints, xids, keysyms = (ctypes.POINTER(t) for t in (int_, uint, xid, keysym))
+        for library, name, result, arguments in (
+                (x11, "XOpenDisplay", display, [ctypes.c_char_p]),
+                (x11, "XDefaultRootWindow", xid, [display]),
+                (x11, "XGetGeometry", int_, [display, xid, xids, ints, ints, uints, uints, uints, uints]),
+                (x11, "XKeysymToKeycode", ubyte, [display, keysym]),
+                (x11, "XDisplayKeycodes", int_, [display, ints, ints]),
+                (x11, "XGetKeyboardMapping", keysyms, [display, ubyte, int_, ints]),
+                (x11, "XChangeKeyboardMapping", int_, [display, int_, int_, keysyms, int_]),
+                (x11, "XFree", int_, [ctypes.c_void_p]),
+                (x11, "XSync", int_, [display, int_]),
+                (x11, "XPending", int_, [display]),
+                (x11, "XNextEvent", int_, [display, ctypes.c_void_p]),
+                (x11, "XRefreshKeyboardMapping", int_, [ctypes.c_void_p]),
+                (x11, "XSetErrorHandler", ctypes.c_void_p, [X_ERROR_HANDLER]),
+                (x11, "XQueryPointer", int_, [display, xid, xids, xids, ints, ints, ints, ints, uints]),
+                (x11, "XkbLockModifiers", int_, [display, uint, uint, uint]),
+                (xtst, "XTestQueryExtension", int_, [display, ints, ints, ints, ints]),
+                (xtst, "XTestFakeKeyEvent", int_, [display, uint, int_, ctypes.c_ulong]),
+                (xtst, "XTestFakeButtonEvent", int_, [display, uint, int_, ctypes.c_ulong]),
+                (xtst, "XTestFakeMotionEvent", int_, [display, int_, int_, int_, ctypes.c_ulong]),
+                (xext, "XShapeCombineRectangles", None,
+                 [display, xid, int_, int_, int_, ctypes.c_void_p, int_, int_, int_])):
+            function = getattr(library, name)
+            function.restype, function.argtypes = result, arguments
+        self.x11, self.xtst, self.xext = x11, xtst, xext
+        self.display = x11.XOpenDisplay(None)
+        if not self.display:
+            raise OSError("Kein X-Display")
+        if not xtst.XTestQueryExtension(self.display, *(ctypes.byref(int_()) for _ in range(4))):
+            raise OSError("XTEST fehlt")
+        self.root = x11.XDefaultRootWindow(self.display)
+        # Die Vorgabe von Xlib beendet den Prozess bei jedem Fehler (etwa BadValue). Fehler fremder
+        # Verbindungen (GTK) gehen weiter an den bisherigen Empfänger.
+        self.previous, chaining = None, []
+
+        def on_error(display, event):
+            if display != self.display and self.previous:
+                if chaining:  # Der Fremde ruft seinerseits uns auf: keine Schleife.
+                    return 0
+                chaining.append(True)
+                try:
+                    return self.previous(display, event)
+                finally:
+                    chaining.clear()
+            log(f"X-Fehler {event.contents.error_code} (Anfrage {event.contents.request_code})")
+            return 0
+        self.on_error = X_ERROR_HANDLER(on_error)  # Referenz halten, solange Xlib den Zeiger kennt
+        HANDLERS.append(self.on_error)  # auch wenn der Aufbau danach scheitert
+        self.guard()
+
+    def guard(self):
+        """GDK oder GStreamer können den Fehlerbehandler ersetzen; dessen Vorgabe beendet den Prozess."""
+        address = self.x11.XSetErrorHandler(self.on_error)
+        if address and not self.previous and address != ctypes.cast(self.on_error, ctypes.c_void_p).value:
+            self.previous = X_ERROR_HANDLER(address)
+
+    def size(self):
+        root, x, y = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_int()
+        width, height, border, depth = (ctypes.c_uint() for _ in range(4))
+        self.x11.XGetGeometry(self.display, self.root, *map(ctypes.byref, (root, x, y, width, height, border, depth)))
+        return width.value, height.value
+
+    def keycode(self, keysym):
+        return self.x11.XKeysymToKeycode(self.display, keysym)
+
+    def key(self, code, down):
+        self.xtst.XTestFakeKeyEvent(self.display, code, down, 0)
+
+    def button(self, button, down):
+        self.xtst.XTestFakeButtonEvent(self.display, button, down, 0)
+
+    def motion(self, x, y):
+        self.xtst.XTestFakeMotionEvent(self.display, -1, x, y, 0)
+
+    def modifiers(self):
+        window, position, mask = ctypes.c_ulong(), ctypes.c_int(), ctypes.c_uint()
+        self.x11.XQueryPointer(self.display, self.root, ctypes.byref(window), ctypes.byref(window),
+                               *(ctypes.byref(position) for _ in range(4)), ctypes.byref(mask))
+        return mask.value
+
+    def caps_lock(self, on):
+        self.x11.XkbLockModifiers(self.display, 0x100, LOCK_MASK, LOCK_MASK if on else 0)  # 0x100: XkbUseCoreKbd
+
+    def mapping(self):
+        """{Keycode: [Keysyms]} der ganzen Tastatur, frisch vom X-Server."""
+        low, high, per = ctypes.c_int(), ctypes.c_int(), ctypes.c_int()
+        self.x11.XDisplayKeycodes(self.display, ctypes.byref(low), ctypes.byref(high))
+        table = self.x11.XGetKeyboardMapping(self.display, low.value, high.value - low.value + 1, ctypes.byref(per))
+        if not table:
+            return {}
+        try:
+            return {code: table[(code - low.value) * per.value:(code - low.value + 1) * per.value]
+                    for code in range(low.value, high.value + 1)}
+        finally:
+            self.x11.XFree(table)
+
+    def map_keycode(self, code, keysym):
+        """Dasselbe Keysym ohne und mit Umschalt; 0 gibt den Keycode wieder frei."""
+        self.x11.XChangeKeyboardMapping(self.display, code, 2, (ctypes.c_ulong * 2)(keysym, keysym), 1)
+
+    def click_through(self, window):
+        self.xext.XShapeCombineRectangles(self.display, window, 2, 0, 0, None, 0, 0, 0)  # leere Eingabeform
+        self.sync()
+
+    def sync(self):
+        self.x11.XSync(self.display, 0)
+
+    def refresh(self):
+        """Nach einem Wechsel des Tastaturlayouts kennt Xlib sonst noch die alte Belegung."""
+        event = (ctypes.c_long * 24)()  # XEvent
+        while self.x11.XPending(self.display):
+            self.x11.XNextEvent(self.display, event)
+            if ctypes.cast(event, ctypes.POINTER(ctypes.c_int))[0] == 34:  # MappingNotify
+                self.x11.XRefreshKeyboardMapping(event)
+
+
+class Remote:
+    """Die eine Fernsteuerung: Eingabe-Tor, gehaltene Tasten, Wächter.
+
+    revoke, claim, receive, lost, synced und run sind thread-sicher (GStreamer- und Verbindungs-Thread);
+    alles andere, insbesondere jeder Zugriff auf X, läuft nur im Hauptthread. post(f) führt f dort aus."""
+
+    def __init__(self, x, notice, post, clock=time.monotonic, sleep=time.sleep, record=None):
+        self.x, self.notice, self.post, self.clock, self.sleep, self.record = x, notice, post, clock, sleep, record
+        self.stop = lambda session: None  # Streams.stop: beendet auch die Pipeline
+        self.lock, self.queue, self.waking, self.backlog = threading.Lock(), collections.deque(), False, 0
+        self.session, self.is_mapped, self.dead, self.claimed, self.heard = None, False, False, False, None
+        self.since = self.synced_at = self.acted = self.window = self.count = 0
+        self.keys, self.buttons = {}, set()  # gehalten: {Keysym: Keycode}, Maustasten
+        self.used = None  # {Keycode: Keysym}, gerade für Text belegt
+
+    def open(self):
+        """Eingabe-Tor: nur bei laufender Steuerung mit sichtbarem Hinweis."""
+        return self.session is not None and self.is_mapped and not self.dead
+
+    def startup(self):
+        """Gibt frei, was ein abgestürzter Vorgänger gedrückt oder belegt hinterlassen hat."""
+        self.restore_record()
+        for keysym in sorted(MODIFIERS):
+            code = self.x.keycode(keysym)
+            if code:
+                self.x.key(code, False)
+        for button in (1, 2, 3):
+            self.x.button(button, False)
+        self.x.sync()
+
+    def begin(self, session):
+        if self.session is not None:
+            self.end(self.session)
+        self.x.refresh()
+        now = self.clock()
+        with self.lock:
+            self.queue.clear()
+            self.backlog = 0
+            self.session, self.dead, self.claimed, self.heard = session, False, False, None
+            self.since = self.synced_at = self.acted = self.window = now
+            self.count = 0
+        self.notice.show()  # das Tor öffnet erst map-event
+
+    def end(self, session):
+        """Tor schließen, alles loslassen, Hinweis weg. Danach darf die Pipeline enden."""
+        if session != self.session:
+            return
+        with self.lock:
+            self.session, self.is_mapped, self.backlog = None, False, 0
+            self.queue.clear()
+        self.release()
+        self.restore_record()
+        self.notice.hide()
+
+    def revoke(self, session):
+        """Schließt das Tor sofort, auch während der Hauptthread noch beschäftigt ist."""
+        with self.lock:
+            if session == self.session:
+                self.dead = True
+
+    def run(self, function):
+        """Führt function im Hauptthread aus und wartet darauf."""
+        if threading.current_thread() is threading.main_thread():
+            return function()
+        done, failed = threading.Event(), []
+
+        def task():
+            try:
+                function()
+            except Exception as error:
+                failed.append(error)
+            finally:
+                done.set()
+        self.post(task)
+        if not done.wait(PATIENCE):
+            raise RuntimeError("Hauptschleife antwortet nicht")
+        if failed:
+            raise failed[0]
+
+    def claim(self, session, label):
+        """Genau ein Kanal mit dem Namen "input" je Steuerung."""
+        with self.lock:
+            if session != self.session or self.dead or self.claimed or label != "input":
+                return False
+            self.claimed, self.heard = True, self.clock()
+            return True
+
+    def receive(self, session, data):
+        """GStreamer-Thread: begrenzen, einreihen, Hauptthread wecken."""
+        with self.lock:
+            if session != self.session or self.dead or not isinstance(data, str):
+                return
+            now = self.clock()
+            if now - self.window >= 1:
+                self.window, self.count = now, 0
+            self.count += 1
+            if len(data) > MAX_MESSAGE or len(data.encode("utf-8", "replace")) > MAX_MESSAGE:
+                return
+            if self.count > 2 * MAX_RATE or len(self.queue) >= 4 * MAX_RATE:
+                return
+            message = parse_message(data)
+            # Loslassen und Herzschlag gehen nicht im Überlauf verloren, sonst bliebe eine Taste hängen.
+            release = message is not None and (message["t"] == "ping" or message.get("d") is False)
+            if not release and (self.count > MAX_RATE or len(self.queue) >= 2 * MAX_RATE):
+                return
+            self.heard = now
+            if message is None:
+                return
+            if message["t"] == "text":
+                if self.backlog + len(message["s"]) > MAX_BACKLOG:
+                    return
+                self.backlog += len(message["s"])
+            self.queue.append((session, message))
+            wake, self.waking = not self.waking, True
+        if wake:
+            self.post(self.drain)
+
+    def lost(self, session, reason):
+        self.revoke(session)
+        self.post(lambda: self.finish(session, reason))
+
+    def synced(self, sessions):
+        with self.lock:
+            if self.session in sessions:
+                self.synced_at = self.clock()
+
+    def finish(self, session, reason):
+        if session is None or session != self.session:
+            return
+        log(f"steuern beendet: {reason}")
+        self.stop(session)
+        self.end(session)
+
+    def mapped(self, visible):
+        self.is_mapped = visible and self.session is not None
+        if not visible:
+            self.release()
+
+    def tick(self):
+        """Wächter im Hauptthread, unabhängig vom Verbindungs-Thread; True hält die Zeitschaltuhr."""
+        try:
+            session, now = self.session, self.clock()
+            if session is None:
+                return True
+            self.x.guard()
+            if now - self.since >= CONTROL_MAX:
+                self.finish(session, "Höchstdauer")
+            elif now - self.synced_at >= CONTROL_SYNC:
+                self.finish(session, "kein Abgleich mit dem Agenten")
+            elif self.heard is None and now - self.since >= CONTROL_CONNECT:
+                self.finish(session, "kein Eingabekanal")
+            elif self.heard is not None and now - self.heard >= CONTROL_SILENCE:
+                self.finish(session, "keine Nachricht vom Browser")
+            elif now - self.acted >= CONTROL_IDLE:
+                self.finish(session, "keine Eingabe")
+            else:
+                self.notice.raise_()
+        except Exception as error:
+            log(f"Wächter: {error}")
+        return True
+
+    def drain(self):
+        with self.lock:
+            self.waking, pending = False, len(self.queue)
+        text, budget = "", DRAIN_TEXT
+        try:
+            self.x.guard()
+            # Einzeln entnehmen: Was noch wartet, zählt weiter gegen die Grenzen in receive.
+            for _ in range(pending):
+                with self.lock:
+                    if not self.queue:
+                        break
+                    session, message = self.queue[0]
+                    if message["t"] == "text":
+                        if not budget:
+                            break
+                        part, rest = message["s"][:budget], message["s"][budget:]
+                        if rest:  # Den Rest erst, nachdem die Wächter wieder an der Reihe waren.
+                            self.queue[0] = (session, {"t": "text", "s": rest})
+                        else:
+                            self.queue.popleft()
+                        self.backlog -= len(part)
+                    else:
+                        self.queue.popleft()
+                if session != self.session:
+                    continue
+                if message["t"] == "text":  # aufeinanderfolgende Texte als ein Stapel
+                    self.acted = self.clock()
+                    text, budget = text + part, budget - len(part)
+                    continue
+                if text:
+                    self.type_text(text)
+                    text = ""
+                self.apply(message)
+            if text:
+                self.type_text(text)
+            self.x.sync()
+        except Exception as error:  # Nur die Art: Meldungen könnten Eingaben enthalten.
+            self.finish(self.session, f"Fehler bei der Eingabe ({type(error).__name__})")
+            return
+        with self.lock:
+            wake = bool(self.queue) and not self.waking
+            self.waking = self.waking or wake
+        if wake:
+            self.post(self.drain)
+
+    def apply(self, message):
+        kind = message["t"]
+        if kind == "ping":  # nennt das Gehaltene: Fehlendes loslassen, niemals drücken
+            self.release([k for k in self.keys if k not in message["h"]], self.buttons - set(message["m"]))
+            return
+        self.acted = self.clock()
+        if not self.open():
+            return
+        if kind == "m":
+            self.move(message)
+        elif kind == "b":
+            button = message["b"]
+            if message["d"]:
+                self.move(message)
+                self.x.button(button, True)
+                self.buttons.add(button)
+            elif button in self.buttons:
+                self.move(message)
+                self.release((), (button,))
+        elif kind == "w":
+            for direction, buttons in ((message["dy"], (4, 5)), (message["dx"], (6, 7))):
+                if direction:  # positiv wie im Browser: nach unten bzw. rechts
+                    button = buttons[direction > 0]
+                    self.x.button(button, True)
+                    self.x.button(button, False)
+        elif kind == "k":
+            self.key(message["k"], message["d"])
+
+    def move(self, message):
+        self.x.motion(*screen_point(message["x"], message["y"], *self.x.size()))
+
+    def key(self, keysym, down):
+        if keysym in MODIFIERS:
+            if not down:
+                self.release([keysym] if keysym in self.keys else [], ())
+                return
+            code = self.x.keycode(keysym)
+            if code and keysym not in self.keys:
+                self.x.key(code, True)
+                self.keys[keysym] = code
+        elif down and self.allowed(keysym):
+            code = self.x.keycode(keysym + 32 if ord("A") <= keysym <= ord("Z") else keysym)
+            if code:
+                self.x.key(code, True)
+                self.x.key(code, False)
+
+    def allowed(self, keysym):
+        held, state = set(self.keys), self.x.modifiers()  # state: auch Klebetasten und die echte Tastatur
+        control = bool(held & CTRL_KEYS or state & CTRL_MASK)
+        alt = bool(held & ALT_KEYS or state & ALT_MASK)
+        if control and alt and (keysym in FUNCTION_KEYS or keysym in (BACKSPACE, DELETE)):
+            return False  # VT-Wechsel, X-Server beenden, Abmelden
+        if keysym in SPECIAL_KEYS:
+            return True
+        return keysym in COMBINABLE and bool(held & (CTRL_KEYS | ALT_KEYS | SUPER_KEYS))
+
+    def release(self, keys=None, buttons=None):
+        """Ohne Angabe alles Gehaltene; auch bei geschlossenem Tor."""
+        for button in sorted(self.buttons if buttons is None else buttons):
+            self.x.button(button, False)
+            self.buttons.discard(button)
+        for keysym in list(self.keys if keys is None else keys):
+            self.x.key(self.keys.pop(keysym), False)
+        self.x.sync()
+
+    def type_text(self, text):
+        """Freie Keycodes vorübergehend mit den Zeichen belegen und tippen, unabhängig vom Tastaturlayout."""
+        state = self.x.modifiers()
+        if not self.open() or set(self.keys) & (CTRL_KEYS | ALT_KEYS | SUPER_KEYS) \
+                or state & (CTRL_MASK | ALT_MASK | SUPER_MASK):
+            return
+        wanted = [c if c < 0x100 else 0x01000000 | c for c in map(ord, text)]
+        pool = [code for code, symbols in self.x.mapping().items() if not any(symbols)]
+        if not pool:
+            log("Text nicht möglich: kein freier Keycode")
+            return
+        caps = state & LOCK_MASK
+        if caps:  # Die Feststelltaste des Geräts darf den Text nicht verändern.
+            self.x.caps_lock(False)
+        try:
+            start = 0
+            while start < len(wanted) and self.open() and self.clock() - self.since < CONTROL_MAX:
+                codes, end = {}, start
+                while end < len(wanted) and (wanted[end] in codes or len(codes) < len(pool)):
+                    if wanted[end] not in codes:
+                        codes[wanted[end]] = pool[len(codes)]
+                    end += 1
+                self.store(codes)
+                try:
+                    for keysym, code in codes.items():
+                        self.x.map_keycode(code, keysym)
+                    self.x.sync()
+                    self.sleep(SETTLE)
+                    for keysym in wanted[start:end]:
+                        if not self.open():
+                            break
+                        self.x.key(codes[keysym], True)
+                        self.x.key(codes[keysym], False)
+                    self.x.sync()
+                    self.sleep(TYPE_WAIT)  # Programme lesen die Belegung erst beim Verarbeiten der Taste.
+                finally:
+                    self.restore_record()
+                start = end
+        finally:
+            if caps:
+                self.x.caps_lock(True)
+                self.x.sync()
+
+    def store(self, codes):
+        """Vor dem Belegen vermerken, damit auch ein Neustart nach einem Absturz zurücksetzen kann."""
+        self.used = {code: keysym for keysym, code in codes.items()}
+        if self.record:
+            flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW
+            with open(os.open(self.record, flags, 0o600), "w") as handle:
+                json.dump(self.used, handle)
+
+    def restore_record(self):
+        """Setzt nur Keycodes zurück, die noch genau das Vermerkte tragen."""
+        entries = self.used
+        if entries is None and self.record:
+            try:
+                with open(os.open(self.record, os.O_RDONLY | os.O_NOFOLLOW)) as handle:
+                    entries = {int(code): int(keysym) for code, keysym in json.loads(handle.read(65536)).items()}
+            except (OSError, ValueError, TypeError, AttributeError):
+                entries = None
+        if entries:
+            mapping = self.x.mapping()
+            for code, keysym in entries.items():
+                if keysym and keysym in mapping.get(code, ()):
+                    self.x.map_keycode(code, 0)
+            self.x.sync()
+        self.used = None
+        if self.record:
+            try:
+                os.unlink(self.record)
+            except OSError:
+                pass
+
+
 class Streams:
     """Je Sitzung eine eigene GStreamer-Pipeline. changed(bool) meldet, ob gerade übertragen wird."""
 
@@ -89,17 +632,37 @@ class Streams:
         if missing:
             raise RuntimeError("Fehlende GStreamer-Elemente: " + ", ".join(missing))
         self.running, self.changed, self.lock = {}, changed, threading.Lock()
+        self.remote = None  # erst attach: ohne X11, XTEST und SCTP keine Fernsteuerung
+
+    def attach(self, remote):
+        self.remote, remote.stop = remote, self.stop
 
     def stop(self, session):
         # Erst unter der Sperre austragen: Danach fasst die Zeitschaltuhr die Pipeline nicht mehr an.
         with self.lock:
             stream = self.running.pop(session, None)
         if stream:
+            if stream.mode == "steuern":
+                # Zuerst Tor zu und alles loslassen, dann die Pipeline beenden.
+                self.remote.revoke(session)
+                try:
+                    self.remote.run(lambda: self.remote.end(session))
+                except Exception as error:
+                    log(f"Fernsteuerung beenden: {error}")
+                if stream.channel:
+                    # Der Browser erfährt das Ende sofort, nicht erst durch eine ICE-Zeitüberschreitung.
+                    try:
+                        stream.channel.emit("close")
+                        time.sleep(0.2)  # Zeit zum Senden, bevor die Pipeline steht
+                    except Exception as error:
+                        log(f"Kanal schließen: {error}")
             stream.pipeline.set_state(self.Gst.State.NULL)
         self.changed(bool(self.running))
 
     def keep(self, sessions):
         """Beendet alles, was der Server nicht (mehr) führt, was zu lange läuft oder abgebrochen ist."""
+        if self.remote:
+            self.remote.synced(sessions)
         dead = (self.rtc.WebRTCPeerConnectionState.FAILED, self.rtc.WebRTCPeerConnectionState.CLOSED)
         for session, stream in list(self.running.items()):
             if session not in sessions or time.monotonic() - stream.since > MAX_SECONDS \
@@ -109,8 +672,8 @@ class Streams:
     def ids(self):
         return list(self.running)
 
-    def of_mode(self, mode):
-        return [session for session, stream in self.running.items() if stream.mode == mode]
+    def of_mode(self, *modes):
+        return [session for session, stream in list(self.running.items()) if stream.mode in modes]
 
     def adapt(self, load):
         """Läuft im Hauptthread; start und stop laufen im Verbindungs-Thread."""
@@ -146,14 +709,20 @@ class Streams:
     def start(self, session, offer, mode="ansehen"):
         Gst, rtc = self.Gst, self.rtc
         pt = payload_type(offer)
-        if mode == "vorschau" and any(s != session for s in self.of_mode("ansehen")):
+        if mode == "steuern" and not self.remote:
+            raise RuntimeError("Fernsteuerung ist in dieser Sitzung nicht möglich")
+        if mode == "vorschau" and any(s != session for s in self.of_mode("ansehen", "steuern")):
             raise RuntimeError("Einzelansicht läuft, keine Vorschau")
         self.stop(session)
-        if mode == "ansehen":
-            for other in self.of_mode("vorschau"):
+        if mode == "vorschau":
+            while len(self.of_mode(mode)) >= MAX_STREAMS:
+                self.stop(self.of_mode(mode)[0])
+        else:
+            replaced = self.of_mode("vorschau") + (self.of_mode("steuern") if mode == "steuern" else [])
+            for other in replaced:
                 self.stop(other)
-        while len(self.of_mode(mode)) >= MAX_STREAMS:
-            self.stop(self.of_mode(mode)[0])
+            while len(self.of_mode("ansehen", "steuern")) >= MAX_STREAMS:
+                self.stop(self.of_mode("ansehen")[0])  # eine Ansicht verdrängt nie die Steuerung
         width, height, fps, bitrate = LADDER[mode][0]
         pipeline = Gst.parse_launch(
             "webrtcbin name=w bundle-policy=max-bundle "
@@ -166,14 +735,23 @@ class Streams:
             "rtph264pay config-interval=-1 aggregate-mode=zero-latency ! "
             f"application/x-rtp,media=video,encoding-name=H264,payload={pt} ! w.")
         web = pipeline.get_by_name("w")
+        def state(element, spec):
+            nick = element.get_property(spec.name).value_nick
+            log(f"{spec.name} {nick}")
+            if mode == "steuern" and spec.name == "connection-state" and nick in ("disconnected", "failed", "closed"):
+                self.remote.lost(session, f"Verbindung {nick}")
         for name in ("ice-connection-state", "connection-state"):
-            web.connect("notify::" + name, lambda element, spec: log(f"{spec.name} {element.get_property(spec.name).value_nick}"))
+            web.connect("notify::" + name, state)
+        if mode == "steuern":
+            web.connect("on-data-channel", self.data_channel, session)
         # Erst der Hinweis, dann das Bild.
-        stream = SimpleNamespace(pipeline=pipeline, web=web, since=time.monotonic(), mode=mode, state=(0, 0, 0), ready=False)
+        stream = SimpleNamespace(pipeline=pipeline, web=web, since=time.monotonic(), mode=mode, state=(0, 0, 0), ready=False, channel=None)
         with self.lock:
             self.running[session] = stream
         self.changed(True)
         try:
+            if mode == "steuern":
+                self.remote.run(lambda: self.remote.begin(session))
             pipeline.set_state(Gst.State.PLAYING)
             result, message = self.sdp.SDPMessage.new_from_text(without_mdns(offer))
             if result != self.sdp.SDPResult.OK:
@@ -189,11 +767,25 @@ class Streams:
             while web.get_property("ice-gathering-state") != rtc.WebRTCICEGatheringState.COMPLETE and time.monotonic() < end:
                 time.sleep(0.05)
             answer = web.get_property("local-description").sdp.as_text()
+            if mode == "steuern" and not re.search(r"^m=application [1-9]", answer, re.M):
+                raise RuntimeError("Eingabekanal nicht ausgehandelt")
             stream.ready = True
             return answer
         except BaseException:
             self.stop(session)
             raise
+
+    def data_channel(self, element, channel, session):
+        """GStreamer-Thread: nur Signale anschließen; beendet wird stets im Hauptthread."""
+        remote = self.remote
+        if not remote.claim(session, channel.get_property("label")):
+            return
+        with self.lock:
+            if session in self.running:
+                self.running[session].channel = channel
+        channel.connect("on-message-string", lambda c, text: remote.receive(session, text))
+        channel.connect("on-close", lambda c: remote.lost(session, "Kanal geschlossen"))
+        channel.connect("on-error", lambda c, error: remote.lost(session, "Kanalfehler"))
 
 
 def handle(request, streams):
@@ -209,7 +801,8 @@ def handle(request, streams):
             return {"session": session, "ok": False, "error": str(error)[:300]}
     if request.get("op") == "sync":
         streams.keep(set(request.get("sessions") or []))
-        return {"ok": True, "streams": streams.ids(), "preview": True}
+        return {"ok": True, "streams": streams.ids(), "preview": True,
+                "control": getattr(streams, "remote", None) is not None}
     return {"ok": False, "error": "Aktion nicht erlaubt"}
 
 
@@ -249,16 +842,102 @@ def serve(streams):
         time.sleep(5)
 
 
+class ControlNotice:
+    """Roter Hinweis; lässt Klicks durch. Das Eingabe-Tor folgt seinen map- und unmap-Ereignissen."""
+
+    def __init__(self, Gtk, x):
+        self.window = Gtk.Window(type=Gtk.WindowType.POPUP)
+        label = Gtk.Label(label=NOTICE_CONTROL, margin=8)
+        self.window.add(label)
+        style = Gtk.CssProvider()
+        style.load_from_data(b"window { background: #b00020; } label { color: #ffffff; font-weight: bold; }")
+        for widget in (self.window, label):
+            widget.get_style_context().add_provider(style, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+        self.window.set_keep_above(True)
+        self.window.move(12, 60)  # unter dem Hinweis zur Ansicht
+        self.window.realize()
+        self.window.get_display().sync()  # Für die zweite X-Verbindung muss das Fenster schon bestehen.
+        x.click_through(self.window.get_window().get_xid())
+
+    def connect(self, mapped):
+        self.window.connect("map-event", lambda *args: mapped(True))
+        self.window.connect("unmap-event", lambda *args: mapped(False))
+
+    def show(self):
+        self.window.show_all()
+        self.raise_()
+
+    def hide(self):
+        self.window.hide()
+
+    def raise_(self):
+        self.window.get_window().raise_()
+
+
+def control_missing(environ, find):
+    """Warum hier nicht gesteuert werden kann; None, wenn nichts fehlt (XTEST prüft X11)."""
+    if environ.get("XDG_SESSION_TYPE") != "x11":
+        return "keine X11-Sitzung"
+    missing = [e for e in ("sctpenc", "sctpdec") if not find(e)]
+    return "Fehlende GStreamer-Elemente: " + ", ".join(missing) if missing else None
+
+
+def remote_control(gi, Gtk, streams, post):
+    reason = control_missing(os.environ, streams.Gst.ElementFactory.find)
+    if reason:
+        raise RuntimeError(reason)
+    gi.require_version("GdkX11", "3.0")
+    from gi.repository import GdkX11  # noqa: F401, erst damit haben Fenster get_xid
+    x = X11()
+    notice = ControlNotice(Gtk, x)
+    runtime = os.getenv("XDG_RUNTIME_DIR")
+    remote = Remote(x, notice, post, record=os.path.join(runtime, "schullinux-keycodes.json") if runtime else None)
+    notice.connect(remote.mapped)
+    remote.startup()
+    return remote
+
+
+def supervise(command, popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep):
+    """Startet nach einem Absturz neu: Erst der Nachfolger gibt hängende Tasten frei (Remote.startup)."""
+    child, stopping, failures = None, False, []
+
+    def forward(number, frame):
+        nonlocal stopping
+        stopping = True
+        if child:
+            child.send_signal(number)
+    for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(number, forward)
+    while True:
+        child = popen(command)
+        if stopping:
+            child.send_signal(signal.SIGTERM)
+        code = child.wait()
+        if stopping or code in (0, NO_DISPLAY):
+            return 0
+        now = clock()
+        failures = [t for t in failures if now - t < RESTART_WINDOW] + [now]
+        if len(failures) > RESTARTS:
+            log(f"Sitzungsagent wiederholt beendet ({code}), kein weiterer Neustart")
+            return 1
+        log(f"Sitzungsagent beendet ({code}), Neustart")
+        sleep(2)
+        if stopping:
+            return 0
+
+
 def main():
     faulthandler.enable()  # ein Absturz in GStreamer soll im Protokoll stehen
     if pwd.getpwuid(os.getuid()).pw_name != STUDENT:
         return 0
+    if "--child" not in sys.argv[1:]:
+        return supervise([sys.executable, "-I", os.path.abspath(__file__), "--child"])
     import gi
     gi.require_version("Gtk", "3.0")
     from gi.repository import GLib, Gtk
     if not Gtk.init_check()[0]:
         print("Keine grafische Sitzung", file=sys.stderr)
-        return 1
+        return NO_DISPLAY
     window = Gtk.Window(type=Gtk.WindowType.POPUP)
     window.add(Gtk.Label(label=NOTICE, margin=8))
     window.set_keep_above(True)
@@ -268,10 +947,29 @@ def main():
         # Ohne Hauptschleife kein Hinweis: die Anzeige läuft im Hauptthread.
         GLib.idle_add(lambda: (window.show_all() if active else window.hide()) and False)
 
+    def post(function):
+        GLib.idle_add(lambda: function() and False, priority=GLib.PRIORITY_DEFAULT)
+
     streams = Streams(show)
+    try:
+        streams.attach(remote_control(gi, Gtk, streams, post))
+        GLib.timeout_add(1000, streams.remote.tick)
+    except Exception as error:  # Ansehen geht auch ohne.
+        log(f"Fernsteuerung nicht verfügbar: {error}")
+
+    def quit_():
+        streams.keep(set())  # lässt alles los, bevor der Prozess endet
+        Gtk.main_quit()
+        return False
+    try:
+        for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            GLib.unix_signal_add(GLib.PRIORITY_HIGH, number, quit_)
+    except Exception as error:  # Reste räumt dann der nächste Start auf (Remote.startup).
+        log(f"Signale nicht abfangbar: {error}")
     GLib.timeout_add_seconds(SAMPLE, sampler(streams))
     threading.Thread(target=serve, args=(streams,), daemon=True).start()
     Gtk.main()
+    streams.keep(set())
     return 0
 
 

@@ -113,6 +113,13 @@ try {
   q('[data-view=users]').click();const hidden=q('#selection-bar').classList.contains('hidden');q('[data-view=dashboard]').click();
   return {stored,keptWhenFiltered,restored,marked,shown,back,cleared,hidden,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
  const cv=central.result?.result?.value;if(!cv||Object.values(cv).some(v=>v!==true))throw Error("Zentrale Geräteauswahl fehlgeschlagen: "+JSON.stringify(cv??central));
+ // Fernsteuerung: das echte Angebot dieses Browsers muss die Prüfung des echten Servers bestehen.
+ const realOffer=await evaluate(`(async()=>{const pause=ms=>new Promise(r=>setTimeout(r,ms)),realApi=api;let sdp='',answer='';
+  api=async(p,o={})=>{if(p!=='/api/live-sessions')return realApi(p,o);sdp=JSON.parse(o.body).offer;try{return await realApi(p,o);}catch(e){answer=e.message;throw e;}};
+  agents.set(Number(devices[0].id),{state:'verbunden',capabilities:['control']});await startControl(devices[0]);await pause(100);api=realApi;agents.clear();
+  const media=sdp.split(/\\r?\\n/).filter(x=>x.startsWith('m='));
+  return {media:media.length===2&&media[0].startsWith('m=video ')&&media[1].startsWith('m=application '),recvonly:sdp.includes('a=recvonly'),accepted:answer==='Für dieses Gerät ist die Fernsteuerung nicht verfügbar',ended:control===null,noteShown:document.querySelector('#control-note').textContent.startsWith('Fernsteuerung nicht gestartet')};})()`);
+ const ro=realOffer.result?.result?.value;if(!ro||Object.values(ro).some(v=>v!==true))throw Error("Angebot zur Fernsteuerung fehlgeschlagen: "+JSON.stringify(ro??realOffer));
  // Kartenströme: nachgestellte Verbindung mit echtem Videostrom (Canvas) und nachgestellter Server.
  const send=(method,params={})=>new Promise(resolve=>{const n=++id;pending.set(n,resolve);ws.send(JSON.stringify({id:n,method,params}))});
  const viewport=(width,height,touch=false)=>send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:touch}).then(()=>send("Emulation.setTouchEmulationEnabled",{enabled:touch}));
@@ -221,6 +228,218 @@ try {
    const kept=videos.length>0&&videos.every(v=>v.isConnected&&!v.paused&&v.closest('.exam-grid'))&&T.log.length===log,exam=fits()&&T.max<=4;
    superviseId=null;return {playing,overview,target,covers,supervised,kept,exam};`);
  }
+
+ // Fernsteuerung (docs/REMOTE_CONTROL.md): nachgestellte Verbindung samt DataChannel, echte Maus-, Tasten- und Touch-Ereignisse.
+ const run=async expression=>{const r=await evaluate(`(async()=>{const q=s=>document.querySelector(s),{pause,until,reset}=T;${expression}})()`);
+  if(r.result?.exceptionDetails||r.error)throw Error("Fernsteuerung, Skriptfehler: "+JSON.stringify(r.result?.exceptionDetails??r.error));return r.result?.result?.value;};
+ const expect=(name,value)=>{if(!value||Object.values(value).some(x=>x!==true))throw Error("Fernsteuerung, "+name+" fehlgeschlagen: "+JSON.stringify(value));};
+ const wait=ms=>new Promise(r=>setTimeout(r,ms));
+ const mouse=(type,p,extra={})=>send("Input.dispatchMouseEvent",{type,x:p.x,y:p.y,...extra});
+ const VK={Enter:13,Escape:27,Tab:9,Backspace:8,ArrowLeft:37,F5:116,Shift:16,Control:17,Alt:18,Meta:91};
+ const down=(key,code,{mods=0,location=0,typed}={})=>send("Input.dispatchKeyEvent",{type:typed?"keyDown":"rawKeyDown",key,code,modifiers:mods,location,windowsVirtualKeyCode:VK[key]||(key.length===1?key.toUpperCase().charCodeAt(0):0),...(typed?{text:typed,unmodifiedText:typed}:{})});
+ const up=(key,code,{mods=0,location=0}={})=>send("Input.dispatchKeyEvent",{type:"keyUp",key,code,modifiers:mods,location,windowsVirtualKeyCode:VK[key]||0});
+ const tap=async(key,code,options)=>{await down(key,code,options);await up(key,code,options);};
+ const touch=(type,points=[])=>send("Input.dispatchTouchEvent",{type,touchPoints:points.map((p,i)=>({x:p.x,y:p.y,id:p.id??i}))});
+ const sent=async(all=false)=>{await wait(120);const list=await run(`return C.sent.splice(0);`);return all?list:list.filter(m=>m.t!=='ping');};
+ const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ const key=(k,d=true)=>({t:'k',k,d});
+
+ await viewport(1280,900);
+ await run(`resetPreviews();await pause(300);const canvas=document.createElement('canvas');canvas.width=480;canvas.height=270;let n=0;setInterval(()=>{const g=canvas.getContext('2d');g.fillStyle=n++%2?'#264':'#486';g.fillRect(0,0,480,270);},100);
+  const C=window.C={sent:[],peers:[],posts:[],deletes:[],renew:[],answer:'ok',connect:true,ids:0,before:{api,pc:window.RTCPeerConnection},stills:0};
+  window.RTCPeerConnection=class{constructor(){this.connectionState='new';this.iceGatheringState='complete';this.localDescription={sdp:'v=0'};this.order=[];C.peers.push(this);}
+   addTransceiver(kind,o){this.order.push(kind+' '+o.direction);}
+   createDataChannel(label,o){this.order.push('channel '+label+' '+o.ordered+' '+('maxRetransmits' in o));return this.channel={readyState:'connecting',send(s){if(this.readyState!=='open')throw Error('closed');if(s.length>512)throw Error('zu lang');C.sent.push(JSON.parse(s));},close(){this.readyState='closed';}};}
+   async createOffer(){this.order.push('offer');return{};}
+   async setLocalDescription(){setTimeout(()=>this.onicegatheringstatechange?.(),0);}
+   async setRemoteDescription(){this.ontrack?.({streams:[canvas.captureStream(10)]});if(!C.connect)return;this.set('connected');if(this.channel){this.channel.readyState='open';this.channel.onopen?.();}}
+   close(){this.connectionState='closed';}async getStats(){return [];}
+   set(s){this.connectionState=s;this.onconnectionstatechange?.();}};
+  api=async(p,o={})=>{
+   if(p==='/api/live-sessions'){const b=JSON.parse(o.body),mode=b.mode||'ansehen';C.posts.push(mode);C.body=b;
+    if(mode==='steuern'&&C.answer!=='ok')throw Object.assign(Error(C.answer===400?'Das Gerät wird bereits gesteuert':'Der Client hat nicht rechtzeitig geantwortet'),{status:C.answer});
+    const id=(mode==='steuern'?'c':'v')+(++C.ids);return{id,answer:'v=0',renew_after:mode==='steuern'?.3:20};}
+   if(p.startsWith('/api/live-sessions/')){const id=p.split('/').pop();if(o.method==='DELETE'){C.deletes.push(id);return{ok:true};}
+    if(id[0]==='c'){const next=C.renew.shift();if(next==='net')throw new TypeError('Failed to fetch');if(next){C.renew.unshift(next);throw Object.assign(Error('Live-Ansicht ist beendet'),{status:next});}}return{ok:true};}
+   return C.before.api(p,o);};
+  screenBlob=async()=>{C.stills++;return new Blob([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='),c=>c.charCodeAt(0))],{type:'image/png'});};
+  C.open=async(caps=['preview','live','control'])=>{if(q('#live-dialog').open){q('#live-dialog').close();await pause(80);}
+   C.renew.length=0;C.answer='ok';C.connect=true;reset(1,'medium',caps);openLive(devices[0]);await until(()=>liveVideo?.id||!caps.includes('live'));};
+  C.confirm=async()=>{q('#control-start').click();q('#control-confirm button[value=ok]').click();};
+  C.start=async()=>{await C.open();await C.confirm();const ok=await until(()=>control?.ready&&q('#live-video').videoWidth===480);C.sent.length=0;return ok;};
+  `);
+
+ expect("Knopf und Bestätigung",await run(`
+  await C.open(['preview','live']);const hidden=q('#control-start').classList.contains('hidden');
+  agents.set(Number(devices[0].id),{state:'getrennt',capabilities:['live','control']});syncControlButton();const offline=q('#control-start').classList.contains('hidden');
+  await C.open();const shown=!q('#control-start').classList.contains('hidden');C.posts.length=0;
+  q('#control-start').click();const text=q('#control-confirm').textContent.replace(/\\s+/g,' '),asks=q('#control-confirm').open&&C.posts.length===0&&['roter Hinweis','5 Minuten','protokolliert','niemals Passwörter'].every(x=>text.includes(x));
+  q('#control-confirm button[value=cancel]').click();await pause(100);const cancelled=C.posts.length===0&&control===null&&!q('#control-confirm').open;
+  return {hidden,offline,shown,asks,cancelled};`));
+ // Esc im Bestätigungsdialog: auch nach einem früheren "ok" darf nichts starten.
+ // Echter Klick wie bei der Lehrkraft: Ohne Nutzergeste schlösse Chrome mit einem Esc beide Dialoge.
+ const click=async selector=>{const p=await run(`const r=q(${JSON.stringify(selector)}).getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};`);
+  await mouse("mousePressed",p,{button:"left",buttons:1,clickCount:1});await mouse("mouseReleased",p,{button:"left",buttons:0,clickCount:1});await wait(150);};
+ await run(`q('#control-confirm').returnValue='ok';`);await click('#control-start');await tap('Escape','Escape');await wait(150);
+ expect("Esc in der Bestätigung",await run(`return {noPost:C.posts.length===0,idle:control===null,live:q('#live-dialog').open,confirmClosed:!q('#control-confirm').open};`));
+ expect("Aufbau",await run(`
+  await C.confirm();const ready=await until(()=>control?.ready),peer=C.peers.at(-1);
+  const order=peer.order.join()==='video recvonly,channel input true false,offer',body=C.body.mode==='steuern'&&C.body.device_id===1000&&C.body.offer==='v=0';
+  const bar=!q('#control-bar').classList.contains('hidden')&&q('#control-who').textContent==='● Du steuerst T0'&&/^(5:00|4:5\\d)$/.test(q('#control-time').textContent)&&q('#control-stop').textContent==='Steuerung beenden';
+  const focus=document.activeElement===q('#control-input'),hiddenStart=q('#control-start').classList.contains('hidden');
+  const ping=C.sent.some(m=>JSON.stringify(m)==='{"t":"ping","h":[],"m":[]}');const before=C.posts.length;await pause(1200);
+  previewState.clear();pumpPreviews();await pause(300);const noPreviews=C.posts.length===before&&!C.posts.includes('vorschau');
+  const counts=q('#control-time').textContent!=='5:00';C.sent.length=0;
+  return {ready,order,body,bar,focus,hiddenStart,ping,noPreviews,counts};`));
+
+ // Koordinaten: bezogen auf das Videobild (16:9), nicht auf das Element mit seinen Rändern.
+ const frame=()=>run(`await pause(150);const r=q('#live-video').getBoundingClientRect(),w=Math.min(r.width,r.height*16/9),h=w*9/16;
+  return {left:r.left+(r.width-w)/2,top:r.top+(r.height-h)/2,w,h,box:{left:r.left,top:r.top,width:r.width,height:r.height}};`);
+ for(const [width,height,bars] of [[810,1080,'top'],[1400,520,'side']]){
+  await viewport(width,height);const f=await frame(),at=(x,y)=>({x:f.left+f.w*x,y:f.top+f.h*y});
+  expect("Ränder vorhanden "+bars,{bars:bars==='top'?f.box.height-f.h>40:f.box.width-f.w>40});
+  await sent();await mouse("mouseMoved",at(.25,.75));const moved=await sent();
+  await mouse("mousePressed",at(.5,.5),{button:"left",buttons:1,clickCount:1});await mouse("mouseReleased",at(.5,.5),{button:"left",buttons:0,clickCount:1});const clicked=await sent();
+  const outside=bars==='top'?{x:f.left+f.w/2,y:f.box.top+5}:{x:f.box.left+5,y:f.top+f.h/2};
+  await mouse("mouseMoved",outside);await mouse("mousePressed",outside,{button:"left",buttons:1,clickCount:1});await mouse("mouseReleased",outside,{button:"left",buttons:0,clickCount:1});
+  await mouse("mouseWheel",outside,{deltaX:0,deltaY:120});const ignored=await sent();
+  const near=(a,b)=>Math.abs(a-b)<.005;
+  expect("Koordinaten "+bars,{move:moved.length===1&&moved[0].t==='m'&&near(moved[0].x,.25)&&near(moved[0].y,.75),
+   click:same(clicked.filter(m=>m.t==='b').map(m=>[m.b,m.d,near(m.x,.5),near(m.y,.5)]),[[1,true,true,true],[1,false,true,true]]),ignored:ignored.length===0});
+ }
+ await viewport(1280,900);let f=await frame();const at=(x,y)=>({x:f.left+f.w*x,y:f.top+f.h*y});
+ for(let i=0;i<30;i++)await mouse("mouseMoved",at(.1+i*.02,.5));
+ const moves=await sent();
+ expect("Bewegungen gebündelt",{few:moves.length>0&&moves.length<20&&moves.every(m=>m.t==='m'),last:Math.abs(moves.at(-1).x-.68)<.01});
+ for(const [button,buttons] of [["right",2],["middle",4]]){await mouse("mousePressed",at(.5,.5),{button,buttons,clickCount:1});await mouse("mouseReleased",at(.5,.5),{button,buttons:0,clickCount:1});}
+ const other=(await sent()).filter(m=>m.t==='b').map(m=>[m.b,m.d]);
+ expect("Maustasten",{right:same(other,[[3,true],[3,false],[2,true],[2,false]])});
+ expect("Kontextmenü",await run(`return {blocked:!q('#live-video').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}))};`));
+ await wait(250);await mouse("mouseWheel",at(.5,.5),{deltaX:0,deltaY:120});const wheelDown=(await sent()).filter(m=>m.t==='w');
+ await wait(250);await mouse("mouseWheel",at(.5,.5),{deltaX:-120,deltaY:0});const wheelLeft=(await sent()).filter(m=>m.t==='w');
+ await wait(250);await mouse("mouseWheel",at(.5,.5),{deltaX:0,deltaY:-120,modifiers:2});const pinch=(await sent()).filter(m=>m.t==='w');
+ expect("Mausrad",{down:same(wheelDown,[{t:'w',dx:0,dy:1}]),left:same(wheelLeft,[{t:'w',dx:-1,dy:0}]),pinch:pinch.length===0});
+
+ await run(`q('#control-input').focus();controlMac=false;`);await sent();
+ await tap('a','KeyA',{typed:'a'});await tap('@','KeyQ',{typed:'@'});await tap(' ','Space',{typed:' '});
+ const typed=await sent();
+ await down('Shift','ShiftLeft',{mods:8,location:1});await tap('A','KeyA',{mods:8,typed:'A'});await up('Shift','ShiftLeft',{location:1});const shifted=await sent();
+ await down('Control','ControlLeft',{mods:2,location:1});await tap('c','KeyC',{mods:2});await up('Control','ControlLeft',{location:1});const combo=await sent();
+ await tap('Enter','Enter',{typed:'\r'});await tap('ArrowLeft','ArrowLeft');await tap('Tab','Tab');await tap('Backspace','Backspace');await tap('F5','F5');const special=await sent();
+ await tap('Escape','Escape');await tap('Escape','Escape');await tap('Escape','Escape');const escape=await sent();
+ expect("Tastatur",{typed:same(typed,[{t:'text',s:'a'},{t:'text',s:'@'},{t:'text',s:' '}]),shifted:same(shifted,[key(0xffe1),{t:'text',s:'A'},key(0xffe1,false)]),
+  combo:same(combo,[key(0xffe3),key(99),key(0xffe3,false)]),special:same(special,[key(0xff0d),key(0xff51),key(0xff09),key(0xff08),key(0xffc2)]),escape:same(escape,[key(0xff1b),key(0xff1b),key(0xff1b)])});
+ expect("Esc schließt nicht",await run(`return {open:q('#live-dialog').open,controlling:!!control?.ready,stayed:document.activeElement===q('#control-input')};`));
+ // AltGr unter Windows: Strg, dann AltGraph, dann das Zeichen mit Strg+Alt.
+ await down('Control','ControlLeft',{mods:2,location:1});await down('AltGraph','AltRight',{mods:3,location:2});await tap('@','KeyQ',{mods:3,typed:'@'});await up('AltGraph','AltRight');await up('Control','ControlLeft');
+ const altgr=await sent();
+ expect("AltGr",{text:same(altgr,[key(0xffe3),key(0xffe3,false),{t:'text',s:'@'}])});
+ // Mac: Cmd wird Strg, die Wahltaste tippt Zeichen ohne Alt am Gerät.
+ await run(`controlMac=true;`);
+ await down('Meta','MetaLeft',{mods:4,location:1});await tap('c','KeyC',{mods:4});await up('Meta','MetaLeft',{location:1});const cmd=await sent();
+ await down('Alt','AltLeft',{mods:1,location:1});await tap('@','KeyL',{mods:1,typed:'@'});await up('Alt','AltLeft',{location:1});const option=await sent();
+ await down('Alt','AltLeft',{mods:1,location:1});await tap('ArrowLeft','ArrowLeft',{mods:1});await up('Alt','AltLeft',{location:1});const optionArrow=await sent();
+ expect("Mac",{cmd:same(cmd,[key(0xffe3),key(99),key(0xffe3,false)]),option:same(option,[{t:'text',s:'@'}]),arrow:same(optionArrow,[key(0xffe9),key(0xff51),key(0xffe9,false)])});
+ await run(`controlMac=false;`);
+ // Tote Tasten: nur das fertige Zeichen, genau einmal.
+ await send("Input.imeSetComposition",{text:"´",selectionStart:1,selectionEnd:1});const composing=await sent();
+ await send("Input.insertText",{text:"é"});const composed=await sent();
+ expect("Komposition",{silent:composing.length===0,once:same(composed,[{t:'text',s:'é'}])});
+ await send("Input.insertText",{text:"a b​\u0007c"});const cleaned=await sent();
+ await send("Input.insertText",{text:"x".repeat(150)});const long=await sent();
+ expect("Text bereinigt",{cleaned:same(cleaned,[{t:'text',s:'a bc'}]),chunks:same(long.map(m=>[m.t,m.s.length]),[['text',64],['text',64],['text',22]])});
+ // Autokorrektur ersetzt ein Wort: Rücktasten und neuer Text.
+ await run(`controlClearTyped();const a=q('#control-input');a.value='teh';a.dispatchEvent(new InputEvent('input'));a.value='the';a.dispatchEvent(new InputEvent('input'));a.value='the\\nx';a.dispatchEvent(new InputEvent('input'));`);
+ const corrected=await sent();
+ expect("Autokorrektur",{diff:same(corrected,[{t:'text',s:'teh'},key(0xff08),key(0xff08),{t:'text',s:'he'},key(0xff0d),{t:'text',s:'x'}])});
+
+ // Lebenszeichen nennt Gehaltenes; blur, verborgene Seite und pointercancel lassen alles los.
+ await down('Shift','ShiftLeft',{mods:8,location:1});await mouse("mousePressed",at(.5,.5),{button:"left",buttons:1,clickCount:1,modifiers:8});await wait(2100);
+ const held=await sent(true);
+ await run(`window.dispatchEvent(new Event('blur'));`);const blurred=await sent();
+ await mouse("mouseReleased",at(.5,.5),{button:"left",buttons:0});await up('Shift','ShiftLeft',{location:1});const after=await sent();
+ expect("Halten und blur",{ping:held.some(m=>m.t==='ping'&&same(m.h,[0xffe1])&&same(m.m,[1])),released:same(blurred.map(m=>[m.t,m.d]),[['b',false],['k',false]]),once:after.every(m=>m.t==='m')});
+ await down('Control','ControlLeft',{mods:2,location:1});await sent();
+ await run(`T.hidden=true;document.dispatchEvent(new Event('visibilitychange'));T.hidden=false;`);const hiddenRelease=await sent();await up('Control','ControlLeft');
+ expect("verborgene Seite",{released:same(hiddenRelease,[key(0xffe3,false)])});
+ expect("Rate",await run(`C.sent.length=0;await pause(1100);C.sent.length=0;for(let i=0;i<500;i++)controlPress(0xff51);const burst=C.sent.length;await pause(3600);const all=C.sent.filter(m=>m.t==='k').length;C.sent.length=0;return {limited:burst<=150,complete:all===500};`));
+ await run(`q('#control-input').focus();`);
+ await down('b','KeyB',{mods:11});await up('b','KeyB');await wait(100);
+ expect("Tastatur lösen",await run(`return {button:document.activeElement===q('#control-stop'),running:!!control?.ready};`));
+
+ // Beenden: loslassen, Sitzung löschen, zurück zur Ansicht. Esc auf dem Knopf geht ans Gerät.
+ await sent();await tap('Escape','Escape');const onButton=await sent();
+ await run(`controlHold('latch:Control',0xffe3);C.sent.length=0;C.posts.length=0;C.deletes.length=0;C.id=control.id;`);
+ await run(`q('#control-stop').click();`);await wait(300);
+ expect("Beenden",{escape:same(onButton,[key(0xff1b)]),...await run(`return {released:C.sent.some(m=>m.t==='k'&&m.k===0xffe3&&!m.d),deleted:C.deletes.includes(C.id),viewing:C.posts.join()==='ansehen'&&!!liveVideo,
+  note:q('#control-note').textContent==='Steuerung beendet.',bar:q('#control-bar').classList.contains('hidden')&&!q('#live-dialog').classList.contains('controlling'),button:!q('#control-start').classList.contains('hidden'),open:q('#live-dialog').open};`)});
+
+ // Kein automatischer Wiederaufbau.
+ const endings=[
+  ['getrennt',`C.peers.at(-1).set('disconnected');`,'Die Verbindung zum Gerät ist abgebrochen.',false],
+  ['fehlgeschlagen',`C.peers.at(-1).set('failed');`,'Die Verbindung zum Gerät ist abgebrochen.',false],
+  ['Kanal zu',`C.peers.at(-1).channel.onclose();`,'Das Gerät hat die Steuerung beendet',false],
+  ['ersetzt',`C.renew.push(404);C.peers.at(-1).channel.onclose();`,'Das Gerät hat die Steuerung beendet',true],
+  ['404',`C.renew.push(404);`,'Live-Ansicht ist beendet.',true],
+  ['403',`C.renew.push(403);`,'Live-Ansicht ist beendet.',true],
+  ['zweimal keine Verlängerung',`C.renew.push('net','net');`,'Verbindung zum Server verloren.',false],
+  ['Zeit abgelaufen',`const now=Date.now;Date.now=()=>now()+300000;await pause(400);Date.now=now;`,'Die Höchstdauer von 5 Minuten',false]];
+ for(const [name,trigger,reason,gone] of endings){
+  expect(name,await run(`const started=await C.start(),id=control.id;C.posts.length=0;C.deletes.length=0;C.stills=0;const peers=C.peers.length;
+   ${trigger}
+   const ended=await until(()=>control===null,3000);await pause(1500);
+   return {started,ended,reason:q('#control-note').textContent.startsWith(${JSON.stringify(reason)}),noRetry:!C.posts.includes('steuern'),
+    session:C.deletes.includes(id)===${!gone},back:${gone}?C.posts.length===0&&C.stills>0&&!liveVideo:C.posts.join()==='ansehen',bar:q('#control-bar').classList.contains('hidden')};`));
+ }
+ expect("ein Aussetzer",await run(`await C.start();const c=control;C.renew.push('net');await pause(1200);return {stays:control===c&&c.misses===0};`));
+ for(const [answer,message] of [[400,'Das Gerät wird bereits gesteuert'],[504,'Der Client hat nicht rechtzeitig geantwortet']]){
+  expect("Ablehnung "+answer,await run(`await C.open();C.answer=${answer};C.posts.length=0;await C.confirm();await until(()=>control===null&&C.posts.includes('ansehen'));await pause(1000);
+   return {once:C.posts.join()==='steuern,ansehen',shown:q('#control-note').textContent===${JSON.stringify("Fernsteuerung nicht gestartet: "+message+".")}};`));
+ }
+ expect("Dialog schließen",await run(`await C.start();const id=control.id;C.posts.length=0;q('#live-close').click();await pause(600);return {ended:control===null,deleted:C.deletes.includes(id),quiet:C.posts.every(m=>m==='vorschau'),clean:q('#control-note').textContent===''};`));
+ expect("Seite verlassen",await run(`await C.start();const id=control.id;C.posts.length=0;window.dispatchEvent(new Event('pagehide'));await pause(400);return {ended:control===null,deleted:C.deletes.includes(id),quiet:C.posts.every(m=>m==='vorschau')};`));
+
+ // Touch und Aufbau des Fensters auf Telefon und Tablet.
+ for(const [width,height] of [[390,800],[810,1080],[1180,820]]){
+  await viewport(width,height,true);await run(`await C.start();`);await wait(200);f=await frame();
+  expect("Layout "+width,await run(`
+   const dialog=q('#live-dialog'),buttons=[...dialog.querySelectorAll('button')].filter(b=>b.getClientRects().length),video=q('#live-video').getBoundingClientRect();
+   return {coarse:matchMedia('(any-pointer:coarse)').matches,noKeyboard:document.activeElement!==q('#control-input'),
+    noOverflow:document.documentElement.scrollWidth<=innerWidth&&dialog.scrollWidth<=dialog.clientWidth&&dialog.scrollHeight<=dialog.clientHeight,
+    targets:buttons.length>=15&&buttons.every(b=>{const r=b.getBoundingClientRect();return r.width>=44&&r.height>=44&&r.left>=0&&r.right<=innerWidth+.5&&r.bottom<=innerHeight+.5;}),
+    video:video.height>200&&video.width>300,noScroll:getComputedStyle(q('#live-stage')).touchAction==='none'};`));
+  const at=(x,y)=>({x:f.left+f.w*x,y:f.top+f.h*y}),near=(a,b)=>Math.abs(a-b)<.01,brief=list=>list.filter(m=>m.t!=='m').map(m=>m.t==='b'?[m.b,m.d]:[m.t,m.dx,m.dy]);
+  await sent();await touch("touchStart",[at(.3,.4)]);await touch("touchEnd");const tapped=await sent();
+  await touch("touchStart",[at(.31,.4)]);await touch("touchEnd");const again=await sent();
+  await wait(600);await touch("touchStart",[at(.6,.6)]);await wait(700);await touch("touchEnd");const held=await sent();
+  await touch("touchStart",[at(.2,.2)]);await touch("touchMove",[at(.4,.3)]);await wait(60);await touch("touchMove",[at(.6,.5)]);await wait(60);await touch("touchEnd");const dragged=await sent();
+  const a={...at(.4,.6),id:0},b={...at(.6,.6),id:1};
+  await touch("touchStart",[a]);await touch("touchStart",[a,b]);await touch("touchMove",[{...a,y:a.y-50},{...b,y:b.y-50}]);await touch("touchEnd");const scrolled=await sent();
+  await touch("touchStart",[at(.2,.2)]);await touch("touchMove",[at(.5,.5)]);await touch("touchCancel");const aborted=await sent();
+  expect("Touch "+width,{tap:same(brief(tapped),[[1,true],[1,false]])&&near(tapped[0].x,.3)&&near(tapped[0].y,.4),double:again[0].x===tapped[0].x,
+   longPress:same(brief(held),[[3,true],[3,false]]),drag:same(brief(dragged),[[1,true],[1,false]])&&near(dragged[0].x,.2)&&near(dragged.at(-1).x,.6)&&dragged.some(m=>m.t==='m'),
+   wheel:same(brief(scrolled),[['w',0,1]]),cancel:same(brief(aborted),[[1,true],[1,false]])});
+  // Bildschirmtastatur, rastende Tasten, Tastenleiste.
+  const spot=async selector=>run(`const r=q(${JSON.stringify(selector)}).getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2};`);
+  const press=async selector=>{const p=await spot(selector);await touch("touchStart",[p]);await touch("touchEnd");await wait(150);};
+  await sent();await press('#control-keyboard');const opened=await run(`return document.activeElement===q('#control-input')&&q('#control-keyboard').getAttribute('aria-pressed')==='true';`);
+  await press('[data-latch=Control]');const latched=await sent();const stays=await run(`return document.activeElement===q('#control-input')&&q('[data-latch=Control]').getAttribute('aria-pressed')==='true';`);
+  await send("Input.insertText",{text:"c"});const chord=await sent();
+  await press('[data-latch=Control]');const unlatched=await sent();
+  for(const name of ['Escape','Tab','Enter','Backspace','ArrowLeft','ArrowUp','ArrowDown','ArrowRight'])await press('[data-key='+name+']');
+  const bar=await sent();await press('#control-keyboard');
+  expect("Tasten "+width,{opened,latched:same(latched,[key(0xffe3)]),stays,chord:same(chord,[key(99)]),unlatched:same(unlatched,[key(0xffe3,false)]),
+   bar:same(bar.map(m=>m.k),[0xff1b,0xff09,0xff0d,0xff08,0xff51,0xff52,0xff54,0xff53])});
+  // Offene iPad-Tastatur: nur der sichtbare Teil zählt, das Bild bleibt darüber.
+  expect("Tastatur offen "+width,await run(`
+   q('#control-input').focus();const visible=Math.round(innerHeight*.55);
+   Object.defineProperty(visualViewport,'height',{configurable:true,get:()=>visible});visualViewport.dispatchEvent(new Event('resize'));await pause(200);
+   const video=q('#live-video').getBoundingClientRect(),keys=q('#control-keys').getBoundingClientRect(),stop=q('#control-stop').getBoundingClientRect(),dialog=q('#live-dialog');
+   const out={fits:keys.bottom<=visible+.5&&stop.top>=0,video:video.height>=90&&video.bottom<=visible,compact:dialog.classList.contains('keyboard-open')&&!q('.dialog-actions #live-close').getClientRects().length};
+   delete visualViewport.height;q('#live-stage').focus();visualViewport.dispatchEvent(new Event('resize'));await pause(100);return out;`));
+ }
+ await viewport(1280,900);
+ await run(`q('#live-dialog').close();await pause(200);resetPreviews();await pause(300);api=C.before.api;window.RTCPeerConnection=C.before.pc;`);
 
  await check("Abmelden",`reset();await until(()=>live().length===4);const mark=T.log.length;q('#logout').click();await pause(1500);
   const after=T.log.slice(mark).map(x=>x[0]).join()==='delete,delete,delete,delete,logout';
