@@ -19,7 +19,8 @@ Stands v0.6.1, veröffentlicht am 16. Dezember 2026. Vor der Veröffentlichung w
 - Verwaltung (Geräte, Räume, Benutzer), Statusendpunkt, Präsentations-, Prüfungs- und Wartungsmodus (Aktionen, Rechte, Doppelstart, SSH-Argumente, Client-Skripte gegen Injektion) gegen eine Veyon-Attrappe;
 - Neue Aktionen (Eingaben sperren, Abmelden mit Bestätigung, Wake-on-LAN, Benutzerabfrage), Protokoll, Passwortwechsel mit Sitzungserneuerung, MAC nur für Administratoren; Browser-Durchklick inkl. Überlaufprüfung bei 390 px (nur gegen Mocks);
 - Browsertest lokal mit `CHROMIUM_BIN=<Pfad zu Chrome/Chromium>`;
-- Syntax der Debian-/Updater-/Xubuntu-Skripte.
+- Syntax der Debian-/Updater-/Xubuntu-Skripte;
+- Hilfsskript für weitere Wartungs-Clients mit Attrappen für `ssh`, `scp` und `ssh-keyscan`.
 
 ## Kompatibilitätsprüfung
 
