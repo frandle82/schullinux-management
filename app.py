@@ -14,7 +14,7 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
 import agent_server
 
-VERSION="0.9.2"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.10.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None),
@@ -29,8 +29,13 @@ EXAM_STARTING,EXAM_ENDING=set(),set()
 # Länger Überfälliges (z. B. nach Serverausfall) bleibt liegen, damit keine Geräte späterer Stunden gesperrt werden.
 EXAM_AUTO_GRACE,EXAM_AUTO_LATEST,EXAM_AUTO_FAILED=75,15*60,set()
 def now(): return datetime.now(timezone.utc).isoformat()
+class Connection(sqlite3.Connection):
+ """Der with-Block beendet auch die Verbindung; sonst sammeln sich mit vielen Agenten offene Dateien bis zum Systemlimit."""
+ def __exit__(self,*error):
+  try: return super().__exit__(*error)
+  finally: self.close()
 def con():
- c=sqlite3.connect(DB,timeout=15); c.row_factory=sqlite3.Row; c.execute("PRAGMA foreign_keys=ON"); return c
+ c=sqlite3.connect(DB,timeout=15,factory=Connection); c.row_factory=sqlite3.Row; c.execute("PRAGMA foreign_keys=ON"); return c
 def init_db():
  DATA.mkdir(parents=True,exist_ok=True)
  with con() as c:
@@ -538,6 +543,19 @@ def internet_apply(devices,action):
  with ThreadPoolExecutor(max_workers=16) as pool:return list(pool.map(one,devices))
 INTERNET_WAIT=10
 LIVE_WAIT=17  # über der Frist des Agenten (15 s), unter agent_server.LIVE_ANSWER
+# Jeder wartende Start belegt einen der MAX_REQUESTS Plätze; Vorschauen dürfen die Oberfläche nicht lahmlegen.
+PREVIEW_WAITS=threading.BoundedSemaphore(8)
+# Zwei Fenster je Lehrkraft genügen; eine allein soll nicht alle Plätze belegen.
+PREVIEW_USER_WAITS,PREVIEW_USER_LOCK={},threading.Lock()
+@contextmanager
+def preview_slot(username):
+ with PREVIEW_USER_LOCK:
+  if PREVIEW_USER_WAITS.get(username,0)>=2 or not PREVIEW_WAITS.acquire(blocking=False):raise ValueError("Gerade starten zu viele Vorschauen; bitte später erneut")
+  PREVIEW_USER_WAITS[username]=PREVIEW_USER_WAITS.get(username,0)+1
+ try:yield
+ finally:
+  with PREVIEW_USER_LOCK:
+   PREVIEW_USER_WAITS[username]-=1;PREVIEW_WAITS.release()
 def internet_set(devices,action,username):
  """Sperren, freigeben oder abfragen: über den Agenten, wenn er verbunden ist und es kann, sonst über den Wartungskanal."""
  with con() as c:able=agent_server.reachable(c,"internet-lock") if agent_server.config() else set()
@@ -648,6 +666,23 @@ def watch_exams(interval=10):
   try:end_due_exams()
   except Exception:LOG.exception("Prüfungsüberwachung fehlgeschlagen")
   time.sleep(interval)
+def start_live(env,start,u,device_id,offer,mode):
+ "Sitzung anlegen und auf die Antwort des Clients warten."
+ with ACCOUNT_LOCK:
+  protect(env)  # Die Anmeldung kann inzwischen beendet worden sein.
+  with con() as c:
+   if not agent_server.config() or device_id not in agent_server.reachable(c,"preview" if mode=="vorschau" else "live"):raise ValueError("Für dieses Gerät ist die Live-Ansicht nicht verfügbar")
+   session=agent_server.live_create(c,u["username"],device_id,offer,mode)
+ answer=None
+ try:agent_server.notify();answer,error=agent_server.live_wait(con,session,LIVE_WAIT)
+ except BaseException:
+  with con() as c:agent_server.live_end(c,"id=?",(session,))
+  agent_server.notify();raise
+ if not answer:
+  with con() as c:agent_server.live_end(c,"id=?",(session,))
+  agent_server.notify()
+  return respond(start,"504 Gateway Timeout",{"error":error or "Der Client hat nicht rechtzeitig geantwortet"})
+ return respond(start,"201 Created",{"id":session,"answer":answer,"renew_after":agent_server.LIVE_LEASE//3})
 def api(env,start):
  path=env["PATH_INFO"]; method=env["REQUEST_METHOD"]
  if path=="/api/health":return respond(start,"200 OK",{"status":"ok","version":VERSION})
@@ -850,6 +885,8 @@ def api(env,start):
      else:
       old=c.execute("SELECT mac FROM devices WHERE id=?",(rid,)).fetchone();mac=old[0] if old else None
      n=c.execute("UPDATE devices SET name=?,host=?,room_id=?,enabled=?,mac=? WHERE id=?",(name(d.get("name","")),host(d.get("host","")),room,1 if d.get("enabled",True) else 0,mac,rid)).rowcount
+     # Deaktiviert: Ansichten sofort beenden und protokollieren.
+     if not d.get("enabled",True):agent_server.live_end(c,"device_id=?",(rid,));agent_server.notify()
     else:
      n=c.execute("DELETE FROM devices WHERE id=?",(rid,)).rowcount
      forget_device(c,rid)
@@ -953,20 +990,12 @@ def api(env,start):
    return respond(start,"200 OK",{"now":int(time.time()),"exam":exam_row(row,True)})
   finally:release_exam(row["id"])
  if path=="/api/live-sessions" and method=="POST":
-  u=protect(env);ids=device_ids([d.get("device_id")]);offer=d.get("offer")
+  u=protect(env);ids=device_ids([d.get("device_id")]);offer=d.get("offer");mode=d.get("mode","ansehen")
+  if mode not in agent_server.LIVE_MODES:raise ValueError("Unbekannter Ansichtsmodus")
   if not isinstance(offer,str) or len(offer)>agent_server.MAX_SDP or not offer.startswith("v=0") or offer.count("\nm=")!=1 or "\nm=video " not in offer:raise ValueError("Verbindungsangebot ungültig")
   if not selected_devices(ids):raise ValueError("Gerät nicht gefunden oder deaktiviert")
-  with ACCOUNT_LOCK:
-   protect(env)  # Die Anmeldung kann inzwischen beendet worden sein.
-   with con() as c:
-    if not agent_server.config() or ids[0] not in agent_server.reachable(c,"live"):raise ValueError("Für dieses Gerät ist die Live-Ansicht nicht verfügbar")
-    session=agent_server.live_create(c,u["username"],ids[0],offer)
-  agent_server.notify();answer,error=agent_server.live_wait(con,session,LIVE_WAIT)
-  if not answer:
-   with con() as c:agent_server.live_end(c,"id=?",(session,))
-   agent_server.notify()
-   return respond(start,"504 Gateway Timeout",{"error":error or "Der Client hat nicht rechtzeitig geantwortet"})
-  return respond(start,"201 Created",{"id":session,"answer":answer,"renew_after":agent_server.LIVE_LEASE//3})
+  if mode!="vorschau":return start_live(env,start,u,ids[0],offer,mode)
+  with preview_slot(u["username"]):return start_live(env,start,u,ids[0],offer,mode)
  match=re.fullmatch(r"/api/live-sessions/([0-9a-f]{32})",path)
  if match and method in ("POST","DELETE"):
   u=protect(env)

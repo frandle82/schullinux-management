@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Agent-Registrierung, mTLS-Empfang und zentrale Geräteauswahl. Echtes openssl, nur 127.0.0.1."""
-import socket, io, json, os, ssl, tempfile, threading, time, unittest
+import gc, socket, sqlite3, io, json, os, ssl, tempfile, threading, time, unittest
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from unittest.mock import patch
@@ -16,8 +16,16 @@ ROOT = Path(__file__).resolve().parents[1]
 client = SourceFileLoader('slmc_agent', str(ROOT / 'client/schullinux-agent')).load_module()
 
 
+class LiveModules:
+    count = 0
+
+
 class AgentTest(unittest.TestCase):
     def setUp(self):
+        # sqlite3-Verbindungen aus "with app.con()" schließt erst die Speicherbereinigung; select() im Client
+        # verträgt nur Deskriptoren unter 1024, und hier laufen Server und Client im selben Prozess.
+        gc.collect()
+        self.modes = {}
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name)
         cfg = base / 'agent.json'
@@ -390,13 +398,22 @@ class AgentTest(unittest.TestCase):
 
     OFFER = 'v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n'
 
-    def live_setup(self):
+    def live_setup(self, old=False):
         """Echter Agent und echtes Protokoll des Sitzungs-Agenten; nur GStreamer ist eine Attrappe."""
-        session = SourceFileLoader('slmc_session', str(ROOT / 'client/schullinux-session-agent')).load_module()
-        running = {}
+        # Eigenes Modul je Test: Übrig gebliebene serve-Threads früherer Tests läsen sonst den neuen SOCKET.
+        LiveModules.count += 1
+        session = SourceFileLoader(f'slmc_session_live{LiveModules.count}', str(ROOT / 'client/schullinux-session-agent')).load_module()
+        running, modes = {}, self.modes
+        real = session.handle
+
+        def without_preview(request, streams):
+            answer = real(request, streams)
+            answer.pop('preview', None)
+            return answer
 
         class Streams:
-            def start(self, sid, offer):
+            def start(self, sid, offer, mode='ansehen'):
+                modes[sid] = mode
                 if 'kaputt' in offer:
                     raise RuntimeError('keine Anzeige')
                 running[sid] = offer
@@ -413,7 +430,8 @@ class AgentTest(unittest.TestCase):
         self.addCleanup(short.cleanup)
         path = short.name + '/s'
         for patcher in (patch.object(client, 'peer_allowed', lambda connection: True),
-                        patch.object(client, 'capabilities', lambda: ['heartbeat', 'live'] if client.LINK.connected() else ['heartbeat']),
+                        patch.object(client, 'INTERNET_CONF', self.base / 'fehlt'),
+                        patch.object(session, 'handle', without_preview if old else real),
                         patch.object(client, 'STREAMS', []), patch.object(session, 'SOCKET', path)):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -426,7 +444,7 @@ class AgentTest(unittest.TestCase):
         self.install_client(self.start_server())
         self.agent_loop()
         for _ in range(100):
-            if 'live' in self.agents()[0]['capabilities']:
+            if ('live' if old else 'preview') in self.agents()[0]['capabilities']:
                 return running
             time.sleep(0.1)
         self.fail('Sitzungs-Agent nicht gemeldet')
@@ -539,6 +557,224 @@ class AgentTest(unittest.TestCase):
         agent_server.notify()
         self.until(lambda: not running)
 
+
+    # Kartenströme
+
+    def preview(self, who, device=1, **extra):
+        return self.call('/api/live-sessions', 'POST', {'device_id': device, 'offer': self.OFFER, 'mode': 'vorschau', **extra}, who)
+
+    def test_old_session_agent_gets_no_preview(self):
+        running = self.live_setup(old=True)
+        time.sleep(1.5)  # weitere Umläufe ändern daran nichts
+        self.assertEqual(self.agents()[0]['capabilities'], ['heartbeat', 'live'])
+        self.assertEqual(self.preview(self.admin)[0], '400 Bad Request')
+        self.assertEqual(client.execute({'id': 'a', 'action': 'live-start', 'offer': 'v=0', 'mode': 'vorschau'})['ok'], False)
+        self.assertEqual(running, {})
+        self.assertEqual(self.start_live(self.admin)[0], '201 Created')
+
+    def test_preview_reaches_the_session_agent_and_the_single_view_replaces_it(self):
+        running = self.live_setup()
+        self.assertEqual(self.agents(self.teacher())[0]['capabilities'], ['heartbeat', 'live', 'preview'])
+        status, _, data = self.preview(self.admin)
+        self.assertEqual(status, '201 Created', data)
+        first = data['id']
+        self.assertEqual(self.modes[first], 'vorschau')
+        single = self.start_live(self.admin)[2]['id']
+        self.until(lambda: list(running) == [single])
+        self.assertEqual(self.modes[single], 'ansehen')
+        self.assertEqual(self.call('/api/live-sessions/' + first, 'POST', {}, self.admin)[0], '404 Not Found')
+        status, _, data = self.preview(self.admin)
+        self.assertEqual((status, data['error']), ('400 Bad Request', 'An diesem Gerät läuft eine Einzelansicht'))
+        with app.con() as c:
+            audit = [(r[0], json.loads(r[1])['mode']) for r in c.execute(
+                "SELECT action,result FROM audit WHERE action LIKE 'live_%' ORDER BY id")]
+        self.assertEqual(audit, [('live_vorschau', 'vorschau'), ('live_start', 'ansehen')])
+
+    def test_mode_is_validated_strictly(self):
+        self.live_setup()
+        for bad in ('', 'Vorschau', 'x', None, 1, True, [], ['vorschau'], {}):
+            status, _, data = self.preview(self.admin, mode=bad)
+            self.assertEqual((status, data['error']), ('400 Bad Request', 'Unbekannter Ansichtsmodus'), repr(bad))
+        with app.con() as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM live_sessions').fetchone()[0], 0)
+            self.assertRaises(ValueError, agent_server.live_create, c, 'admin', 1, self.OFFER, 'x')
+        self.assertEqual(client.execute({'id': 'a', 'action': 'live-start', 'offer': 'v=0', 'mode': 'x'})['ok'], False)
+
+    def add_devices(self, last):
+        with app.con() as c:
+            c.executemany('INSERT INTO devices(id,name,host,enabled) VALUES(?,?,?,1)',
+                          [(n, f'PC-{n}', f'pc{n}') for n in range(3, last + 1)])
+
+    def create(self, username, device, mode):
+        with app.con() as c:
+            return agent_server.live_create(c, username, device, self.OFFER, mode)
+
+    def test_limits_replacement_and_priority(self):
+        self.add_devices(6)
+        first = [self.create('a', d, 'vorschau') for d in (1, 2, 3, 4)]
+        self.assertRaisesRegex(ValueError, 'Höchstens 4', self.create, 'a', 5, 'vorschau')
+        replaced = self.create('a', 1, 'vorschau')  # ersetzt, zählt nicht doppelt
+        self.create('b', 1, 'vorschau')
+        self.assertRaisesRegex(ValueError, 'bereits', self.create, 'c', 1, 'vorschau')
+        with app.con() as c:
+            self.assertEqual(len(agent_server.live_active(c, 1, 'vorschau')), 2)
+            self.assertNotIn(first[0], agent_server.live_active(c, 1))
+        single = self.create('c', 1, 'ansehen')  # beendet die Vorschauen aller an diesem Gerät
+        with app.con() as c:
+            self.assertEqual(agent_server.live_active(c, 1), [single])
+            self.assertEqual(agent_server.live_active(c, 2), [first[1]])
+        self.assertNotIn(replaced, first)
+        self.create('d', 1, 'ansehen')
+        self.assertRaisesRegex(ValueError, 'bereits', self.create, 'e', 1, 'ansehen')
+        kept = self.create('e', 2, 'ansehen')
+        self.assertRaisesRegex(ValueError, 'bereits', self.create, 'e', 1, 'ansehen')
+        with app.con() as c:
+            # Die Ablehnung beendet nichts; eine Einzelansicht je Lehrkraft lässt ihre Vorschauen unberührt.
+            self.assertEqual(agent_server.live_active(c, 2), [kept])
+            self.assertEqual(agent_server.live_active(c, 3), [first[2]])
+        moved = self.create('e', 3, 'ansehen')
+        with app.con() as c:
+            self.assertEqual((agent_server.live_active(c, 2), agent_server.live_active(c, 3)), ([], [moved]))
+
+    def test_single_view_is_delivered_before_previews(self):
+        preview = self.create('a', 1, 'vorschau')
+        with app.con() as c:
+            # Beide Aufträge gleichzeitig offen (der Server selbst beendet die Vorschau; hier zählt die Reihenfolge).
+            c.execute("INSERT INTO live_sessions(id,username,device_id,mode,created_at,renewed_at,offer) "
+                      "VALUES('z','b',1,'ansehen',?,?,'v=0')", (int(time.time()) + 1,) * 2)
+            self.assertEqual([(x['id'], x['mode']) for x in agent_server.pending_commands(c, 1)], [('z', 'ansehen')])
+            c.execute("UPDATE live_sessions SET offer=NULL WHERE id='z'")
+            self.assertEqual([(x['id'], x['mode']) for x in agent_server.pending_commands(c, 1)], [(preview, 'vorschau')])
+
+    def test_waiting_preview_starts_are_capped_but_the_single_view_is_not(self):
+        with patch.object(app, 'PREVIEW_WAITS', threading.BoundedSemaphore(1)) as slots:
+            slots.acquire()
+            status, _, data = self.call('/api/live-sessions', 'POST', {'device_id': 1, 'offer': self.OFFER, 'mode': 'vorschau'}, self.admin)
+            self.assertEqual(status, '400 Bad Request')
+            self.assertIn('zu viele Vorschauen', data['error'])
+            slots.release()
+            self.assertNotIn('zu viele', self.call('/api/live-sessions', 'POST', {'device_id': 1, 'offer': self.OFFER}, self.admin)[2].get('error', ''))
+
+    def test_disabling_a_device_ends_and_logs_its_views(self):
+        with app.con() as c:
+            session = agent_server.live_create(c, 'admin', 1, self.OFFER)
+        status, _, data = self.call('/api/devices/1', 'PUT', {'name': 'PC-1', 'host': 'pc1', 'enabled': False}, self.admin)
+        self.assertEqual(status, '200 OK', data)
+        with app.con() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM audit WHERE action='live_ende'").fetchone()[0], 1)
+        self.assertEqual(self.call('/api/live-sessions/' + session, 'POST', {}, self.admin)[0], '404 Not Found')
+
+    def test_repeated_previews_are_logged_once_per_window(self):
+        for _ in range(3):
+            with app.con() as c:
+                agent_server.live_create(c, 'admin', 1, self.OFFER, 'vorschau')
+        with app.con() as c:
+            self.assertEqual(c.execute("SELECT COUNT(*) FROM audit WHERE action LIKE 'live%'").fetchone()[0], 1)
+
+    def test_one_teacher_cannot_take_all_preview_slots(self):
+        with app.preview_slot('a'), app.preview_slot('a'):
+            with self.assertRaises(ValueError):
+                with app.preview_slot('a'):
+                    pass
+            with app.preview_slot('b'):
+                pass
+        with app.preview_slot('a'):
+            pass
+
+    def test_database_connections_close_with_their_block(self):
+        with app.con() as c:
+            c.execute('SELECT 1')
+        self.assertRaises(sqlite3.ProgrammingError, c.execute, 'SELECT 1')
+
+    def test_many_teachers_and_devices_never_exceed_the_limits(self):
+        devices, teachers, silent = 30, 6, {29, 30}
+        self.add_devices(devices)
+        names = [f'lehrer{n}' for n in range(teachers)]
+        for name in names:
+            self.call('/api/users', 'POST', {'username': name, 'password': 'LehrerPasswort123', 'role': 'lehrkraft'}, self.admin)
+        logins = [self.login(name, 'LehrerPasswort123') for name in names]
+        with app.con() as c:
+            c.executemany("INSERT INTO agents(device_id,certificate_fingerprint,enrolled_at,last_seen_at,capabilities) "
+                          "VALUES(?,?,0,?,?)", [(d, f'fp{d}', int(time.time()), '["live","preview"]') for d in range(1, devices + 1)])
+            # Jede Grenze wird beim Anlegen geprüft, also in derselben Transaktion wie der neue Eintrag.
+            c.execute('CREATE TABLE violations(what TEXT)')
+            open_ = 'SELECT COUNT(*) FROM live_sessions WHERE ended_at IS NULL AND '
+            checks = {'device': f'({open_}device_id=NEW.device_id AND mode=NEW.mode)>2',
+                      'previews': f"({open_}username=NEW.username AND mode='vorschau')>4",
+                      'single': f"({open_}username=NEW.username AND mode='ansehen')>1",
+                      'twice': f"({open_}username=NEW.username AND device_id=NEW.device_id AND mode='vorschau')>1",
+                      'priority': f"({open_}device_id=NEW.device_id AND mode='ansehen')>0 AND "
+                                  f"({open_}device_id=NEW.device_id AND mode='vorschau')>0"}
+            c.execute('CREATE TRIGGER limits AFTER INSERT ON live_sessions BEGIN ' + ''.join(
+                f"INSERT INTO violations SELECT '{name}' WHERE {check};" for name, check in checks.items()) + ' END')
+        stop, errors = threading.Event(), []
+
+        def fake_agent(device):
+            result = None
+            while not stop.is_set():
+                try:
+                    status, answer = agent_server.heartbeat(app.con, f'fp{device}', {
+                        'protocol': 1, 'version': 't', 'capabilities': ['live', 'preview'], 'result': result, 'wait': 1})
+                    assert status == 200, answer
+                    result = None
+                    if answer['commands'] and device not in silent:
+                        result = {'id': answer['commands'][0]['id'], 'ok': True, 'answer': 'v=0'}
+                    else:
+                        stop.wait(0.05)
+                except Exception as error:
+                    errors.append(repr(error))
+                    return
+
+        succeeded, statuses, lock = set(), [], threading.Lock()
+
+        def teacher(number):
+            for round_ in range(12):
+                # Wenige Geräte je Runde, damit sich die Lehrkräfte in die Quere kommen.
+                device = (number * 3 + round_ * 7) % 8 + 1 if round_ % 6 else 29 + number % 2
+                mode = 'ansehen' if (number + round_) % 5 == 0 else 'vorschau'
+                try:
+                    status, _, data = self.call('/api/live-sessions', 'POST',
+                                                {'device_id': device, 'offer': self.OFFER, 'mode': mode}, logins[number])
+                    with lock:
+                        statuses.append(status)
+                        if status == '201 Created':
+                            succeeded.add(data['id'])
+                    if status == '201 Created' and round_ % 4 == 3:
+                        self.call('/api/live-sessions/' + data['id'], 'DELETE', {}, logins[number])
+                except Exception as error:
+                    errors.append(repr(error))
+
+        agents = [threading.Thread(target=fake_agent, args=(d,)) for d in range(1, devices + 1)]
+        # Je Lehrkraft zwei gleichzeitige Abfolgen (zwei Tabs).
+        requests = [threading.Thread(target=teacher, args=(n % teachers,)) for n in range(teachers * 2)]
+        with patch.object(app, 'LIVE_WAIT', 3):
+            try:
+                for thread in agents + requests:
+                    thread.start()
+                for thread in requests:
+                    thread.join(90)
+                self.assertFalse(any(t.is_alive() for t in requests), 'Anfragen hängen')
+            finally:
+                stop.set()
+                agent_server.notify()
+                for thread in agents:
+                    thread.join(20)
+        self.assertEqual(errors, [])
+        self.assertIn('201 Created', statuses)
+        self.assertIn('504 Gateway Timeout', statuses)
+        self.assertLessEqual(set(statuses), {'201 Created', '400 Bad Request', '504 Gateway Timeout'})
+        with app.con() as c:
+            self.assertEqual([r[0] for r in c.execute('SELECT what FROM violations')], [])
+            rows = c.execute('SELECT * FROM live_sessions WHERE ended_at IS NULL').fetchall()
+        # Offen bleibt nur, was eine Lehrkraft mit Erfolg erhalten hat; nichts wartet noch auf einen Client.
+        self.assertEqual([r['id'] for r in rows if r['id'] not in succeeded or r['offer'] is not None or r['device_id'] in silent], [])
+        for login in logins:
+            self.call('/api/logout', 'POST', {}, login)
+        with app.con() as c:
+            self.assertEqual(c.execute('SELECT COUNT(*) FROM live_sessions WHERE ended_at IS NULL OR offer IS NOT NULL '
+                                       'OR answer IS NOT NULL').fetchone()[0], 0)
+            counts = dict(c.execute("SELECT action,COUNT(*) FROM audit WHERE action IN ('live_start','live_ende') GROUP BY action"))
+        self.assertEqual(counts['live_start'], counts['live_ende'])
 
     def test_dripping_session_agent_cannot_stall_the_agent(self):
         short = tempfile.TemporaryDirectory(dir='/tmp')

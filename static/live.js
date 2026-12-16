@@ -26,6 +26,27 @@ async function liveStats(pc) {
   return `Signal ${pc.signalingState}, Sammeln ${pc.iceGatheringState}, ICE ${pc.iceConnectionState}, eigene ${count.local}, Gerät ${count.remote}, Paare ${count.pairs}, gesendet ${count.sent}, beantwortet ${count.answered}`;
 }
 
+// Angebot mit vollständig gesammelten ICE-Adressen, für Einzelansicht und Kartenströme.
+// holder.pc ist die jeweils gültige Verbindung; wire hängt die Ereignisse an, current bricht ab.
+async function liveOffer(holder, wire, current) {
+  const prepare = async pc => {
+    pc.addTransceiver("video", { direction: "recvonly" });
+    wire(pc);
+    await pc.setLocalDescription(await pc.createOffer());
+    await new Promise(done => {
+      setTimeout(done, 2000);
+      pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === "complete") done(); };
+    });
+  };
+  await prepare(holder.pc);
+  // Safari beginnt mit einer ersten Verbindung mitunter gar nicht, Adressen zu sammeln; eine neue tut es.
+  for (let again = 1; again <= 4 && current() && holder.pc.iceGatheringState === "new"; again++) {
+    holder.pc.close();
+    holder.pc = new RTCPeerConnection();
+    await prepare(holder.pc);
+  }
+}
+
 function liveViaAgent(d) {
   const agent = agents.get(Number(d.id));
   return "RTCPeerConnection" in window && !!agent && agent.state === "verbunden" && agent.capabilities.includes("live");
@@ -84,14 +105,13 @@ async function startLive(d, attempt = 1, offline = 0) {
     if (liveVideo !== live || live.checking) return;
     live.checking = true;
     try { if (live.id) await liveRenew(live.id); }
-    catch (e) { if ([401, 404].includes(e.status) && liveVideo === live) return endLive(e.message + "."); }
+    catch (e) { if ([401, 403, 404].includes(e.status) && liveVideo === live) return endLive(e.message + "."); }
     live.checking = false;
     if (live.pc.connectionState !== "connected") fail(reason);
   };
   showLiveVideo(true);
   $("#live-error").textContent = "Verbindung wird aufgebaut …";
-  const prepare = async pc => {
-    pc.addTransceiver("video", { direction: "recvonly" });
+  const wire = pc => {
     pc.ontrack = e => { $("#live-video").srcObject = e.streams[0] || new MediaStream([e.track]); };
     pc.onconnectionstatechange = () => {
       if (liveVideo !== live || live.pc !== pc) return;
@@ -105,20 +125,9 @@ async function startLive(d, attempt = 1, offline = 0) {
         live.grace = setTimeout(() => { live.grace = null; lost(broken); }, LIVE_GRACE);
       } else if (pc.connectionState === "failed") lost(broken);
     };
-    await pc.setLocalDescription(await pc.createOffer());
-    await new Promise(done => {
-      setTimeout(done, 2000);
-      pc.onicegatheringstatechange = () => { if (pc.iceGatheringState === "complete") done(); };
-    });
   };
   try {
-    await prepare(live.pc);
-    // Safari beginnt mit einer ersten Verbindung mitunter gar nicht, Adressen zu sammeln; eine neue tut es.
-    for (let again = 1; again <= 4 && liveVideo === live && live.pc.iceGatheringState === "new"; again++) {
-      live.pc.close();
-      live.pc = new RTCPeerConnection();
-      await prepare(live.pc);
-    }
+    await liveOffer(live, wire, () => liveVideo === live);
     if (liveVideo !== live) return;
     let r;
     try {
@@ -136,7 +145,7 @@ async function startLive(d, attempt = 1, offline = 0) {
     live.renewal = setInterval(() => liveRenew(r.id).then(() => { live.misses = 0; }, e => {
       if (liveVideo !== live) return;
       // 404 ist endgültig. Ein einzelner Aussetzer nicht: Der Server hält die Sitzung 45 s.
-      if ([401, 404].includes(e.status)) endLive(e.message + ".");
+      if ([401, 403, 404].includes(e.status)) endLive(e.message + ".");
       else if (++live.misses >= 2) endLive(e.status ? e.message + "." : "Verbindung zum Server verloren.");
     }), r.renew_after * 1000);
     await live.pc.setRemoteDescription({ type: "answer", sdp: r.answer });

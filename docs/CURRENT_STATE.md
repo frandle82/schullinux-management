@@ -1,6 +1,6 @@
 # Aktueller Stand
 
-**In Arbeit: 0.9.2** (Branch `feat/v0.9.2-stabilisierung`, nicht veröffentlicht, nicht auf echten Geräten geprüft). Aufgaben: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), Änderungen: CHANGELOG.md.
+**In Arbeit:** 0.9.2 (Branch `feat/v0.9.2-stabilisierung`) und darauf 0.10.0 (`feat/v0.10.0-live-dashboard`); beide nicht veröffentlicht, nicht auf echten Geräten geprüft. Aufgaben: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), Änderungen: CHANGELOG.md.
 
 Die folgenden Absätze beschreiben ältere Stände; maßgeblich für die Versionshistorie ist CHANGELOG.md (dort veröffentlicht bis 0.9.1).
 

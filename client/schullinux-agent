@@ -8,7 +8,7 @@ import argparse, hashlib, hmac, http.client, json, os, pwd, re, select, socket, 
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION, PROTOCOL = "0.3.1", 1
+VERSION, PROTOCOL = "0.4.0", 1
 # Der Sitzungs-Agent darf zum Aushandeln etwa 12 s brauchen; der Server wartet 17 s (LIVE_WAIT).
 START_TIMEOUT = 15
 SESSION_SOCKET = os.getenv("SCHULLINUX_SESSION_SOCKET", "/run/schullinux-agent/session.sock")
@@ -94,6 +94,7 @@ class SessionLink:
 
     def __init__(self, path):
         self.lock, self.connection = threading.Lock(), None
+        self.preview = False  # erst nach "preview": true des Sitzungs-Agenten; ein alter sendete sonst 720p
         if os.path.exists(path):
             os.unlink(path)
         self.server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -116,6 +117,7 @@ class SessionLink:
                 self.connection = connection
 
     def drop(self):
+        self.preview = False
         if self.connection:
             self.connection.close()
             self.connection = None
@@ -158,6 +160,7 @@ class SessionLink:
         """Teilt die gültigen Sitzungen mit; zurück kommen die, die noch laufen."""
         answer = self.request({"op": "sync", "sessions": sessions})
         streams = answer.get("streams") if answer else None
+        self.preview = bool(answer) and answer.get("preview") is True
         return [str(x) for x in streams][:8] if isinstance(streams, list) else []
 
 
@@ -167,7 +170,9 @@ LINK, STREAMS = None, []
 def capabilities():
     """Die Internetsperre nur melden, wenn Helfer und Filter (mit Schulnetz) eingerichtet sind."""
     able = ["heartbeat", "internet-lock"] if INTERNET_CONF.is_file() and os.path.exists(HELPER) else ["heartbeat"]
-    return able + ["live"] if LINK and LINK.connected() else able
+    if not (LINK and LINK.connected()):
+        return able
+    return able + (["live", "preview"] if LINK.preview else ["live"])
 
 
 def helper(request):
@@ -187,7 +192,12 @@ def helper(request):
 def execute(command):
     action = command.get("action")
     if action == "live-start":
-        answer = LINK.request({"op": "start", "session": command.get("id"), "offer": command.get("offer")},
+        mode = command.get("mode", "ansehen")  # älterer Server: ohne Angabe
+        if mode not in ("ansehen", "vorschau"):
+            return {"id": str(command.get("id")), "ok": False, "error": "Aktion nicht erlaubt"}
+        if mode == "vorschau" and not (LINK and LINK.preview):
+            return {"id": str(command.get("id")), "ok": False, "error": "Keine Vorschau in dieser Sitzung"}
+        answer = LINK.request({"op": "start", "session": command.get("id"), "offer": command.get("offer"), "mode": mode},
                               START_TIMEOUT) if LINK else None
         if not answer:
             return {"id": str(command.get("id")), "ok": False, "error": "Keine Schülersitzung angemeldet"}

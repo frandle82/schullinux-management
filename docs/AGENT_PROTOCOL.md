@@ -60,3 +60,6 @@ CA und Serverzertifikat liegen in `agent-pki/` im Datenverzeichnis (nur Dienstbe
 ## Folgephasen
 
 Noch nicht umgesetzt: `/api/live-sessions`, `/api/control-sessions`, Sitzungs-Agent, Aktionen wie Bildschirmsperre und Neustart im Systemhelfer. Reihenfolge: Live-Ansicht (3), Fernsteuerung (4), Umschaltung je Gerät (5). Veyon wird nie automatisch deinstalliert.
+
+## Ergänzung 0.10.0
+Der Auftrag `live-start` trägt `mode` (`ansehen` oder `vorschau`). Die Fähigkeit `preview` meldet ein Agent erst, wenn sein Sitzungs-Agent sie beim Abgleich bestätigt. Einzelheiten: LIVE_VIEW.md, „Vertrag Kartenströme“.

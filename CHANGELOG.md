@@ -1,5 +1,16 @@
 # Änderungsprotokoll
 
+## v0.10.0 (unveröffentlicht)
+
+**Nur automatisch getestet (GStreamer und WebRTC als Attrappen).** Clients brauchen den Agent-Installer erneut (Agent 0.4.0); ohne ihn bleiben ihre Karten beim Veyon-Standbild.
+
+- Bewegte Vorschauen auf den Gerätekarten und in der Prüfungsaufsicht (480x270, 2 Bilder/s), höchstens 4 je Lehrkraft, nur für sichtbare Karten; abschaltbar je Browser. Standbild über Veyon bleibt Rückfall.
+- Die Einzelansicht hat Vorrang. Der Client senkt Auflösung und Bildrate bei hoher CPU-Last.
+- Protokoll: Vorschauen erscheinen als ein Eintrag `live_vorschau` je Lehrkraft, Gerät und 10 Minuten.
+- Deaktivieren eines Geräts beendet seine Ansichten sofort.
+- Server: SQLite-Verbindungen werden geschlossen (vorher stieg die Zahl offener Dateien mit vielen Agenten an).
+- Keine Datenbankmigration.
+
 ## v0.9.2 (unveröffentlicht)
 
 **Nur automatisch getestet.** Bestehende Clients brauchen `setup.sh profil`, den Transfer-Installer und den Agent-Installer erneut.

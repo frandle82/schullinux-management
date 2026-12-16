@@ -5,10 +5,16 @@ Startet mit der grafischen Sitzung und verbindet sich mit dem lokalen SchulLinux
 dieser antwortet; je Zeile ein JSON-Objekt. Solange ein Bild läuft, ist ein Hinweis sichtbar.
 """
 import faulthandler, json, os, pwd, socket, sys, threading, time
+from types import SimpleNamespace
 
 SOCKET = os.getenv("SCHULLINUX_SESSION_SOCKET", "/run/schullinux-agent/session.sock")
 STUDENT = "schueler"
-MAX_STREAMS, MAX_SECONDS, SILENCE = 2, 600, 90
+MAX_STREAMS, MAX_SECONDS, SILENCE = 2, 600, 90  # MAX_STREAMS je Modus
+# Stufen je Modus (Breite, Höhe, Bilder/s, kbit/s): oben das Profil, abwärts bei hoher CPU-Last.
+LADDER = {"ansehen": ((1280, 720, 10, 2000), (1280, 720, 7, 1500), (960, 540, 7, 1200), (640, 360, 5, 800)),
+          "vorschau": ((480, 270, 2, 200), (320, 180, 1, 120))}
+SAMPLE = 3  # Sekunden zwischen zwei Messungen der CPU-Last
+HIGH, LOW, DOWN_AFTER, UP_AFTER = 80, 50, 2, 6  # Prozent; aufeinanderfolgende Messungen
 PATIENCE = 3  # Sekunden je Schritt der Aushandlung
 NOTICE = "● Dein Bildschirm wird angesehen"
 
@@ -28,6 +34,38 @@ def without_mdns(sdp):
     aus den Anfragen des Browsers."""
     return "".join(line for line in sdp.splitlines(keepends=True)
                    if not (line.startswith("a=candidate:") and ".local " in line) and not line.startswith("a=end-of-candidates"))
+
+
+def rate_caps(fps):
+    return f"video/x-raw,framerate={fps}/1"
+
+
+def size_caps(width, height):
+    return f"video/x-raw,format=I420,width={width},height={height},pixel-aspect-ratio=1/1"
+
+
+def cpu_times(path="/proc/stat"):
+    """(beschäftigt, gesamt) aller Kerne seit dem Start; guest steckt bereits in user."""
+    with open(path) as stat:
+        values = [int(x) for x in stat.readline().split()[1:9]]
+    return sum(values) - sum(values[3:5]), sum(values)  # ohne idle und iowait
+
+
+def cpu_load(before, after):
+    total = after[1] - before[1]
+    return 100 * (after[0] - before[0]) / total if total > 0 else None
+
+
+def ladder(state, load, steps):
+    """Neuer Zustand (Stufe, Messungen über HIGH, Messungen unter LOW); Stufe 0 ist die beste."""
+    level, high, low = state
+    high = high + 1 if load > HIGH else 0
+    low = low + 1 if load < LOW else 0
+    if high >= DOWN_AFTER and level < steps - 1:
+        return level + 1, 0, 0
+    if low >= UP_AFTER and level > 0:
+        return level - 1, 0, 0
+    return level, high, low
 
 
 def log(text):
@@ -50,23 +88,49 @@ class Streams:
         missing = [e for e in self.ELEMENTS if not Gst.ElementFactory.find(e)]
         if missing:
             raise RuntimeError("Fehlende GStreamer-Elemente: " + ", ".join(missing))
-        self.running, self.changed = {}, changed
+        self.running, self.changed, self.lock = {}, changed, threading.Lock()
 
     def stop(self, session):
-        entry = self.running.pop(session, None)
-        if entry:
-            entry[0].set_state(self.Gst.State.NULL)
+        # Erst unter der Sperre austragen: Danach fasst die Zeitschaltuhr die Pipeline nicht mehr an.
+        with self.lock:
+            stream = self.running.pop(session, None)
+        if stream:
+            stream.pipeline.set_state(self.Gst.State.NULL)
         self.changed(bool(self.running))
 
     def keep(self, sessions):
         """Beendet alles, was der Server nicht (mehr) führt, was zu lange läuft oder abgebrochen ist."""
         dead = (self.rtc.WebRTCPeerConnectionState.FAILED, self.rtc.WebRTCPeerConnectionState.CLOSED)
-        for session, (pipeline, web, since) in list(self.running.items()):
-            if session not in sessions or time.monotonic() - since > MAX_SECONDS or web.get_property("connection-state") in dead:
+        for session, stream in list(self.running.items()):
+            if session not in sessions or time.monotonic() - stream.since > MAX_SECONDS \
+                    or stream.web.get_property("connection-state") in dead:
                 self.stop(session)
 
     def ids(self):
         return list(self.running)
+
+    def of_mode(self, mode):
+        return [session for session, stream in self.running.items() if stream.mode == mode]
+
+    def adapt(self, load):
+        """Läuft im Hauptthread; start und stop laufen im Verbindungs-Thread."""
+        # Die Zeitgrenze gilt auch, wenn der Agent schweigt und kein sync kommt.
+        for session, stream in list(self.running.items()):
+            if time.monotonic() - stream.since > MAX_SECONDS:
+                self.stop(session)
+        with self.lock:
+            for stream in self.running.values():
+                if not stream.ready:
+                    continue
+                steps, level = LADDER[stream.mode], stream.state[0]
+                stream.state = ladder(stream.state, load, len(steps))
+                if stream.state[0] != level:
+                    width, height, fps, bitrate = steps[stream.state[0]]
+                    caps = self.Gst.Caps.from_string
+                    stream.pipeline.get_by_name("rate").set_property("caps", caps(rate_caps(fps)))
+                    stream.pipeline.get_by_name("size").set_property("caps", caps(size_caps(width, height)))
+                    stream.pipeline.get_by_name("enc").set_property("bitrate", bitrate)
+                    log(f"{stream.mode}: {width}x{height}, {fps} Bilder/s (CPU {load:.0f} %)")
 
     def wait(self, web, signal, *args):
         promise = self.Gst.Promise.new()
@@ -79,17 +143,25 @@ class Streams:
             raise RuntimeError("webrtcbin antwortet nicht")
         return promise
 
-    def start(self, session, offer):
+    def start(self, session, offer, mode="ansehen"):
         Gst, rtc = self.Gst, self.rtc
         pt = payload_type(offer)
+        if mode == "vorschau" and any(s != session for s in self.of_mode("ansehen")):
+            raise RuntimeError("Einzelansicht läuft, keine Vorschau")
         self.stop(session)
-        while len(self.running) >= MAX_STREAMS:
-            self.stop(next(iter(self.running)))
+        if mode == "ansehen":
+            for other in self.of_mode("vorschau"):
+                self.stop(other)
+        while len(self.of_mode(mode)) >= MAX_STREAMS:
+            self.stop(self.of_mode(mode)[0])
+        width, height, fps, bitrate = LADDER[mode][0]
         pipeline = Gst.parse_launch(
             "webrtcbin name=w bundle-policy=max-bundle "
-            "ximagesrc use-damage=0 ! video/x-raw,framerate=10/1 ! videoconvert ! videoscale add-borders=true ! "
-            "video/x-raw,format=I420,width=1280,height=720,pixel-aspect-ratio=1/1 ! queue max-size-buffers=1 leaky=downstream ! "
-            "x264enc tune=zerolatency speed-preset=ultrafast key-int-max=20 bitrate=2000 ! "
+            f'ximagesrc use-damage=0 ! capsfilter name=rate caps="{rate_caps(fps)}" ! '
+            "videoconvert ! videoscale add-borders=true ! "
+            f'capsfilter name=size caps="{size_caps(width, height)}" ! queue max-size-buffers=1 leaky=downstream ! '
+            # key-int-max lässt sich im laufenden Betrieb nicht ändern: alle 2 s auf der obersten Stufe.
+            f"x264enc name=enc tune=zerolatency speed-preset=ultrafast key-int-max={2 * fps} bitrate={bitrate} ! "
             "video/x-h264,profile=constrained-baseline ! h264parse ! "
             "rtph264pay config-interval=-1 aggregate-mode=zero-latency ! "
             f"application/x-rtp,media=video,encoding-name=H264,payload={pt} ! w.")
@@ -97,7 +169,9 @@ class Streams:
         for name in ("ice-connection-state", "connection-state"):
             web.connect("notify::" + name, lambda element, spec: log(f"{spec.name} {element.get_property(spec.name).value_nick}"))
         # Erst der Hinweis, dann das Bild.
-        self.running[session] = (pipeline, web, time.monotonic())
+        stream = SimpleNamespace(pipeline=pipeline, web=web, since=time.monotonic(), mode=mode, state=(0, 0, 0), ready=False)
+        with self.lock:
+            self.running[session] = stream
         self.changed(True)
         try:
             pipeline.set_state(Gst.State.PLAYING)
@@ -114,7 +188,9 @@ class Streams:
             end = time.monotonic() + 3
             while web.get_property("ice-gathering-state") != rtc.WebRTCICEGatheringState.COMPLETE and time.monotonic() < end:
                 time.sleep(0.05)
-            return web.get_property("local-description").sdp.as_text()
+            answer = web.get_property("local-description").sdp.as_text()
+            stream.ready = True
+            return answer
         except BaseException:
             self.stop(session)
             raise
@@ -123,15 +199,35 @@ class Streams:
 def handle(request, streams):
     if request.get("op") == "start":
         session = str(request.get("session"))
+        mode = request.get("mode", "ansehen")
+        if not isinstance(mode, str) or mode not in LADDER:
+            return {"session": session, "ok": False, "error": "Aktion nicht erlaubt"}
         try:
-            return {"session": session, "ok": True, "answer": streams.start(session, str(request.get("offer")))}
+            return {"session": session, "ok": True, "answer": streams.start(session, str(request.get("offer")), mode)}
         except Exception as error:  # Jede Ursache soll bei der Lehrkraft ankommen.
             print("Live-Ansicht fehlgeschlagen:", error, file=sys.stderr, flush=True)
             return {"session": session, "ok": False, "error": str(error)[:300]}
     if request.get("op") == "sync":
         streams.keep(set(request.get("sessions") or []))
-        return {"ok": True, "streams": streams.ids()}
+        return {"ok": True, "streams": streams.ids(), "preview": True}
     return {"ok": False, "error": "Aktion nicht erlaubt"}
+
+
+def sampler(streams):
+    """Rückruf für die Zeitschaltuhr; liefert immer True, sonst entfernt GLib sie."""
+    before = [None]
+
+    def tick():
+        try:
+            after = cpu_times()
+            load = cpu_load(before[0], after) if before[0] else None
+            before[0] = after
+            if load is not None:
+                streams.adapt(load)
+        except Exception as error:
+            log(f"Anpassung an die CPU-Last fehlgeschlagen: {error}")
+        return True
+    return tick
 
 
 def serve(streams):
@@ -147,8 +243,8 @@ def serve(streams):
                         if not line:
                             break
                         sock.sendall(json.dumps(handle(json.loads(line), streams)).encode() + b"\n")
-        except (OSError, ValueError, AttributeError):
-            pass
+        except Exception as error:  # Die Schleife darf nie enden, sonst liefen Ströme unbeaufsichtigt weiter.
+            log(f"Verbindung zum Agenten: {error}")
         streams.keep(set())
         time.sleep(5)
 
@@ -172,7 +268,9 @@ def main():
         # Ohne Hauptschleife kein Hinweis: die Anzeige läuft im Hauptthread.
         GLib.idle_add(lambda: (window.show_all() if active else window.hide()) and False)
 
-    threading.Thread(target=serve, args=(Streams(show),), daemon=True).start()
+    streams = Streams(show)
+    GLib.timeout_add_seconds(SAMPLE, sampler(streams))
+    threading.Thread(target=serve, args=(streams,), daemon=True).start()
     Gtk.main()
     return 0
 
