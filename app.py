@@ -14,7 +14,7 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
 import agent_server
 
-VERSION="0.8.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.9.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None),
@@ -505,6 +505,7 @@ def internet_apply(devices,action):
    LOG.warning("Internetsperre %s auf %s fehlgeschlagen: %s",action,x["host"],e);return {"id":x["id"],"name":x["name"],"ok":False,"error":str(e)}
  with ThreadPoolExecutor(max_workers=16) as pool:return list(pool.map(one,devices))
 INTERNET_WAIT=10
+LIVE_WAIT=12
 def internet_set(devices,action,username):
  """Sperren, freigeben oder abfragen: über den Agenten, wenn er verbunden ist und es kann, sonst über den Wartungskanal."""
  with con() as c:able=agent_server.reachable(c,"internet-lock") if agent_server.config() else set()
@@ -629,7 +630,9 @@ def api(env,start):
   protect(env)
   jar=cookies.SimpleCookie(env.get("HTTP_COOKIE","")); token=jar.get("slmc_session")
   if token:
-   with con() as c:c.execute("DELETE FROM sessions WHERE token=?",(token.value,))
+   u=current(env)
+   with con() as c:agent_server.live_end(c,"username=?",(u["username"],));c.execute("DELETE FROM sessions WHERE token=?",(token.value,))
+   agent_server.notify()
   return respond(start,"200 OK",{"ok":True},[("Set-Cookie",session_cookie("",0))])
  if path=="/api/me":
   u=current(env);return respond(start,"200 OK",{"user":{"id":u["id"],"username":u["username"],"role":u["role"]} if u else None})
@@ -914,6 +917,27 @@ def api(env,start):
    row=finish_exam(u,d,row)
    return respond(start,"200 OK",{"now":int(time.time()),"exam":exam_row(row,True)})
   finally:release_exam(row["id"])
+ if path=="/api/live-sessions" and method=="POST":
+  u=protect(env);ids=device_ids([d.get("device_id")]);offer=d.get("offer")
+  if not isinstance(offer,str) or len(offer)>agent_server.MAX_SDP or not offer.startswith("v=0") or offer.count("\nm=")!=1 or "\nm=video " not in offer:raise ValueError("Verbindungsangebot ungültig")
+  if not selected_devices(ids):raise ValueError("Gerät nicht gefunden oder deaktiviert")
+  with con() as c:
+   if not agent_server.config() or ids[0] not in agent_server.reachable(c,"live"):raise ValueError("Für dieses Gerät ist die Live-Ansicht nicht verfügbar")
+   session=agent_server.live_create(c,u["username"],ids[0],offer)
+  agent_server.notify();answer,error=agent_server.live_wait(con,session,LIVE_WAIT)
+  if not answer:
+   with con() as c:agent_server.live_end(c,"id=?",(session,))
+   agent_server.notify()
+   return respond(start,"504 Gateway Timeout",{"error":error or "Der Client hat nicht rechtzeitig geantwortet"})
+  return respond(start,"201 Created",{"id":session,"answer":answer,"renew_after":agent_server.LIVE_LEASE//3})
+ match=re.fullmatch(r"/api/live-sessions/([0-9a-f]{32})",path)
+ if match and method in ("POST","DELETE"):
+  u=protect(env)
+  with con() as c:
+   if method=="DELETE":agent_server.live_end(c,"id=? AND username=?",(match[1],u["username"]));found=True
+   else:found=agent_server.live_renew(c,match[1],u["username"])
+  if method=="DELETE":agent_server.notify()
+  return respond(start,"200 OK",{"ok":True}) if found else respond(start,"404 Not Found",{"error":"Live-Ansicht ist beendet"})
  if path=="/api/internet" and method=="GET":
   u=protect_read(env)
   with con() as c:able=bool(agent_server.config()) and bool(agent_server.reachable(c,"internet-lock"))

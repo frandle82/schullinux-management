@@ -94,6 +94,8 @@ Anmeldung, tatsächliches Livebild, Sperren/Entsperren, Nachricht, Webseite, Pro
 Der Agent meldet die Erreichbarkeit und steuert die Internetsperre; alles andere läuft weiter über Veyon. Für die Sperre muss der Filter wie oben unter „Internetsperre“ eingerichtet sein (`install-maintenance-client.sh … SCHULNETZ`).
 
 1. Server: `/etc/schullinux/agent.json` anlegen (Format in docs/AGENT_PROTOCOL.md), `chown root:schullinux`, `chmod 640`, dann `systemctl restart schullinux`. In der Firewall TCP 8444 nur aus dem Schulnetz freigeben.
+Live-Ansicht (docs/LIVE_VIEW.md): Der Client braucht zusätzlich GStreamer; das Installationsskript nennt die Pakete. Die Übertragung startet erst nach der nächsten Anmeldung des Schülers. Das iPad muss bei aktiver Internetsperre in den Schulnetzen liegen, zwischen iPad und Client muss UDP erlaubt sein.
+
 2. Eine Kopie von `/etc/schullinux/tls.crt` auf den Client bringen (nie `tls.key`).
 3. Dashboard → Geräte → „Agent registrieren“, am Client `sudo bash client/install-agent-client.sh https://SERVER:8443 tls.crt` und den Token einfügen.
 

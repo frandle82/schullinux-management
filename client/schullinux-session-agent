@@ -1,0 +1,167 @@
+#!/usr/bin/python3 -I
+"""SchulLinux-Sitzungs-Agent: überträgt den Bildschirm der Schülersitzung per WebRTC.
+
+Startet mit der grafischen Sitzung und verbindet sich mit dem lokalen SchulLinux-Agenten. Der fragt,
+dieser antwortet; je Zeile ein JSON-Objekt. Solange ein Bild läuft, ist ein Hinweis sichtbar.
+"""
+import json, os, pwd, socket, sys, threading, time
+
+SOCKET = os.getenv("SCHULLINUX_SESSION_SOCKET", "/run/schullinux-agent/session.sock")
+STUDENT = "schueler"
+MAX_STREAMS, MAX_SECONDS, SILENCE = 2, 600, 90
+PATIENCE = 3  # Sekunden je Schritt der Aushandlung
+NOTICE = "● Dein Bildschirm wird angesehen"
+
+
+def payload_type(sdp):
+    """H.264-Nutzlasttyp des Browsers (Baseline, packetization-mode 1)."""
+    import re
+    for pt in re.findall(r"a=rtpmap:(\d+) H264/90000", sdp):
+        fmtp = re.search(rf"a=fmtp:{pt} ([^\r\n]+)", sdp)
+        if fmtp and "packetization-mode=1" in fmtp[1] and "profile-level-id=42" in fmtp[1]:
+            return int(pt)
+    raise ValueError("Browser bietet kein passendes H.264 an")
+
+
+class Streams:
+    """Je Sitzung eine eigene GStreamer-Pipeline. changed(bool) meldet, ob gerade übertragen wird."""
+
+    ELEMENTS = ("ximagesrc", "videoconvert", "videoscale", "x264enc", "h264parse", "rtph264pay", "webrtcbin",
+                "nicesrc", "dtlsenc", "srtpenc")
+
+    def __init__(self, changed):
+        import gi
+        for name in ("Gst", "GstWebRTC", "GstSdp"):
+            gi.require_version(name, "1.0")
+        from gi.repository import Gst, GstSdp, GstWebRTC
+        self.Gst, self.sdp, self.rtc = Gst, GstSdp, GstWebRTC
+        Gst.init(None)
+        missing = [e for e in self.ELEMENTS if not Gst.ElementFactory.find(e)]
+        if missing:
+            raise RuntimeError("Fehlende GStreamer-Elemente: " + ", ".join(missing))
+        self.running, self.changed = {}, changed
+
+    def stop(self, session):
+        entry = self.running.pop(session, None)
+        if entry:
+            entry[0].set_state(self.Gst.State.NULL)
+        self.changed(bool(self.running))
+
+    def keep(self, sessions):
+        """Beendet alles, was der Server nicht (mehr) führt, was zu lange läuft oder abgebrochen ist."""
+        dead = (self.rtc.WebRTCPeerConnectionState.FAILED, self.rtc.WebRTCPeerConnectionState.CLOSED)
+        for session, (pipeline, web, since) in list(self.running.items()):
+            if session not in sessions or time.monotonic() - since > MAX_SECONDS or web.get_property("connection-state") in dead:
+                self.stop(session)
+
+    def ids(self):
+        return list(self.running)
+
+    def wait(self, web, signal, *args):
+        promise = self.Gst.Promise.new()
+        web.emit(signal, *args, promise)
+        waiter = threading.Thread(target=promise.wait, daemon=True)
+        waiter.start()
+        waiter.join(PATIENCE)
+        if waiter.is_alive():
+            promise.interrupt()
+            raise RuntimeError("webrtcbin antwortet nicht")
+        return promise
+
+    def start(self, session, offer):
+        Gst, rtc = self.Gst, self.rtc
+        pt = payload_type(offer)
+        self.stop(session)
+        while len(self.running) >= MAX_STREAMS:
+            self.stop(next(iter(self.running)))
+        pipeline = Gst.parse_launch(
+            "webrtcbin name=w bundle-policy=max-bundle "
+            "ximagesrc use-damage=0 ! video/x-raw,framerate=10/1 ! videoconvert ! videoscale add-borders=true ! "
+            "video/x-raw,format=I420,width=1280,height=720,pixel-aspect-ratio=1/1 ! queue max-size-buffers=1 leaky=downstream ! "
+            "x264enc tune=zerolatency speed-preset=ultrafast key-int-max=20 bitrate=2000 ! "
+            "video/x-h264,profile=constrained-baseline ! h264parse ! "
+            "rtph264pay config-interval=-1 aggregate-mode=zero-latency ! "
+            f"application/x-rtp,media=video,encoding-name=H264,payload={pt} ! w.")
+        web = pipeline.get_by_name("w")
+        # Erst der Hinweis, dann das Bild.
+        self.running[session] = (pipeline, web, time.monotonic())
+        self.changed(True)
+        try:
+            pipeline.set_state(Gst.State.PLAYING)
+            result, message = self.sdp.SDPMessage.new_from_text(offer)
+            if result != self.sdp.SDPResult.OK:
+                raise ValueError("Verbindungsangebot unlesbar")
+            self.wait(web, "set-remote-description", rtc.WebRTCSessionDescription.new(rtc.WebRTCSDPType.OFFER, message))
+            # reply muss bestehen bleiben, solange die Antwort benutzt wird, sonst Speicherzugriffsfehler.
+            reply = self.wait(web, "create-answer", None).get_reply()
+            created = reply.get_value("answer") if reply else None
+            if created is None:
+                raise RuntimeError("webrtcbin erzeugt keine Antwort")
+            self.wait(web, "set-local-description", created)
+            end = time.monotonic() + 3
+            while web.get_property("ice-gathering-state") != rtc.WebRTCICEGatheringState.COMPLETE and time.monotonic() < end:
+                time.sleep(0.05)
+            return web.get_property("local-description").sdp.as_text()
+        except BaseException:
+            self.stop(session)
+            raise
+
+
+def handle(request, streams):
+    if request.get("op") == "start":
+        session = str(request.get("session"))
+        try:
+            return {"session": session, "ok": True, "answer": streams.start(session, str(request.get("offer")))}
+        except Exception as error:  # Jede Ursache soll bei der Lehrkraft ankommen.
+            print("Live-Ansicht fehlgeschlagen:", error, file=sys.stderr, flush=True)
+            return {"session": session, "ok": False, "error": str(error)[:300]}
+    if request.get("op") == "sync":
+        streams.keep(set(request.get("sessions") or []))
+        return {"ok": True, "streams": streams.ids()}
+    return {"ok": False, "error": "Aktion nicht erlaubt"}
+
+
+def serve(streams):
+    """Verbindung zum Agenten; bei Abbruch oder Schweigen endet jede Übertragung."""
+    while True:
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+                sock.connect(SOCKET)
+                sock.settimeout(SILENCE)
+                with sock.makefile("rb") as lines:
+                    while True:
+                        line = lines.readline(65536)
+                        if not line:
+                            break
+                        sock.sendall(json.dumps(handle(json.loads(line), streams)).encode() + b"\n")
+        except (OSError, ValueError, AttributeError):
+            pass
+        streams.keep(set())
+        time.sleep(5)
+
+
+def main():
+    if pwd.getpwuid(os.getuid()).pw_name != STUDENT:
+        return 0
+    import gi
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import GLib, Gtk
+    if not Gtk.init_check()[0]:
+        print("Keine grafische Sitzung", file=sys.stderr)
+        return 1
+    window = Gtk.Window(type=Gtk.WindowType.POPUP)
+    window.add(Gtk.Label(label=NOTICE, margin=8))
+    window.set_keep_above(True)
+    window.move(12, 12)
+
+    def show(active):
+        # Ohne Hauptschleife kein Hinweis: die Anzeige läuft im Hauptthread.
+        GLib.idle_add(lambda: (window.show_all() if active else window.hide()) and False)
+
+    threading.Thread(target=serve, args=(Streams(show),), daemon=True).start()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -2,6 +2,8 @@
 
 Veröffentlicht ist **0.6.1** (16. Dezember 2026, Tag `v0.6.1` auf `c1c570f`, auf dem Server eingespielt, keine Migration). `main` enthält danach weitere, noch **nicht veröffentlichte und nicht praktisch geprüfte** Änderungen (CHANGELOG.md, „Unveröffentlicht“).
 
+0.9.0 wird für den Testserver veröffentlicht: Live-Einzelansicht (docs/LIVE_VIEW.md), praktisch noch nicht geprüft. Kartenströme fehlen.
+
 0.8.0 wird ebenfalls ohne vollständige Abnahme nur für den Testserver veröffentlicht (Entscheidung Andreas): Korrektur des nftables-Kettennamens und Schulnetze im Dashboard. Bestanden sind A.7–A.10 (docs/PRAXISABNAHME.md); die Netzeinstellung ist nur automatisch getestet.
 
 0.7.0 wurde abweichend von RELEASING.md ohne vorherige Praxisabnahme veröffentlicht (Entscheidung Andreas, nur für den Testserver). Sie enthält Phase 1 und 2 der Veyon-Ablösung (gemeinsame Geräteauswahl, Agent-Registrierung und -Status, Internetsperre über den Agenten) , nur automatisch getestet. Weder der Installer noch der Agent liefen auf einem echten Debian-Server oder Xubuntu-Client.
