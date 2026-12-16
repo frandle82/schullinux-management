@@ -36,11 +36,14 @@ def migrate(c):
  dcols=columns(c,"devices")
  if "host" not in dcols: c.execute("ALTER TABLE devices ADD COLUMN host TEXT")
  if "ip" in dcols: c.execute("UPDATE devices SET host=ip WHERE host IS NULL OR host=''" )
+ first_room_import="room" in dcols and "room_id" not in dcols
  if "room_id" not in dcols: c.execute("ALTER TABLE devices ADD COLUMN room_id INTEGER")
  if "mac" not in dcols: c.execute("ALTER TABLE devices ADD COLUMN mac TEXT")
  if "enabled" not in dcols: c.execute("ALTER TABLE devices ADD COLUMN enabled INTEGER NOT NULL DEFAULT 1")
  if "created_at" not in dcols: c.execute("ALTER TABLE devices ADD COLUMN created_at TEXT NOT NULL DEFAULT ''")
- if "room" in dcols:
+ # Die alte Textspalte devices.room wird nur beim erstmaligen Anlegen von room_id uebernommen. Danach gilt ausschliesslich room_id,
+ # sonst kaemen bei jedem Dienststart geloeschte Raeume und entfernte Zuordnungen zurueck. Die Spalte selbst bleibt erhalten.
+ if first_room_import:
   for row in c.execute("SELECT DISTINCT room FROM devices WHERE room IS NOT NULL AND trim(room)<>''"):
    c.execute("INSERT OR IGNORE INTO rooms(name,created_at) VALUES(?,?)",(row[0],now()))
   c.execute("UPDATE devices SET room_id=(SELECT id FROM rooms WHERE rooms.name=devices.room) WHERE room_id IS NULL AND room IS NOT NULL")
@@ -396,7 +399,7 @@ def api(env,start):
   u=current(env)
   if not u:raise PermissionError("Anmeldung erforderlich")
   with con() as c:
-   devs=[dict(x) for x in c.execute("SELECT d.*,r.name room FROM devices d LEFT JOIN rooms r ON r.id=d.room_id ORDER BY room,name")]
+   devs=[dict(x) for x in c.execute("SELECT d.id,d.name,d.host,d.mac,d.room_id,d.enabled,d.created_at,r.name room FROM devices d LEFT JOIN rooms r ON r.id=d.room_id ORDER BY r.name,d.name")]
    if u["role"]!="administrator":
     for x in devs:x.pop("mac",None)
    return respond(start,"200 OK",{"rooms":[dict(x) for x in c.execute("SELECT * FROM rooms ORDER BY name")],"devices":devs})

@@ -2,6 +2,8 @@
 
 ## Unveröffentlicht
 
+- Fehlerbehebung bei Datenbanken mit der alten Textspalte `devices.room`: Die Geräteliste zeigt den zugeordneten Raum (vorher den alten Text, bei neuen Geräten „Ohne Raum“). Die Übernahme aus der alten Spalte läuft nur noch beim ersten Anlegen von `room_id`, sodass entfernte Zuordnungen und gelöschte Räume bei einem Dienststart nicht mehr zurückkehren. Die Spalte bleibt erhalten, es werden keine Daten gelöscht.
+
 ## v0.6.1
 
 - Gemeinsamer Verbindungsstatus für Wartung und Dateiübertragung (`GET /api/connections`, `ready` in `GET /api/maintenance`): "bereit" erst, wenn Schlüsseldatei und `known_hosts` vorhanden und nicht leer sind. Wartungs- und Dateiansicht zeigen denselben Hinweis, ob der Kanal fehlt, unvollständig oder leer ist. Die beiden SSH-Kanäle bleiben getrennt.
