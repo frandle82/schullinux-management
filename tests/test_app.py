@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-import io, json, os, shlex, tempfile, time, unittest, zipfile
+import io, json, os, shlex, tempfile, threading, time, unittest, urllib.request, zipfile
 from pathlib import Path
 TMP=tempfile.TemporaryDirectory(); os.environ['SCHULLINUX_DATA_DIR']=TMP.name; os.environ['SCHULLINUX_DB']=str(Path(TMP.name)/'db.sqlite'); os.environ['SCHULLINUX_INITIAL_PASSWORD']='SicheresTestpasswort!'
 import app
 class AppTest(unittest.TestCase):
  @classmethod
  def setUpClass(cls): app.init_db()
+ def tearDown(self): app.SESSIONS.clear()
  def call(self,path,method='GET',data=None,headers={}):
   raw=json.dumps(data or {}).encode(); result=[]; path,_,query=path.partition('?')
   env={'REQUEST_METHOD':method,'PATH_INFO':path,'QUERY_STRING':query,'CONTENT_LENGTH':str(len(raw)),'wsgi.input':io.BytesIO(raw),'HTTP_COOKIE':headers.get('Cookie',''),'HTTP_X_CSRF_TOKEN':headers.get('X-CSRF-Token','')}
@@ -392,4 +393,174 @@ class AppTest(unittest.TestCase):
    app.config=lambda:{'wol_broadcast':'10.1.1.255','wol_port':70000};self.assertRaises(RuntimeError,app.wake_on_lan,'aa:bb:cc:dd:ee:01')
   finally:app.config=old_cfg
   data,addr=packets[0];self.assertEqual(len(data),102);self.assertEqual(data[:6],b'\xff'*6);self.assertEqual(data[6:12],bytes.fromhex('aabbccddee01'));self.assertEqual(addr,('255.255.255.255',9))
+ def fake_veyon(self,log,fail):
+  class Fake:
+   linger=5
+   def __init__(self,host):self.host=host
+   def login(self):
+    if fail.get((self.host,'login')):raise app.VeyonError('Veyon nicht erreichbar')
+    log.append(('login',self.host))
+   def close(self):log.append(('close',self.host,self.linger))
+   def request(self,method,path,body=None,binary=False):
+    log.append(('get',self.host,path))
+    status=fail.get((self.host,'get'))
+    if status:
+     if status==401:del fail[(self.host,'get')]
+     raise app.VeyonError(f'Veyon HTTP {status}',status)
+    return b'\x89PNG\r\n\x1a\nbild'
+  return Fake
+ def test_read_sessions_are_reused_and_recovered(self):
+  log=[];fail={};old=app.Veyon,app.config,app.connection_limits;cfg={}
+  try:
+   app.Veyon=self.fake_veyon(log,fail);app.config=lambda:dict(cfg)
+   count=lambda kind,host:sum(1 for x in log if x[0]==kind and x[1]==host)
+   read=lambda host:app.veyon_read(host,'framebuffer',True)
+   read('a');read('a');self.assertEqual((count('login','a'),count('get','a'),count('close','a')),(1,2,0))
+   # 401 auf einer wiederverwendeten Verbindung: einmal neu anmelden und wiederholen
+   fail[('a','get')]=401;read('a');self.assertEqual((count('login','a'),count('get','a'),count('close','a')),(2,4,1))
+   # 503 (noch kein Bild) behält die Verbindung
+   fail[('a','get')]=503;self.assertRaises(RuntimeError,read,'a');del fail[('a','get')];read('a');self.assertEqual(count('login','a'),2)
+   # sonstige Fehler verwerfen die Verbindung, fehlgeschlagene Anmeldung belegt keinen Platz
+   fail[('a','get')]=500;self.assertRaises(RuntimeError,read,'a');self.assertNotIn('a',app.SESSIONS.entries);del fail[('a','get')]
+   fail[('b','login')]=True;self.assertRaises(RuntimeError,read,'b');self.assertNotIn('b',app.SESSIONS.entries);del fail[('b','login')]
+   # nach Leerlauf neu anmelden (Veyon hat die alte Verbindung dann bald verworfen)
+   read('a');app.SESSIONS.entries['a'].used-=app.SessionPool.IDLE+1;before=count('login','a');read('a');self.assertEqual(count('login','a'),before+1)
+   # Platz für nur eine Lese-Verbindung: aktive bleibt, weiteres Gerät einmalig; lange ungenutzte wird verdrängt
+   app.SESSIONS.clear();log.clear();app.connection_limits=lambda:(1,1,1)
+   read('a');read('c');self.assertEqual(list(app.SESSIONS.entries),['a']);self.assertEqual(log[-1],('close','c',0))
+   app.SESSIONS.entries['a'].used-=app.SessionPool.PROTECT+1;read('c');self.assertEqual(list(app.SESSIONS.entries),['c']);self.assertIn(('close','a',0),log)
+   # abschaltbar: altes Verhalten mit Abbau nach jedem Abruf und 5 s Wartezeit
+   app.SESSIONS.clear();log.clear();cfg.clear();cfg['session_reuse']=False
+   read('a');read('a');self.assertEqual(log.count(('close','a',5)),2);self.assertEqual(app.SESSIONS.entries,{})
+  finally:app.SESSIONS.clear();app.Veyon,app.config,app.connection_limits=old
+ def test_connection_limits(self):
+  old=app.config
+  try:
+   for value,expected in ((None,(10,18,2)),(96,(30,54,6)),('kaputt',(10,18,2)),(1,(2,4,1))):
+    app.config=lambda:{} if value is None else {'webapi_connection_limit':value};self.assertEqual(app.connection_limits(),expected,value)
+  finally:app.config=old
+  limiter=app.Limiter()
+  with limiter.slot(1):
+   with self.assertRaises(RuntimeError):
+    with limiter.slot(1,timeout=0.05):pass
+  with limiter.slot(1,timeout=0.05):pass
+ def test_screen_endpoint_and_optional_preview_width(self):
+  head=self.admin_session()
+  with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(601,'Bild-1','bild1.local',1)")
+  log=[];old=app.Veyon,app.config;cfg={}
+  try:
+   app.Veyon=self.fake_veyon(log,{});app.config=lambda:dict(cfg)
+   status,h,_=self.call('/api/devices/601/screen?t=1&size=preview',headers=head);self.assertEqual((status,h['Content-Type']),('200 OK','image/png'))
+   self.assertEqual(log[-1],('get','bild1.local','framebuffer'))
+   cfg['preview_width']=640
+   self.call('/api/devices/601/screen?size=preview',headers=head);self.assertEqual(log[-1][2],'framebuffer?format=jpeg&quality=70&width=640')
+   self.call('/api/devices/601/screen?t=2',headers=head);self.assertEqual(log[-1][2],'framebuffer')
+   self.assertEqual(self.call('/api/devices/601/screen')[0],'403 Forbidden')
+  finally:app.SESSIONS.clear();app.Veyon,app.config=old
+ def test_screenshot_archive_names_contain_capture_time(self):
+  head=self.admin_session()
+  with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(611,'Raum 1/PC','shot1.local',1),(612,'Weg','shot2.local',1)")
+  old=app.Veyon
+  try:
+   app.Veyon=self.fake_veyon([],{('shot2.local','login'):True})
+   status,_,data=self.call('/api/screenshots','POST',{'device_ids':[611,612]},head);self.assertEqual(status,'200 OK')
+   with zipfile.ZipFile(io.BytesIO(data)) as z:
+    shot=[n for n in z.namelist() if n!='Ergebnis.json'];self.assertEqual(len(shot),1)
+    self.assertRegex(shot[0],r'^611-Raum_1_PC-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d[+-]\d{4}\.png$')
+    info=json.loads(z.read('Ergebnis.json'));self.assertIn(shot[0],info['captured']);self.assertEqual([e['id'] for e in info['errors']],[612])
+  finally:app.SESSIONS.clear();app.Veyon=old
+ def test_actions_run_in_parallel(self):
+  head=self.admin_session()
+  with app.con() as c:
+   for i in range(621,629):c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(?,?,?,1)",(i,f'Par-{i}',f'par{i}.local'))
+  barrier=threading.Barrier(8,timeout=5);old=app.veyon
+  def fake(host,name=None,payload=None,screen=False):
+   barrier.wait()
+   if host=='par622.local':raise RuntimeError('Veyon nicht erreichbar')
+  try:
+   app.veyon=fake
+   status,_,r=self.call('/api/action','POST',{'action':'sperren','device_ids':list(range(621,629))},head);self.assertEqual(status,'200 OK')
+   self.assertEqual([x['id'] for x in r['results']],list(range(621,629)));self.assertEqual([x['id'] for x in r['results'] if not x['ok']],[622])
+  finally:app.veyon=old
+ def test_exam_start_reserves_devices_while_running(self):
+  head=self.admin_session()
+  with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(631,'Res-1','res1.local',1)")
+  entered,release,out=threading.Event(),threading.Event(),[];old=app.veyon_features
+  def fake(host,calls):entered.set();release.wait(5)
+  good={'title':'Reserviert','duration_minutes':45,'device_ids':[631],'file_ids':[]}
+  try:
+   app.veyon_features=fake
+   first=threading.Thread(target=lambda:out.append(self.call('/api/exams','POST',good,head)));first.start();self.assertTrue(entered.wait(5))
+   self.assertEqual(self.call('/api/exams','POST',good,head)[0],'400 Bad Request')
+   release.set();first.join(5);self.assertEqual(out[0][0],'201 Created');self.assertEqual(app.EXAM_STARTING,set())
+  finally:release.set();app.veyon_features=old
+ def test_server_answers_while_another_request_is_busy(self):
+  release=threading.Event();old=app.api
+  def slow(env,start):
+   if env['PATH_INFO']=='/api/slow':release.wait(5);return app.respond(start,'200 OK',{'slow':True})
+   return old(env,start)
+  server=None
+  try:
+   app.api=slow;server=app.make_app_server('127.0.0.1',0);threading.Thread(target=server.serve_forever,daemon=True).start()
+   base=f'http://127.0.0.1:{server.server_port}';out=[]
+   busy=threading.Thread(target=lambda:out.append(urllib.request.urlopen(base+'/api/slow',timeout=10).read()));busy.start()
+   self.assertEqual(json.load(urllib.request.urlopen(base+'/api/health',timeout=2))['status'],'ok')
+   release.set();busy.join(5);self.assertEqual(json.loads(out[0]),{'slow':True})
+  finally:
+   release.set();app.api=old
+   if server:server.shutdown();server.server_close()
+ def test_full_read_budget_does_not_block_commands(self):
+  log=[];old=app.Veyon
+  try:
+   app.Veyon=self.fake_veyon(log,{})
+   extra=app.connection_limits()[2]
+   held=[app.READS.slot(extra) for _ in range(extra)]
+   for h in held:h.__enter__()
+   try:
+    with app.COMMANDS.slot(app.connection_limits()[0],timeout=0.05):pass
+   finally:
+    for h in held:h.__exit__(None,None,None)
+  finally:app.Veyon=old
+ def test_login_retries_when_veyon_is_at_its_connection_limit(self):
+  key=Path(app.DATA)/'veyon-key';key.write_text('k');answers=[429,429,None];old=app.config,app.Veyon.request,app.time.sleep
+  def request(v,method,path,body=None,binary=False):
+   status=answers.pop(0)
+   if status:raise app.VeyonError('voll',status)
+   return {'connection-uid':'u1'}
+  try:
+   app.config=lambda:{'key_file':str(key)};app.Veyon.request=request;app.time.sleep=lambda s:None
+   v=app.Veyon('x');v.login();self.assertEqual((v.uid,answers),('u1',[]))
+   answers[:]=[401,None];self.assertRaises(app.VeyonError,app.Veyon('x').login);self.assertEqual(answers,[None])
+  finally:app.config,app.Veyon.request,app.time.sleep=old
+ def test_admin_reset_or_delete_cannot_be_overtaken_by_login(self):
+  head=self.admin_session();original=app.password_ok
+  for method,data in (('PUT',{'role':'lehrkraft','password':'ZurueckGesetzt123'}),('DELETE',None)):
+   name=f'race-{method.lower()}'
+   with app.con() as c:c.execute("INSERT INTO users(username,password,role,created_at) VALUES(?,?,?,?)",(name,app.password_hash('AltesPasswort1234'),'lehrkraft',app.now()))
+   uid=app.con().execute('SELECT id FROM users WHERE username=?',(name,)).fetchone()[0]
+   checking,go,login,admin=threading.Event(),threading.Event(),[],[]
+   def slow(pw,stored):
+    checking.set();go.wait(5);return original(pw,stored)
+   try:
+    app.password_ok=slow
+    a=threading.Thread(target=lambda:login.append(self.call('/api/login','POST',{'username':name,'password':'AltesPasswort1234'})));a.start();self.assertTrue(checking.wait(5))
+    b=threading.Thread(target=lambda:admin.append(self.call(f'/api/users/{uid}',method,data,head)));b.start()
+    b.join(0.3);self.assertTrue(b.is_alive(),'Verwaltung muss auf die laufende Anmeldung warten')
+    go.set();a.join(5);b.join(5)
+   finally:go.set();app.password_ok=original
+   self.assertEqual(admin[0][0],'200 OK')
+   self.assertEqual(app.con().execute('SELECT COUNT(*) FROM sessions WHERE user_id=?',(uid,)).fetchone()[0],0)
+ def test_exam_can_only_be_ended_once_at_a_time(self):
+  head=self.admin_session()
+  with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(641,'End-1','end1.local',1)")
+  entered,release,out=threading.Event(),threading.Event(),[];old=app.veyon_features
+  try:
+   app.veyon_features=lambda host,calls:None
+   exam=self.call('/api/exams','POST',{'title':'Ende','duration_minutes':45,'device_ids':[641],'file_ids':[]},head)[2]['exam']['id']
+   def fake(host,calls):entered.set();release.wait(5)
+   app.veyon_features=fake;url=f'/api/exams/{exam}/end'
+   first=threading.Thread(target=lambda:out.append(self.call(url,'POST',{},head)));first.start();self.assertTrue(entered.wait(5))
+   self.assertEqual(self.call(url,'POST',{},head)[0],'400 Bad Request')
+   release.set();first.join(5);self.assertEqual(out[0][0],'200 OK');self.assertEqual(app.EXAM_ENDING,set())
+  finally:release.set();app.veyon_features=old
 if __name__=='__main__': unittest.main()

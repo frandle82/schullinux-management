@@ -1,21 +1,33 @@
-# Stand 0.4.0
-Main: Basissteuerung, Live-Vorschau, Datei-Upload/Verteilung/ZIP-Abholung, Inventar-API. Admin-Oberflächen unvollständig. Online-Anzeige und Raumauswahl fehlerhaft; Installer-Konfiguration widerspricht Bestandsinstallation; SFTP-Sync benötigt Sicherheitsreview.
-Separater Zweig stabilisierung-0.4.1 enthält erste ungetestete Änderungen an app.py und static/app.js. Nicht als freigegeben behandeln. Keine aktuelle praktische Abnahme durch diese Dokumentationsänderung.
+# Aktueller Stand
 
-## Webinterface-Arbeitsstand (Branch feature/webinterface-funktionen, enthält entwicklung-0.5.0 rc.5, nicht freigegeben)
-- Online/Offline: `/api/devices/status` prüft per TCP den Veyon-Dienstport (Standard 11100, Konfig `service_port`); die UI fragt alle 20 s ab. Echte Veyon-Abnahme am Testclient steht aus.
-- Raumfilter inkl. „Ohne Raum“; „Alle auswählen/Auswahl löschen“ wirken nur auf die gefilterte Ansicht; Offline-Geräte werden nicht vorausgewählt.
-- Geräte-, Raum- und Benutzerverwaltung mit Anlegen, Bearbeiten, Löschen (`static/admin.js`, PUT/DELETE-API, Schutz des letzten Administrators und des eigenen Kontos, Sitzungsende nach Passwortänderung).
-- `/api/me` gibt keinen Passwort-Hash und keinen CSRF-Token mehr zurück.
-- Präsentationsmodus: `POST /api/presentation` startet den Veyon-Demo-Server (`e4b6e743-…`) auf dem Quellgerät und Vollbild-/Fenster-Demo (`7b6231bd-…`/`ae45c3db-…`) auf den Empfängern. UUIDs und camelCase-Argumente stammen aus dem Veyon-4.11.7-Quellcode (plugins/demo/DemoFeaturePlugin.cpp), Standardport 11400 (Konfig `demo_server_port`). Nur gegen Mock getestet; offen ist, ob die Demo nach dem Schließen der WebAPI-Verbindung weiterläuft (Veyon-Master sendet Start periodisch). Beenden sendet Stop an alle beteiligten, ausgewählten Geräte.
-- Einzelansicht, Vollbild und Screenshots: Live-Dialog aus entwicklung-0.5.0 (Codex, rc.1 bis rc.5); Bildabruf per `fetch` mit CSRF-Header und Datenbild (CSP-sicher). Interaktive Fernsteuerung ist mit der Veyon-WebAPI 4.11.7 nicht möglich (kein Endpunkt für Maus/Tastatur); dafür bleibt der native Veyon Master.
-- Prüfungsmodus (Prüfungsablauf): `GET/POST /api/exams`, `POST /api/exams/<id>/end`, Tabelle `exams` (nicht-destruktive Migration). Start überträgt optionale Prüfungsdateien per SFTP nach `Unterricht` und sendet eine Nachricht mit der Dauer; Aufsicht über Live-Bilder; Hinweisnachrichten; Ende mit optionalem Einsammeln (ZIP) und Bildschirmsperre. Ein Gerät kann nur in einer laufenden Prüfung sein. Grenzen: Veyon 4.11.7 hat keinen Internet- oder Programmfilter; es gibt keinen serverseitigen Timer, die Restzeit läuft nur im Browser und beendet nichts automatisch. Nur gegen Mock (Veyon und SFTP) getestet; Abnahme mit echten Clients offen.
-- Zentrale Wartung (Version 1, nur Administratoren): SSH-Kanal `slmc-maint` mit Forced-Command und sudo-Whitelist (`status`, `check`, `upgrade`, `reboot`), `client/install-maintenance-client.sh`, `client/schullinux-maint(-gate)`, `deployment/server/maintenance-key.sh`, `maintenance.json`. Server: `GET/POST /api/maintenance`, Tabelle `maintenance_runs`, Hintergrundaufträge (4 parallel), laufende Aufträge werden beim Dienststart als unterbrochen markiert. Upgrade nur mit angemeldetem-Schüler-Prüfung und Bestätigung. Praxistest 2026-12-15 an einem Testclient (Ubuntu 26.04.1) durch Andreas bestätigt: Status, Updates prüfen, Updates installieren (bei angemeldetem Schüler verweigert, nach Abmeldung über das Dashboard erfolgreich), Neustart, Doppelstart bei Updates prüfen ("läuft bereits") und Kanalsperre (nicht erlaubte Befehle, verkettete Befehle und Aufruf ohne Befehl werden abgelehnt). Weitere Clients mit `deployment/server/maintenance-add-client.sh` (nur gegen Attrappen getestet, nicht an einem echten Client erprobt). Keine Paketinstallation durch Anwender, kein Zeitplan. Neustart-Zustand (seit 0.6.1): Ein Neustart-Auftrag bleibt `running` (Phase `reboot`, Anzeige "Neustart läuft, Client offline seit …"), bis der Client mit kleinerer Laufzeit als seit dem Auftrag vergangen wieder auf `status` antwortet, höchstens 10 Minuten; währenddessen sind weitere Aktionen für dieses Gerät gesperrt. Praktisch an einem Testclient bestätigt.
-- Offen: SFTP-Sicherheitsprüfung. Mobil getestet bei 390 px, Desktop 1280 px.
+Veröffentlicht ist **0.6.1** (16. Dezember 2026, Tag `v0.6.1` auf `c1c570f`, auf dem Server eingespielt, keine Migration). `main` enthält danach weitere, noch **nicht veröffentlichte und nicht praktisch geprüfte** Änderungen (CHANGELOG.md, „Unveröffentlicht“).
 
-- Zusammenführung: Codex-Variante `refreshStatus`/`d.online` entfällt zugunsten des gemeinsamen `status`-Maps (20-s-Abfrage, TCP-Port über `service_port`). Browsertest mit `CHROMIUM_BIN` auf macOS lauffähig. Noch nicht eingearbeitet: die lokalen Commits von stabilisierung-0.4.1 (Merge-Commit, Doku).
+## Praktisch bestätigt
+- Wartungskanal an einem Testclient (Ubuntu 26.04.1), 2026-12-15 durch Andreas: Status, Updates prüfen, Updates installieren (bei angemeldetem Schüler verweigert, nach Abmeldung erfolgreich), Neustart, Doppelstart, Kanalsperre.
+- Abnahme 0.6.1 (TESTING.md, „Praxisabnahme 0.6.1“): Wartung samt Anzeige "Neustart läuft".
+- SFTP-Verteilung und Abgabeabruf mit einem Xubuntu-Testclient (frühere Version).
 
-- Dashboard-Ausbau nach 0.5.0 (Version 0.6.0): Eingaben sperren/freigeben (`e4a77879-…`), Abmelden (`7311d43d-…`), Wake-on-LAN (serverseitig per UDP, Spalte `devices.mac`), Anzeige angemeldeter Benutzer (`POST /api/devices/users`, Veyon `GET /user`, nur im Speicher der Seite), Protokoll-Ansicht (`GET /api/audit`, Admin) und eigener Passwortwechsel (`POST /api/me/password`). UUIDs und Semantik aus Veyon-4.11.7-Quellcode belegt (ScreenLockFeaturePlugin.cpp, UserSessionControlPlugin.cpp, WebApiController.cpp). Offen: Pilot am echten Client (Wirkung von Eingabesperre und Abmelden über die WebAPI, die kein Ergebnis zurückgibt; Wake-on-LAN im Schulnetz, Broadcast-Weiterleitung). Veyon-WebAPI kennt keine Fernsteuerung und keinen Internet-/Programmfilter; PowerOn über die WebAPI ist wirkungslos (keine MAC im WebAPI-Computerobjekt).
-- Sicherheitsreview der Ausbau-Endpunkte (security-reviewer, Opus): keine kritischen Befunde; behoben: Sitzungserneuerung beim Passwortwechsel, serverseitige Bestätigung für „Abmelden“, Protokollierung der Benutzerabfrage (nur Anzahl, keine Namen), MAC-Adressen nur für Administratoren, serverseitige Audit-Zusammenfassung, Validierung von `wol_broadcast`/`wol_port`, Obergrenze 50 Geräte für die Benutzerabfrage. Bewusst offen: kein Fehlversuchszähler bei Anmeldung und Passwortwechsel (bestand vorher), der Server (`wsgiref`, einthreadig) arbeitet Anfragen nacheinander ab, `/api/action` läuft je Gerät sequenziell (7 s Veyon-Wartezeit je Verbindung); eine Umstellung auf einen threadfähigen Server und eine Obergrenze für Verbindungen zur WebAPI wäre eine eigene Entscheidung.
-- Gemeinsamer Verbindungsstatus (seit 0.6.1): `GET /api/connections` meldet für Wartung und Dateiübertragung `configured`/`ready` (Konfiguration lesbar, Schlüssel und known_hosts vorhanden und nicht leer). Wartung und Dateiansicht zeigen denselben Hinweistext. Die SSH-Kanäle bleiben getrennt (eigene Schlüssel, Forced-Command bzw. SFTP-Chroot). Browser-Test nur für den Zustand „nicht eingerichtet“.
-- Release 0.6.1 am 2026-12-16 veröffentlicht (Tag `v0.6.1` auf `c1c570f`, nach praktischer Abnahme desselben Stands) und auf dem Server eingespielt. Keine Migration. Offen: Hilfsskript für weitere Clients an einem echten Client erproben.
+## Nicht praktisch bestätigt
+Ablauf und Ergebnisse gehören in [PRAXISABNAHME.md](PRAXISABNAHME.md).
+- Live-Bild, Einzelansicht, Screenshots mit echtem Veyon.
+- Veyon-Aktionen: Sperren/Entsperren, Nachricht, Programm, Webseite, Eingabesperre, Abmelden, Neustart, Herunterfahren. Die WebAPI liefert für Befehle kein Ergebnis; „erfolgreich“ heißt nur, dass die WebAPI den Aufruf angenommen hat.
+- Präsentationsmodus (insbesondere, ob die Demo nach dem Schließen der WebAPI-Verbindung weiterläuft), Prüfungsmodus, Wake-on-LAN im Schulnetz.
+- Anmeldung über HTTPS:8443 und Dateiübertragung als Teil einer Abnahme, Profil-Reset.
+- `deployment/server/maintenance-add-client.sh` an einem echten Client (nur Attrappen).
+- Last mit 20–50 Geräten.
+- Aus den unveröffentlichten Änderungen: wiederverwendete WebAPI-Leseverbindungen, parallele Aktionen, mehrthreadiger Server, optionale verkleinerte Vorschaubilder (`preview_width`).
+
+## Bekannte Grenzen
+- Keine Fernsteuerung mit Maus und Tastatur: Die Veyon-WebAPI 4.11.7 hat dafür keinen Endpunkt. Dafür den Veyon Master verwenden.
+- Kein Internet- oder Programmfilter. Die Prüfungs-Restzeit läuft nur im Browser und beendet nichts.
+- Die Veyon-WebAPI erlaubt standardmäßig 32 gleichzeitige Verbindungen. Die Anwendung teilt sie in 10 für Befehle, 18 offene Leseverbindungen und 2 einmalige Abrufe auf; 2 bleiben frei. Sind mehr Vorschauen gleichzeitig sichtbar, kosten die überzähligen je Abruf wieder 2 s Anmeldung (siehe deployment/README.md, „Viele Geräte“).
+- Server: `wsgiref` mit einem Thread je Anfrage, höchstens 32 gleichzeitig. Reine Standardbibliothek, kein eigenständiger Produktions-WSGI-Server.
+- Kein Fehlversuchszähler bei Anmeldung und Passwortwechsel. Passwortprüfungen laufen weiterhin nacheinander.
+
+## Offen
+- SFTP-Sicherheitsprüfung: Die root-Synchronisation auf dem Client ist nicht gegen Symlink-/Race-Angriffe abgesichert (deployment/README.md).
+- `scripts/install.sh` wurde nicht auf einem leeren Server erprobt und installiert das Verzeichnis `client/` nicht (nur `scripts/update.sh` tut das).
+- Keine kryptografische Prüfung der Release-Tags durch den Launcher.
+
+## Verlauf
+Funktionsumfang je Version steht in [CHANGELOG.md](../CHANGELOG.md). Die GitHub-Releases haben keine Release-Assets; Updates laufen über den Git-Tag (`sudo schullinux-update vX.Y.Z`).

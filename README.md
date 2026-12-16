@@ -16,7 +16,7 @@ Privates Repository: GitHub-Anmeldung mit Entwicklungsberechtigung erforderlich.
 
 ## Installation
 
-Auf dem Managementserver das freigegebene Release entpacken und als root ausführen:
+Auf dem Managementserver den freigegebenen Release-Tag auschecken und als root ausführen:
 
 ```bash
 sudo bash scripts/install.sh
@@ -29,9 +29,13 @@ Die Veyon-4.11.7-Anbindung verwendet verbindlich die zentrale lokale WebAPI `htt
 
 Die verwendeten API-Aufrufe entsprechen der Veyon-WebAPI: `POST/DELETE /api/v1/authentication/{host}`, `GET /api/v1/framebuffer` und `PUT /api/v1/feature/{UUID}` mit `active` und `arguments`. Die UUIDs für Sperren, Energie, Textnachricht, Programm und Website sind im Veyon-Quellcode/der offiziellen WebAPI-Referenz geprüft.
 
+Die Einzelansicht ist eine reine Ansicht. Maus und Tastatur eines Schülergeräts lassen sich über die Veyon-WebAPI nicht bedienen; dafür den Veyon Master verwenden.
+
+Optionale Einträge in `/etc/schullinux/veyon.json` (noch nicht veröffentlicht, siehe CHANGELOG.md): `webapi_connection_limit`, `session_reuse`, `preview_width`. Erklärung in [deployment/README.md](deployment/README.md), „Viele Geräte“.
+
 ## Update und Rollback
 
-Der vorhandene Deploy-Key-Launcher lädt benannte Release-Tags. Ein Update wird so ausgeführt:
+Die GitHub-Releases haben **keine Release-Assets**. Der vorhandene Deploy-Key-Launcher lädt benannte Release-Tags direkt aus dem Repository; es gibt kein Archiv, das heruntergeladen werden muss. Für eine Neuinstallation den Tag auschecken (das von GitHub erzeugte Source-Archiv enthält denselben Stand). Ein Update wird so ausgeführt:
 
 ```bash
 sudo schullinux-update v0.6.1
@@ -94,4 +98,4 @@ Schülerordner werden nicht gelöscht.
 
 ## Erforderliche Praxistests
 
-Vor dem Einsatz müssen ein echtes Veyon-4.11.7-Schülergerät und die Schul-PKI geprüft werden: Schlüsselauthentifizierung, TLS-Zertifikatskette, Bildschirmbild, Sperren/Entsperren, Nachricht, Start von erlaubtem Programm/HTTPS-URL sowie Neustart/Herunterfahren. Die Dateiverwaltung muss zusätzlich mit mehreren Geräten, großen Dateien und einem automatischen Schülerprofil-Reset abgenommen werden. Diese Funktionen lassen sich ohne reale Endgeräte nicht aussagekräftig automatisiert bestätigen.
+Vor dem Einsatz müssen ein echtes Veyon-4.11.7-Schülergerät und die Schul-PKI geprüft werden: Schlüsselauthentifizierung, TLS-Zertifikatskette, Bildschirmbild, Sperren/Entsperren, Nachricht, Start von erlaubtem Programm/HTTPS-URL sowie Neustart/Herunterfahren. Ablauf: [docs/PRAXISABNAHME.md](docs/PRAXISABNAHME.md). Die Dateiverwaltung muss zusätzlich mit mehreren Geräten, großen Dateien und einem automatischen Schülerprofil-Reset abgenommen werden. Diese Funktionen lassen sich ohne reale Endgeräte nicht aussagekräftig automatisiert bestätigen.

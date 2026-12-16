@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """SchulLinux Management Center – sichere WSGI-Anwendung für Veyon 4.11.7."""
-import ipaddress, threading, tempfile, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, socket, sqlite3, ssl, subprocess, time, uuid, zipfile
+import http.client, ipaddress, threading, tempfile, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, socket, sqlite3, ssl, subprocess, time, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from http import cookies
 from pathlib import Path
+from socketserver import ThreadingMixIn
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs
 from urllib.request import Request, urlopen
+from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
 
 VERSION="0.6.1"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
@@ -18,9 +21,12 @@ FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren
 "eingaben_sperren":("e4a77879-e544-4fec-bc18-e534f33b934c",True,{}),"eingaben_entsperren":("e4a77879-e544-4fec-bc18-e534f33b934c",False,{}),"abmelden":("7311d43d-ab53-439e-a03a-8cb25f7ed526",True,{})}
 # Aus dem Veyon-4.11.7-Quellcode (plugins/demo/DemoFeaturePlugin.cpp) belegt; Argumentnamen sind camelCase.
 DEMO={"server":"e4b6e743-1f5b-491d-9364-e091086200f4","fullscreen":"7b6231bd-eb89-45d3-af32-f70663b2f878","window":"ae45c3db-dc2e-4204-ae8b-374cdab8c62c"}
+# ACCOUNT_LOCK: Passwortprüfung und Sitzung schreiben sowie Zurücksetzen/Löschen dürfen sich nicht überlappen.
+ACCOUNT_LOCK,MAINT_LOCK,EXAM_LOCK=threading.Lock(),threading.Lock(),threading.Lock()
+EXAM_STARTING,EXAM_ENDING=set(),set()
 def now(): return datetime.now(timezone.utc).isoformat()
 def con():
- c=sqlite3.connect(DB); c.row_factory=sqlite3.Row; c.execute("PRAGMA foreign_keys=ON"); return c
+ c=sqlite3.connect(DB,timeout=15); c.row_factory=sqlite3.Row; c.execute("PRAGMA foreign_keys=ON"); return c
 def init_db():
  DATA.mkdir(parents=True,exist_ok=True)
  with con() as c:
@@ -97,7 +103,10 @@ def config():
  except (FileNotFoundError,PermissionError):
   LOG.warning("Veyon-Konfiguration %s nicht lesbar; verwende sichere Standardverbindung",CFG)
   return default
+class VeyonError(RuntimeError):
+ def __init__(self,message,status=None): super().__init__(message); self.status=status
 class Veyon:
+ linger=5  # Sekunden zwischen letztem Aufruf und Abbau; Lese-Verbindungen ohne Befehle setzen 0.
  def __init__(self,host): self.host=host; self.cfg=config(); self.uid=None
  def request(self,method,path,body=None,binary=False):
   headers={"Accept":"application/json"}; data=None if body is None else json.dumps(body).encode()
@@ -108,17 +117,25 @@ class Veyon:
   try:
    with urlopen(Request(url,data=data,headers=headers,method=method),timeout=30,context=ctx) as r:
     raw=r.read(); return raw if binary else json.loads(raw or b"{}")
-  except HTTPError as e: raise RuntimeError(f"Veyon HTTP {e.code}: {e.read(400).decode(errors='replace')}")
-  except URLError as e: raise RuntimeError(f"Veyon nicht erreichbar: {e.reason}")
+  except HTTPError as e: raise VeyonError(f"Veyon HTTP {e.code}: {e.read(400).decode(errors='replace')}",e.code)
+  except URLError as e: raise VeyonError(f"Veyon nicht erreichbar: {e.reason}")
+  except (OSError,http.client.HTTPException) as e: raise VeyonError(f"Veyon-Verbindung abgebrochen: {e.__class__.__name__}")
  def login(self):
   p=Path(self.cfg.get("key_file",f"/etc/veyon/keys/private/{self.cfg.get('key_name','default')}/key"))
   if not p.is_file(): raise RuntimeError("Veyon-Schlüsseldatei fehlt")
-  r=self.request("POST",f"authentication/{self.host}",{"method":"0c69b301-81b4-42d6-8fae-128cdd113314","credentials":{"keyname":self.cfg.get("key_name","default"),"keydata":p.read_text()}}); self.uid=r.get("connection-uid")
+  credentials={"method":"0c69b301-81b4-42d6-8fae-128cdd113314","credentials":{"keyname":self.cfg.get("key_name","default"),"keydata":p.read_text()}}
+  for attempt in (1,2,3):
+   try: r=self.request("POST",f"authentication/{self.host}",credentials); break
+   except VeyonError as e:
+    # Verbindungsgrenze erreicht: noch kein Befehl gesendet, also gefahrlos wiederholbar.
+    if e.status!=429 or attempt==3: raise
+    time.sleep(attempt)
+  self.uid=r.get("connection-uid")
   if not self.uid: raise RuntimeError("Veyon-Authentifizierung fehlgeschlagen")
   time.sleep(2)
  def close(self):
   if self.uid:
-   time.sleep(5)
+   time.sleep(self.linger)
    try: self.request("DELETE",f"authentication/{self.host}")
    except RuntimeError: pass
  def feature(self,uid,active,args): return self.request("PUT",f"feature/{uid}",{"active":active,"arguments":args})
@@ -130,21 +147,119 @@ class Veyon:
   return self.request("PUT",f"feature/{uid}",{"active":active,"arguments":args})
 def image_type(raw):
  return "png" if raw.startswith(b"\x89PNG\r\n\x1a\n") else "jpeg" if raw.startswith(b"\xff\xd8\xff") else None
+def connection_limits():
+ """Aufteilung der WebAPI-Verbindungen (Veyon WebAPI/ConnectionLimit, Standard 32) in (Befehle, offene Lese-Verbindungen, einmalige Abrufe). Ein Sechzehntel bleibt frei, weil eine Verbindung bis zum Ende ihres Abbaus zählt."""
+ try: total=int(config().get("webapi_connection_limit",32))
+ except (TypeError,ValueError): total=32
+ total=max(8,min(total,512)); commands=total*5//16; extra=max(1,total//16)
+ return commands,total-commands-2*extra,extra
+class Limiter:
+ def __init__(self): self.cond=threading.Condition(); self.used=0
+ @contextmanager
+ def slot(self,limit,timeout=300):
+  with self.cond:
+   if not self.cond.wait_for(lambda:self.used<limit,timeout): raise RuntimeError("Veyon-WebAPI ausgelastet, bitte erneut versuchen")
+   self.used+=1
+  try: yield
+  finally:
+   with self.cond: self.used-=1; self.cond.notify_all()
+COMMANDS,READS=Limiter(),Limiter()  # getrennt, damit Bildabrufe keine Befehle aufhalten
 def veyon(host,name=None,payload=None,screen=False):
- v=Veyon(host)
- try:
-  v.login(); return v.request("GET","framebuffer",binary=True) if screen else v.action(name,payload)
- finally: v.close()
+ with COMMANDS.slot(connection_limits()[0]):
+  v=Veyon(host)
+  try:
+   v.login(); return v.request("GET","framebuffer",binary=True) if screen else v.action(name,payload)
+  finally: v.close()
 def veyon_features(host,calls):
  """Mehrere Feature-Aufrufe über eine Verbindung zu einem Gerät."""
- v=Veyon(host)
- try:
-  v.login()
-  for uid,active,args in calls: v.feature(uid,active,args)
- finally: v.close()
+ with COMMANDS.slot(connection_limits()[0]):
+  v=Veyon(host)
+  try:
+   v.login()
+   for uid,active,args in calls: v.feature(uid,active,args)
+  finally: v.close()
+def read_once(host,path,binary,linger,reuse=True):
+ _,held,extra=connection_limits()
+ with READS.slot(extra if reuse else held+extra,timeout=20):
+  v=Veyon(host); v.linger=linger
+  try:
+   v.login(); return v.request("GET",path,binary=binary)
+  finally: v.close()
+class SessionEntry:
+ def __init__(self): self.lock=threading.Lock(); self.v=None; self.users=0; self.used=0.0; self.opened=0.0
+class SessionPool:
+ """Offene Lese-Verbindungen je Gerät für Bilder, damit nicht jeder Abruf 2 s Anmeldung kostet. Befehle laufen weiter über eigene Verbindungen. IDLE liegt unter Veyons Leerlauf-Timeout (60 s)."""
+ IDLE=45; MAX_AGE=1800; PROTECT=30
+ def __init__(self): self.lock=threading.Lock(); self.entries={}
+ def _checkout(self,host):
+  capacity=connection_limits()[1]; stale=[]; t=time.monotonic()
+  with self.lock:
+   for h,e in list(self.entries.items()):
+    if h!=host and not e.users and t-e.used>self.IDLE: stale.append(self.entries.pop(h))
+   entry=self.entries.get(host)
+   if entry is None:
+    if len(self.entries)>=capacity:
+     idle=[(e.used,h) for h,e in self.entries.items() if not e.users and t-e.used>self.PROTECT]
+     if not idle: return None,stale
+     stale.append(self.entries.pop(min(idle)[1]))
+    entry=self.entries[host]=SessionEntry()
+   entry.users+=1
+  return entry,stale
+ def _checkin(self,host,entry):
+  with self.lock:
+   entry.users-=1
+   if not entry.users and entry.v is None and self.entries.get(host) is entry: del self.entries[host]
+ def _disconnect(self,entry):
+  v,entry.v=entry.v,None
+  if v: v.close()
+ def read(self,host,path,binary=False):
+  entry,stale=self._checkout(host)
+  for old in stale: self._disconnect(old)
+  if entry is None: return read_once(host,path,binary,0)
+  try:
+   with entry.lock:
+    t=time.monotonic()
+    if entry.v and (t-entry.used>self.IDLE or t-entry.opened>self.MAX_AGE): self._disconnect(entry)
+    reused=entry.v is not None
+    while True:
+     try:
+      if entry.v is None:
+       v=Veyon(host); v.linger=0; v.login(); entry.v=v; entry.opened=time.monotonic()
+      result=entry.v.request("GET",path,binary=binary); entry.used=time.monotonic(); return result
+     except RuntimeError as e:
+      status=getattr(e,"status",None)
+      # 503: Verbindung steht, Veyon hat noch kein Bild.
+      if status==503 and entry.v: entry.used=time.monotonic(); raise
+      self._disconnect(entry)
+      if status==401 and reused: reused=False; continue
+      raise
+  finally: self._checkin(host,entry)
+ def drop(self,host):
+  with self.lock:
+   entry=self.entries.get(host)
+   if not entry or entry.users: return
+   del self.entries[host]
+  self._disconnect(entry)
+ def clear(self):
+  with self.lock: entries,self.entries=list(self.entries.values()),{}
+  for entry in entries: self._disconnect(entry)
+SESSIONS=SessionPool()
+def veyon_read(host,path,binary=False):
+ if config().get("session_reuse",True) is False: return read_once(host,path,binary,5,reuse=False)
+ return SESSIONS.read(host,path,binary)
+def screen_image(host,preview=False):
+ """Bild eines Geräts. Ohne preview_width in veyon.json bleibt es beim unveränderten Endpunkt ohne Query (auch für Vorschauen)."""
+ path="framebuffer"
+ try: width=int(config().get("preview_width",0)) if preview else 0
+ except (TypeError,ValueError): width=0
+ if 160<=width<=3840: path+=f"?format=jpeg&quality=70&width={width}"
+ raw=veyon_read(host,path,binary=True); kind=image_type(raw)
+ if not kind:
+  SESSIONS.drop(host); raise RuntimeError("Veyon lieferte kein unterstütztes Bildformat")
+ return raw,kind
 def run_parallel(devices,calls_for):
  results=[]
- with ThreadPoolExecutor(max_workers=8) as pool:
+ with ThreadPoolExecutor(max_workers=16) as pool:
   futures={pool.submit(veyon_features,x["host"],calls_for(x)):x for x in devices}
   for future in as_completed(futures):
    x=futures[future]
@@ -353,12 +468,24 @@ def maint_state():
  return devices
 def download(start,path,filename):
  start("200 OK",[("Content-Type","application/zip"),("Content-Length",str(path.stat().st_size)), ("Content-Disposition",f'attachment; filename="{filename}"'),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff")]); return FileWrapper(path.open("rb"),65536)
+def end_exam(start,u,d,row):
+ ids=json.loads(row["devices"]);devices=selected_devices(ids);end={}
+ if devices:
+  end["message_results"]=run_parallel(devices,lambda x:[(FEATURES["nachricht"][0],True,{"text":f"Die Prüfung „{row['title']}“ ist beendet."})])
+  if d.get("collect"):
+   job,collected=collect_archive(u,devices);end["collection"]={"id":job,"download":f"/api/files/collections/{job}.zip","results":collected}
+  if d.get("lock"):end["lock_results"]=run_parallel(devices,lambda x:[(FEATURES["sperren"][0],True,{})])
+ results=json.loads(row["results"]);results["end"]=end
+ with con() as c:c.execute("UPDATE exams SET status='ended',ended_at=?,results=? WHERE id=? AND status='running'",(int(time.time()),json.dumps(results),row["id"]))
+ audit(u,"pruefung_ende",ids,{"exam":row["id"],"collect":bool(d.get("collect")),"lock":bool(d.get("lock")),"collection_errors":sum(1 for x in end.get("collection",{}).get("results",[]) if not x["ok"])})
+ with con() as c:row=c.execute("SELECT * FROM exams WHERE id=?",(row["id"],)).fetchone()
+ return respond(start,"200 OK",{"now":int(time.time()),"exam":exam_row(row,True)})
 def api(env,start):
  path=env["PATH_INFO"]; method=env["REQUEST_METHOD"]
  if path=="/api/health":return respond(start,"200 OK",{"status":"ok","version":VERSION})
  if path=="/api/login" and method=="POST":
   d=body(env)
-  with con() as c:
+  with ACCOUNT_LOCK,con() as c:
    u=c.execute("SELECT * FROM users WHERE username=?",(d.get("username",""),)).fetchone()
    if not u or not password_ok(d.get("password",""),u["password"]):return respond(start,"401 Unauthorized",{"error":"Anmeldung fehlgeschlagen"})
    token,csrf=secrets.token_urlsafe(32),secrets.token_urlsafe(24); c.execute("INSERT INTO sessions VALUES(?,?,?,?)",(token,u["id"],csrf,int(time.time())+TTL))
@@ -372,14 +499,16 @@ def api(env,start):
  if path=="/api/me":
   u=current(env);return respond(start,"200 OK",{"user":{"id":u["id"],"username":u["username"],"role":u["role"]} if u else None})
  if path=="/api/me/password" and method=="POST":
-  u=protect(env);d=body(env);new,old=d.get("new_password",""),d.get("current_password","")
+  protect(env);d=body(env);new,old=d.get("new_password",""),d.get("current_password","")
   if not isinstance(old,str) or not isinstance(new,str) or len(old)>256 or len(new)>256:raise ValueError("Passwortangaben ungültig")
-  if not password_ok(old,u["password"]):return respond(start,"403 Forbidden",{"error":"Das aktuelle Passwort ist falsch"})
-  if len(new)<12:raise ValueError("Neues Passwort ungültig (mindestens 12 Zeichen)")
-  if new==d.get("current_password"):raise ValueError("Das neue Passwort muss sich vom aktuellen unterscheiden")
-  token,csrf=secrets.token_urlsafe(32),secrets.token_urlsafe(24)
-  with con() as c:
-   c.execute("UPDATE users SET password=? WHERE id=?",(password_hash(new),u["id"]));c.execute("DELETE FROM sessions WHERE user_id=?",(u["id"],));c.execute("INSERT INTO sessions VALUES(?,?,?,?)",(token,u["id"],csrf,int(time.time())+TTL))
+  with ACCOUNT_LOCK:
+   u=protect(env)
+   if not password_ok(old,u["password"]):return respond(start,"403 Forbidden",{"error":"Das aktuelle Passwort ist falsch"})
+   if len(new)<12:raise ValueError("Neues Passwort ungültig (mindestens 12 Zeichen)")
+   if new==old:raise ValueError("Das neue Passwort muss sich vom aktuellen unterscheiden")
+   token,csrf=secrets.token_urlsafe(32),secrets.token_urlsafe(24)
+   with con() as c:
+    c.execute("UPDATE users SET password=? WHERE id=?",(password_hash(new),u["id"]));c.execute("DELETE FROM sessions WHERE user_id=?",(u["id"],));c.execute("INSERT INTO sessions VALUES(?,?,?,?)",(token,u["id"],csrf,int(time.time())+TTL))
   audit(u,"eigenes_passwort",[u["id"]],{"sessions_renewed":True});return respond(start,"200 OK",{"ok":True,"csrf":csrf},[("Set-Cookie",session_cookie(token))])
  if path=="/api/audit" and method=="GET":
   protect_read(env,True);q=parse_qs(env.get("QUERY_STRING",""))
@@ -414,22 +543,25 @@ def api(env,start):
   archive=tempfile.TemporaryFile()
   errors=[]
   def capture(d):
-   raw=veyon(d["host"],screen=True); kind=image_type(raw)
-   if not kind or len(raw)>20*1024*1024:raise RuntimeError("Ungültiges Bildschirmformat")
-   return raw,kind
+   raw,kind=screen_image(d["host"])
+   if len(raw)>20*1024*1024:raise RuntimeError("Ungültiges Bildschirmformat")
+   # Serverzeit mit UTC-Versatz, im Dateinamen ohne Doppelpunkte.
+   return raw,kind,datetime.now().astimezone()
   try:
+   captured={}
    with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_STORED) as z:
-    with ThreadPoolExecutor(max_workers=4) as pool:
-     for offset in range(0,len(devices),4):
-      futures={pool.submit(capture,d):d for d in devices[offset:offset+4]}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+     for offset in range(0,len(devices),8):
+      futures={pool.submit(capture,d):d for d in devices[offset:offset+8]}
       for future in as_completed(futures):
        d=futures[future]
        try:
-        raw,kind=future.result()
-        filename=re.sub(r"[^a-zA-Z0-9_-]","_",d["name"])[:80]
-        z.writestr(f"{d['id']}-{filename}.{kind}",raw)
-       except Exception:errors.append({"id":d["id"],"name":d["name"],"error":"Bildschirm nicht verfügbar"})
-    z.writestr("Ergebnis.json",json.dumps({"errors":errors},ensure_ascii=False))
+        raw,kind,at=future.result()
+        filename=f"{d['id']}-"+re.sub(r"[^a-zA-Z0-9_-]","_",d["name"])[:80]+f"-{at:%Y-%m-%dT%H-%M-%S%z}.{kind}"
+        z.writestr(filename,raw);captured[filename]=at.isoformat(timespec="seconds")
+       except Exception as e:
+        LOG.warning("Screenshot von %s fehlgeschlagen: %s",d["host"],e);errors.append({"id":d["id"],"name":d["name"],"error":"Bildschirm nicht verfügbar"})
+    z.writestr("Ergebnis.json",json.dumps({"captured":captured,"errors":errors},ensure_ascii=False))
    audit(user,"screenshots",ids,{"errors":errors})
    size=archive.tell();archive.seek(0)
    start("200 OK",[("Content-Type","application/zip"),("Content-Length",str(size)),("Content-Disposition",'attachment; filename="SchulLinux-Screenshots.zip"'),("Cache-Control","no-store")])
@@ -500,7 +632,8 @@ def api(env,start):
  m=re.fullmatch(r"/api/(rooms|devices|users)/(\d+)",path)
  if m and method in ("PUT","DELETE"):
   u=protect(env,True);kind,rid=m.group(1),int(m.group(2));detail={}
-  with con() as c:
+  with ACCOUNT_LOCK,con() as c:
+   protect(env,True)  # Rechte können sich geändert haben, während die Anfrage gewartet hat.
    if kind=="rooms":
     n=c.execute("UPDATE rooms SET name=? WHERE id=?",(name(d.get("name","")),rid)).rowcount if method=="PUT" else c.execute("DELETE FROM rooms WHERE id=?",(rid,)).rowcount
    elif kind=="devices":
@@ -577,15 +710,20 @@ def api(env,start):
    local=(DATA/"uploads"/fid).resolve()
    if root not in local.parents or not local.is_file():raise ValueError("Upload nicht gefunden")
    files.append(local)
-  with con() as c:
-   busy=set()
-   for r in c.execute("SELECT devices FROM exams WHERE status='running'"):busy|=set(json.loads(r["devices"]))
-  if busy&set(ids):raise ValueError("Mindestens ein Gerät ist bereits in einer laufenden Prüfung")
-  file_results=distribute_files(devices,files) if files else []
-  text=f"Die Prüfung „{title}“ beginnt. Dauer: {minutes} Minuten."
-  message_results=run_parallel(devices,lambda x:[(FEATURES["nachricht"][0],True,{"text":text})])
-  exam=uuid.uuid4().hex;started=int(time.time());results={"start":{"files":[f.name.split("-",1)[1] for f in files],"file_results":file_results,"message_results":message_results}}
-  with con() as c:c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices,results) VALUES(?,?,?,?,?,?,?,?)",(exam,title,u["username"],"running",started,started+minutes*60,json.dumps(ids),json.dumps(results)))
+  with EXAM_LOCK:
+   with con() as c:
+    busy=set(EXAM_STARTING)
+    for r in c.execute("SELECT devices FROM exams WHERE status='running'"):busy|=set(json.loads(r["devices"]))
+   if busy&set(ids):raise ValueError("Mindestens ein Gerät ist bereits in einer laufenden Prüfung")
+   EXAM_STARTING.update(ids)
+  try:
+   file_results=distribute_files(devices,files) if files else []
+   text=f"Die Prüfung „{title}“ beginnt. Dauer: {minutes} Minuten."
+   message_results=run_parallel(devices,lambda x:[(FEATURES["nachricht"][0],True,{"text":text})])
+   exam=uuid.uuid4().hex;started=int(time.time());results={"start":{"files":[f.name.split("-",1)[1] for f in files],"file_results":file_results,"message_results":message_results}}
+   with con() as c:c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices,results) VALUES(?,?,?,?,?,?,?,?)",(exam,title,u["username"],"running",started,started+minutes*60,json.dumps(ids),json.dumps(results)))
+  finally:
+   with EXAM_LOCK:EXAM_STARTING.difference_update(ids)
   audit(u,"pruefung_start",ids,{"exam":exam,"title":title,"minutes":minutes,"files":len(files),"file_errors":sum(1 for x in file_results if not x["ok"]),"message_errors":sum(1 for x in message_results if not x["ok"])})
   with con() as c:row=c.execute("SELECT * FROM exams WHERE id=?",(exam,)).fetchone()
   return respond(start,"201 Created",{"now":int(time.time()),"exam":exam_row(row,True)})
@@ -594,18 +732,15 @@ def api(env,start):
   u=protect(env)
   with con() as c:row=c.execute("SELECT * FROM exams WHERE id=?",(m.group(1),)).fetchone()
   if not row or (u["role"]!="administrator" and row["username"]!=u["username"]):return respond(start,"404 Not Found",{"error":"Prüfung nicht gefunden"})
-  if row["status"]!="running":raise ValueError("Die Prüfung ist bereits beendet")
-  ids=json.loads(row["devices"]);devices=selected_devices(ids);end={}
-  if devices:
-   end["message_results"]=run_parallel(devices,lambda x:[(FEATURES["nachricht"][0],True,{"text":f"Die Prüfung „{row['title']}“ ist beendet."})])
-   if d.get("collect"):
-    job,collected=collect_archive(u,devices);end["collection"]={"id":job,"download":f"/api/files/collections/{job}.zip","results":collected}
-   if d.get("lock"):end["lock_results"]=run_parallel(devices,lambda x:[(FEATURES["sperren"][0],True,{})])
-  results=json.loads(row["results"]);results["end"]=end
-  with con() as c:c.execute("UPDATE exams SET status='ended',ended_at=?,results=? WHERE id=? AND status='running'",(int(time.time()),json.dumps(results),row["id"]))
-  audit(u,"pruefung_ende",ids,{"exam":row["id"],"collect":bool(d.get("collect")),"lock":bool(d.get("lock")),"collection_errors":sum(1 for x in end.get("collection",{}).get("results",[]) if not x["ok"])})
-  with con() as c:row=c.execute("SELECT * FROM exams WHERE id=?",(row["id"],)).fetchone()
-  return respond(start,"200 OK",{"now":int(time.time()),"exam":exam_row(row,True)})
+  with EXAM_LOCK:
+   with con() as c:current_status=c.execute("SELECT status FROM exams WHERE id=?",(row["id"],)).fetchone()["status"]
+   if current_status!="running":raise ValueError("Die Prüfung ist bereits beendet")
+   if row["id"] in EXAM_ENDING:raise ValueError("Die Prüfung wird bereits beendet")
+   EXAM_ENDING.add(row["id"])
+  try:
+   return end_exam(start,u,d,row)
+  finally:
+   with EXAM_LOCK:EXAM_ENDING.discard(row["id"])
  if path=="/api/maintenance" and method=="GET":
   protect_read(env,True)
   st=channel_state(MAINT_CFG)
@@ -620,7 +755,7 @@ def api(env,start):
   maintenance_config();devices=selected_devices(ids)
   if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")
   jobs=[];skipped=[]
-  with con() as c:
+  with MAINT_LOCK,con() as c:
    for x in devices:
     busy=c.execute("SELECT action FROM maintenance_runs WHERE device_id=? AND status='running'",(x["id"],)).fetchone()
     if busy:skipped.append({"id":x["id"],"error":"Neustart läuft, der Client ist noch nicht wieder erreichbar" if busy["action"]=="reboot" else "Auf diesem Gerät läuft bereits eine Wartung"});continue
@@ -640,14 +775,16 @@ def api(env,start):
   audit(u,"einschalten",ids,result);return respond(start,"200 OK",{"results":result})
  if path=="/api/devices/users" and method=="POST":
   u=protect(env);ids=device_ids(d.get("device_ids"))
-  if len(ids)>50:raise ValueError("Höchstens 50 Geräte je Abfrage (der Server bearbeitet Anfragen nacheinander)")
+  if len(ids)>50:raise ValueError("Höchstens 50 Geräte je Abfrage")
   with con() as c:devices=[dict(x) for x in c.execute("SELECT id,host FROM devices WHERE enabled=1 AND id IN (%s)"%",".join("?"*len(ids)),ids)]
   def who(x):
-   v=Veyon(x["host"])
-   try:
-    v.login();r=v.request("GET","user");return {"id":x["id"],"ok":True,"login":str(r.get("login",""))[:80],"full_name":str(r.get("fullName",""))[:120]}
-   except RuntimeError as e:return {"id":x["id"],"ok":False,"error":str(e)}
-   finally:v.close()
+   # Bewusst eine frische Verbindung: eine gehaltene könnte einen früheren Benutzer melden.
+   with COMMANDS.slot(connection_limits()[0]):
+    v=Veyon(x["host"])
+    try:
+     v.login();r=v.request("GET","user");return {"id":x["id"],"ok":True,"login":str(r.get("login",""))[:80],"full_name":str(r.get("fullName",""))[:120]}
+    except RuntimeError as e:return {"id":x["id"],"ok":False,"error":str(e)}
+    finally:v.close()
   with ThreadPoolExecutor(max_workers=8) as pool:results=list(pool.map(who,devices))
   audit(u,"benutzer_abfrage",ids,{"devices":len(results),"errors":sum(1 for x in results if not x["ok"])})
   return respond(start,"200 OK",{"results":results})
@@ -660,20 +797,19 @@ def api(env,start):
   if act=="webseite" and not re.match(r"^https?://",d.get("url","")):raise ValueError("Nur HTTP(S)-URLs sind erlaubt")
   if act=="programm" and not re.match(r"^[\w .:/\\-]{1,250}$",d.get("application","")):raise ValueError("Ungültiger Programmaufruf")
   with con() as c: devices=[dict(x) for x in c.execute("SELECT * FROM devices WHERE id IN (%s) AND enabled=1"%",".join("?"*len(ids)),ids)]
-  result=[]
-  for x in devices:
-   try:veyon(x["host"],act,d);result.append({"id":x["id"],"ok":True})
-   except RuntimeError as e:result.append({"id":x["id"],"ok":False,"error":str(e)})
+  def one(x):
+   try:veyon(x["host"],act,d);return {"id":x["id"],"ok":True}
+   except RuntimeError as e:return {"id":x["id"],"ok":False,"error":str(e)}
+  with ThreadPoolExecutor(max_workers=16) as pool:result=list(pool.map(one,devices))
   audit(u,act,ids,result);return respond(start,"200 OK",{"results":result})
  m=re.fullmatch(r"/api/devices/(\d+)/screen",path)
  if m and method=="GET":
   protect(env)
   with con() as c:x=c.execute("SELECT * FROM devices WHERE id=? AND enabled=1",(m.group(1),)).fetchone()
   if not x:return respond(start,"404 Not Found",{"error":"Gerät nicht gefunden"})
-  try:raw=veyon(x["host"],screen=True)
+  preview=(parse_qs(env.get("QUERY_STRING","")).get("size") or [""])[0]=="preview"
+  try:raw,fmt=screen_image(x["host"],preview)
   except RuntimeError as e:return respond(start,"502 Bad Gateway",{"error":str(e)})
-  fmt=image_type(raw)
-  if not fmt:return respond(start,"502 Bad Gateway",{"error":"Veyon lieferte kein unterstütztes Bildformat"})
   start("200 OK",[("Content-Type","image/png" if fmt=="png" else "image/jpeg"),("Content-Length",str(len(raw))),("Cache-Control","no-store")]);return [raw]
  return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
 STATIC_TYPES={".css":"text/css; charset=utf-8",".js":"application/javascript; charset=utf-8",".html":"text/html; charset=utf-8",".svg":"image/svg+xml",".png":"image/png",".jpg":"image/jpeg",".jpeg":"image/jpeg"}
@@ -694,6 +830,21 @@ def application(env,start):
  except (ValueError,sqlite3.IntegrityError,json.JSONDecodeError) as e:return respond(start,"400 Bad Request",{"error":str(e)})
  except Exception:
   LOG.exception("Unerwarteter Anwendungsfehler für %s",env.get("PATH_INFO"));return respond(start,"500 Internal Server Error",{"error":"Interner Fehler; Details wurden protokolliert"})
+MAX_REQUESTS=32
+class AppServer(ThreadingMixIn,WSGIServer):
+ """Ein Thread je Anfrage, höchstens MAX_REQUESTS gleichzeitig; weitere warten in der Verbindungsschlange."""
+ daemon_threads=True; request_queue_size=128
+ def __init__(self,*args,**kwargs):
+  self.slots=threading.BoundedSemaphore(MAX_REQUESTS); super().__init__(*args,**kwargs)
+ def process_request(self,request,client_address):
+  self.slots.acquire()
+  try: super().process_request(request,client_address)
+  except BaseException: self.slots.release(); raise
+ def process_request_thread(self,request,client_address):
+  try: super().process_request_thread(request,client_address)
+  finally: self.slots.release()
+class RequestHandler(WSGIRequestHandler):
+ timeout=60  # Ein hängender Client darf keinen Thread dauerhaft belegen.
+def make_app_server(bind,port): return make_server(bind,port,application,server_class=AppServer,handler_class=RequestHandler)
 if __name__=="__main__":
- from wsgiref.simple_server import make_server
- init_db();make_server("127.0.0.1",8000,application).serve_forever()
+ init_db();make_app_server("127.0.0.1",8000).serve_forever()
