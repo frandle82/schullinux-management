@@ -6,6 +6,7 @@ const auditLabels = {
   nachricht: "Nachricht", programm: "Programm starten", webseite: "Webseite öffnen", abmelden: "Benutzer abmelden", neustarten: "Neustart", herunterfahren: "Herunterfahren",
   einschalten: "Einschalten", screenshots: "Screenshots", dateiverteilung: "Dateien verteilen", dateien_einsammeln: "Dateien einsammeln",
   praesentation_start: "Präsentation starten", praesentation_beenden: "Präsentation beenden", pruefung_start: "Prüfung starten", pruefung_ende: "Prüfung beenden",
+  internet_sperren: "Internet sperren", internet_freigeben: "Internet freigeben", internet_whitelist: "Internet-Freigaben geändert",
   eigenes_passwort: "Eigenes Passwort geändert", benutzer_abfrage: "Angemeldete Benutzer abgefragt"
 };
 function auditActionLabel(a) {

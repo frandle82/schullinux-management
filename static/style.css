@@ -50,3 +50,4 @@ button.danger.small{padding:.35rem .6rem}#exam-note-dialog .quiet,#exam-end-dial
 .shot{position:relative;background:#dce6f4}.shot img:not([src]){visibility:hidden}
 .shot-note{position:absolute;inset:0;display:grid;place-content:center;text-align:center;overflow:hidden;font-size:.8rem;pointer-events:none}
 .device-card .shot-note,.exam-grid .shot-note{margin:0;padding:.5rem;color:#42526b}.shot-note:empty{display:none}
+#internet textarea{font:inherit;width:100%;padding:.6rem;border:1px solid #c9d4e4;border-radius:.45rem;resize:vertical}#internet-results ul{padding-left:1.2rem}

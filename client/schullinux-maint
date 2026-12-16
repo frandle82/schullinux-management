@@ -7,7 +7,8 @@ Ausgabe: genau eine JSON-Zeile mit dem Feld "ok".
 """
 import fcntl, json, os, shutil, socket, subprocess, sys, time
 
-ACTIONS = ("status", "check", "upgrade", "reboot")
+ACTIONS = ("status", "check", "upgrade", "reboot", "internet-on", "internet-off", "internet-status")
+INTERNET = "/usr/local/libexec/schullinux-internet"
 STUDENT = "schueler"
 LOCK = "/run/schullinux-maint.lock"
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C", "DEBIAN_FRONTEND": "noninteractive"}
@@ -117,6 +118,9 @@ def main(argv):
     action = argv[1]
     if action != "status" and os.geteuid() != 0:
         finish({"ok": False, "error": "Nur ueber sudo ausfuehrbar"}, 4)
+    if action.startswith("internet-"):
+        # stdin (Whitelist) geht unverändert weiter und wird dort geprüft.
+        os.execv(INTERNET, [INTERNET, action[len("internet-"):]])
     try:
         {"status": status, "check": check, "upgrade": upgrade, "reboot": reboot}[action]()
     except subprocess.TimeoutExpired:

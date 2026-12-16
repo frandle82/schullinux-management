@@ -42,7 +42,7 @@ class ReleaseTest(unittest.TestCase):
   for needed in ('restrict,command="/usr/local/libexec/schullinux-maint-gate"','visudo -cf','PermitTTY no','DisableForwarding yes','PasswordAuthentication no','passwd -l slmc-maint'):
    self.assertIn(needed,installer)
   sudoers=[l for l in installer.splitlines() if l.startswith('slmc-maint ALL=')][0]
-  self.assertNotIn('*',sudoers);self.assertEqual(sudoers.count('schullinux-maint '),4)
+  self.assertNotIn('*',sudoers);self.assertEqual(sudoers.count('schullinux-maint '),7)
   gate=(ROOT/'client/schullinux-maint-gate').read_text()
   self.assertNotIn('eval',gate);self.assertNotIn('$SSH_ORIGINAL_COMMAND',gate.replace('${SSH_ORIGINAL_COMMAND:-}',''))
   for script in ('client/install-maintenance-client.sh','client/schullinux-maint-gate','deployment/server/maintenance-key.sh'):

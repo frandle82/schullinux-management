@@ -50,7 +50,7 @@ if run --nur-vertrauen '$(touch x)' >/dev/null 2>&1; then echo 'FEHLER: unguelti
 if run >/dev/null 2>&1; then echo 'FEHLER: ohne Host kein Fehler'; exit 1; fi
 # 7. Installation: Hostschluessel als Vertrauensanker, Skripte kopiert, Installer per sudo gestartet, Aufraeumen
 : >"$root/ssh/known_hosts"; echo "$good" >"$root/scan-line"; : >"$root/calls.log"
-for f in install-maintenance-client.sh schullinux-maint schullinux-maint-gate; do echo x >"$root/client/$f"; done
+for f in install-maintenance-client.sh schullinux-maint schullinux-maint-gate schullinux-internet; do echo x >"$root/client/$f"; done
 printf '%s\nj\n' "$fp" | run -u testadmin 10.9.9.9 >"$root/out" 2>&1 || { cat "$root/out"; exit 1; }
 grep -q 'Wartungskanal OK' "$root/out"
 grep -q "sudo bash '/tmp/tmp.ABC123/install-maintenance-client.sh' '/tmp/tmp.ABC123/id_maint_ed25519.pub'" "$root/calls.log"
@@ -60,4 +60,9 @@ grep -q 'rm -rf' "$root/calls.log"; grep -q 'StrictHostKeyChecking=yes' "$root/c
 : >"$root/ssh/known_hosts"; : >"$root/calls.log"
 if printf '%s\nn\n' "$fp" | run 10.9.9.9 >/dev/null 2>&1; then echo 'FEHLER: Installation trotz Antwort n'; exit 1; fi
 ! grep -q 'sudo bash' "$root/calls.log"
+# 9. Schulnetz wird an den Installer durchgereicht, Unsinn abgelehnt
+: >"$root/ssh/known_hosts"; : >"$root/calls.log"
+printf '%s\nj\n' "$fp" | run -n 10.9.9.0/24 -n schule.lan 10.9.9.9 >/dev/null 2>&1
+grep -q "id_maint_ed25519.pub' 10.9.9.0/24 schule.lan" "$root/calls.log"
+if run -n '1.2.3.4/8;id' 10.9.9.9 >/dev/null 2>&1; then echo 'FEHLER: ungueltiges Netz akzeptiert'; exit 1; fi
 echo 'maintenance-add-client OK'
