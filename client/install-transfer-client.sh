@@ -3,6 +3,15 @@
 set -Eeuo pipefail
 [[ $EUID == 0 ]] || { echo 'Als root ausführen'; exit 1; }
 key_file=${1:-}
+here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+[[ -f "$here/schullinux-transfer-sync" ]] || { echo "Fehlt: $here/schullinux-transfer-sync" >&2; exit 1; }
+# Die Datei läuft später als root: nichts übernehmen, was Schüler ablegen oder ändern können.
+[[ -z $(find "$here" "$here/schullinux-transfer-sync" -maxdepth 0 \( -user schueler -o -perm -002 -o -type l \)) ]] || { echo "Unsicherer Ablageort: $here (nicht /tmp oder Schülerverzeichnisse verwenden)" >&2; exit 1; }
+# Reset und Synchronisation müssen dieselbe Sperre benutzen.
+if [[ -e /usr/local/sbin/schulprofil ]] && ! grep -q '/run/schullinux-transfer/lock' /usr/local/sbin/schulprofil; then
+ echo 'Zuerst das Profilwerkzeug aktualisieren: cd deployment/client && sudo bash setup.sh profil' >&2
+ exit 1
+fi
 if [[ -n "$key_file" && ( ! -f "$key_file" || ! -r "$key_file" ) ]]; then
  echo "Öffentliche Schlüsseldatei nicht lesbar: $key_file" >&2
  exit 1
@@ -31,58 +40,11 @@ fi
 chown slmc-transfer:slmc-transfer /etc/ssh/authorized_keys/slmc-transfer
 chmod 600 /etc/ssh/authorized_keys/slmc-transfer
 install -d -m 755 /usr/local/libexec
-cat >/usr/local/libexec/schullinux-transfer-sync <<'EOF'
-#!/usr/bin/python3
-# Open directories and files without following symlinks. Never write through
-# an existing destination inode; publish a new file by atomic rename.
-import os, stat, pwd, secrets, shutil, fcntl
-def directory(path):
-    fd=os.open("/",os.O_RDONLY|os.O_DIRECTORY)
-    try:
-        for part in path.strip("/").split("/"):
-            nxt=os.open(part,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW,dir_fd=fd)
-            os.close(fd); fd=nxt
-        return fd
-    except BaseException:
-        os.close(fd); raise
-def copy(src,dst,owner):
-    a=directory(src); b=directory(dst)
-    try:
-        for name in os.listdir(a):
-            if name.startswith("."): continue
-            try:
-                fd=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=a)
-            except OSError: continue
-            with os.fdopen(fd,"rb") as inp:
-                st=os.fstat(inp.fileno())
-                if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_size>100*1024*1024: continue
-                tmp=".sync-"+secrets.token_hex(16)
-                try:
-                    out=os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=b)
-                    with os.fdopen(out,"wb") as target:
-                        remaining=st.st_size
-                        while remaining:
-                            chunk=inp.read(min(remaining,1048576))
-                            if not chunk: break
-                            target.write(chunk); remaining-=len(chunk)
-                        if remaining: continue
-                        os.fchown(target.fileno(),owner.pw_uid,owner.pw_gid)
-                        os.fchmod(target.fileno(),0o640)
-                    os.replace(tmp,name,src_dir_fd=b,dst_dir_fd=b)
-                finally:
-                    try: os.unlink(tmp,dir_fd=b)
-                    except FileNotFoundError: pass
-    finally:
-        os.close(a); os.close(b)
-with open("/run/lock/schullinux-transfer.lock","a") as lock:
-    fcntl.flock(lock,fcntl.LOCK_EX)
-    copy("/srv/schullinux-transfer/unterricht","/home/schueler/Unterricht",pwd.getpwnam("schueler"))
-    copy("/home/schueler/Abgabe","/srv/schullinux-transfer/abgabe",pwd.getpwnam("slmc-transfer"))
-EOF
-chmod 750 /usr/local/libexec/schullinux-transfer-sync
+install -m 750 -o root -g root "$here/schullinux-transfer-sync" /usr/local/libexec/schullinux-transfer-sync
 cat >/etc/systemd/system/schullinux-transfer-sync.service <<'EOF'
 [Service]
 Type=oneshot
+TimeoutStartSec=10min
 ExecStart=/usr/local/libexec/schullinux-transfer-sync
 EOF
 cat >/etc/systemd/system/schullinux-transfer-sync.timer <<'EOF'

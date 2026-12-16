@@ -25,7 +25,9 @@ Ablauf und Ergebnisse gehören in [PRAXISABNAHME.md](PRAXISABNAHME.md).
 - Kein Fehlversuchszähler bei Anmeldung und Passwortwechsel. Passwortprüfungen laufen weiterhin nacheinander.
 
 ## Offen
-- SFTP-Sicherheitsprüfung: Die root-Synchronisation auf dem Client ist nicht gegen Symlink-/Race-Angriffe abgesichert (deployment/README.md).
+- SFTP-Synchronisation abgesichert (unveröffentlicht, nur ohne root auf macOS getestet, unabhängig geprüft); Rechtewechsel noch am echten Client abzunehmen. Installierte Clients laufen bis zur Neuinstallation mit dem alten, angreifbaren Stand.
+- Profilreset (älter, aus der Sicherheitsprüfung): Schülerprozesse aus crontab oder linger können den Boot-Reset blockieren oder gegen die root-Schritte im Home laufen (am Client zu verifizieren).
+- Profilreset löscht noch nicht abgeholte Abgaben ohne Sicherung; Aufbewahrungsregel fehlt.
 - `scripts/install.sh` wurde nicht auf einem leeren Server erprobt und installiert das Verzeichnis `client/` nicht (nur `scripts/update.sh` tut das).
 - Keine kryptografische Prüfung der Release-Tags durch den Launcher.
 

@@ -13,7 +13,8 @@ Noch nicht praktisch mit echten Clients geprüft (docs/PRAXISABNAHME.md).
 - Sperren gegen gleichzeitige Anfragen (Anmeldung, Passwortwechsel, Benutzerverwaltung, Wartungsstart, Prüfungsstart und -ende).
 - Beim Abmelden werden die Prüfungsbilder aus der Seite entfernt.
 - GitHub-Release-Notizen nennen künftig, dass es keine Release-Assets gibt und das Update über den Git-Tag läuft.
-- Keine Datenbankmigration, keine Änderung an Nginx, TLS oder systemd.
+- Keine Datenbankmigration, keine Änderung an Nginx, TLS oder systemd auf dem Server.
+- SFTP-Synchronisation auf dem Client abgesichert (`client/schullinux-transfer-sync`, jetzt eigene Datei): Zugriffe mit den Rechten des jeweiligen Kontos, Sperre außerhalb von `/run/lock`, einzelne Fehler halten die übrigen Dateien nicht auf, Mengen- und Speichergrenzen für Abgaben, Zeitlimit. Bestehende Clients müssen `setup.sh profil` und den Transfer-Installer erneut ausführen.
 - Fehlerbehebung bei Datenbanken mit der alten Textspalte `devices.room`: Die Geräteliste zeigt den zugeordneten Raum (vorher den alten Text, bei neuen Geräten „Ohne Raum“). Die Übernahme aus der alten Spalte läuft nur noch beim ersten Anlegen von `room_id`, sodass entfernte Zuordnungen und gelöschte Räume bei einem Dienststart nicht mehr zurückkehren. Die Spalte bleibt erhalten, es werden keine Daten gelöscht.
 
 ## v0.6.1
