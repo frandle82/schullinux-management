@@ -26,6 +26,11 @@ function examCard(x) {
   card.append(head, el("p", { className: "hint" }, (running ? "Läuft seit " + new Date(x.started_at * 1000).toLocaleTimeString("de-DE") + " · " : "Beendet · ") + x.device_ids.length + " Gerät(e): " + examNames(x.device_ids) + " · Lehrkraft: " + text(x.username)));
   const warn = [...failedNames(x.results.start && x.results.start.file_results), ...failedNames(x.results.start && x.results.start.message_results)];
   if (warn.length) card.append(el("p", { className: "state error", role: "alert" }, "Beim Start nicht erreicht: " + [...new Set(warn)].join(", ")));
+  const auto = x.results.start && x.results.start.auto_end;
+  if (running && auto && (auto.collect || auto.lock)) {
+    const what = [auto.collect && "einsammeln", auto.lock && "sperren"].filter(Boolean).join(" und ");
+    card.append(el("p", { className: "hint", "data-auto": x.ends_at }, "Endet automatisch nach Ablauf (" + what + ")."));
+  }
   if (running) {
     card.append(el("div", { className: "exam-actions" },
       el("button", { type: "button", className: "quiet small", onclick: () => { superviseId = superviseId === x.id ? null : x.id; renderExams(); } }, superviseId === x.id ? "Aufsicht ausblenden" : "Aufsicht"),
@@ -51,7 +56,15 @@ function renderExams() {
 }
 function tick() {
   document.querySelectorAll("[data-ends]").forEach(n => { const left = Number(n.dataset.ends) - nowSec(); n.textContent = left >= 0 ? "Restzeit " + fmtTime(left) : "Zeit abgelaufen seit " + fmtTime(-left); n.classList.toggle("overdue", left < 0); });
+  document.querySelectorAll("[data-auto]").forEach(n => {
+    const late = nowSec() - Number(n.dataset.auto);
+    if (late < 90 || n.dataset.checked) return;
+    // Einmal nachsehen, ob der Server abgeschlossen hat; bleibt die Prüfung offen, sagt die Karte das.
+    if (!autoChecked.has(n.dataset.auto)) { autoChecked.add(n.dataset.auto); loadExams(); return; }
+    n.dataset.checked = "1"; n.className = "state error"; n.setAttribute("role", "alert"); n.textContent = "Das automatische Ende wurde nicht ausgeführt. Bitte die Prüfung von Hand beenden.";
+  });
 }
+const autoChecked = new Set();
 function showExam(view, fresh) {
   if (view !== "exam") { clearInterval(examTicker); return; }
   clearInterval(examTicker); examTicker = setInterval(tick, 1000);
@@ -64,7 +77,7 @@ $("#exam-form").addEventListener("submit", async e => {
   if (!ids.length) return $("#exam-error").textContent = "Bitte in der Übersicht mindestens ein Gerät auswählen.";
   button.disabled = true;
   try {
-    const r = await api("/api/exams", { method: "POST", body: JSON.stringify({ title: form.title.value.trim(), duration_minutes: Number(form.duration.value), device_ids: ids, file_ids: [...form.querySelectorAll("[name=exam-file]:checked")].map(c => c.value) }) });
+    const r = await api("/api/exams", { method: "POST", body: JSON.stringify({ title: form.title.value.trim(), duration_minutes: Number(form.duration.value), device_ids: ids, file_ids: [...form.querySelectorAll("[name=exam-file]:checked")].map(c => c.value), auto_end: { collect: form.auto_collect.checked, lock: form.auto_lock.checked } }) });
     examOffset = r.now - Date.now() / 1000; form.reset(); message("Prüfung „" + r.exam.title + "“ gestartet"); await loadExams();
   } catch (err) { $("#exam-error").textContent = err.message; } finally { button.disabled = false; }
 });

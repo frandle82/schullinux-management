@@ -56,6 +56,7 @@ Vom Arbeitsplatz: `ssh -L 8001:127.0.0.1:8001 ADMIN@SERVER`, dann `http://127.0.
 | 3.4 | Prüfung mit Datei starten | Datei in `Unterricht`, Nachricht mit Dauer | |
 | 3.5 | Aufsicht und Hinweis | Bilder sichtbar, Hinweis kommt an | |
 | 3.6 | Prüfung beenden mit Einsammeln und Sperre | ZIP vollständig, Geräte gesperrt | |
+| 3.7 | Prüfung mit 5 Minuten und automatischem Ende, kurz vor Schluss am Client speichern, Seite schließen | etwa 75 s nach Ablauf beendet, letzte Datei im ZIP, Geräte gesperrt | |
 
 ## 4. Dateien und Profil
 

@@ -24,6 +24,9 @@ DEMO={"server":"e4b6e743-1f5b-491d-9364-e091086200f4","fullscreen":"7b6231bd-eb8
 # ACCOUNT_LOCK: Passwortprüfung und Sitzung schreiben sowie Zurücksetzen/Löschen dürfen sich nicht überlappen.
 ACCOUNT_LOCK,MAINT_LOCK,EXAM_LOCK=threading.Lock(),threading.Lock(),threading.Lock()
 EXAM_STARTING,EXAM_ENDING=set(),set()
+# Automatischer Abschluss: erst nach der Nachfrist, weil die Clients nur einmal pro Minute synchronisieren.
+# Länger Überfälliges (z. B. nach Serverausfall) bleibt liegen, damit keine Geräte späterer Stunden gesperrt werden.
+EXAM_AUTO_GRACE,EXAM_AUTO_LATEST,EXAM_AUTO_FAILED=75,15*60,set()
 def now(): return datetime.now(timezone.utc).isoformat()
 def con():
  c=sqlite3.connect(DB,timeout=15); c.row_factory=sqlite3.Row; c.execute("PRAGMA foreign_keys=ON"); return c
@@ -468,18 +471,45 @@ def maint_state():
  return devices
 def download(start,path,filename):
  start("200 OK",[("Content-Type","application/zip"),("Content-Length",str(path.stat().st_size)), ("Content-Disposition",f'attachment; filename="{filename}"'),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff")]); return FileWrapper(path.open("rb"),65536)
-def end_exam(start,u,d,row):
+def finish_exam(u,d,row,auto=False):
  ids=json.loads(row["devices"]);devices=selected_devices(ids);end={}
  if devices:
   end["message_results"]=run_parallel(devices,lambda x:[(FEATURES["nachricht"][0],True,{"text":f"Die Prüfung „{row['title']}“ ist beendet."})])
   if d.get("collect"):
    job,collected=collect_archive(u,devices);end["collection"]={"id":job,"download":f"/api/files/collections/{job}.zip","results":collected}
   if d.get("lock"):end["lock_results"]=run_parallel(devices,lambda x:[(FEATURES["sperren"][0],True,{})])
+ if auto:end["auto"]=True
  results=json.loads(row["results"]);results["end"]=end
  with con() as c:c.execute("UPDATE exams SET status='ended',ended_at=?,results=? WHERE id=? AND status='running'",(int(time.time()),json.dumps(results),row["id"]))
- audit(u,"pruefung_ende",ids,{"exam":row["id"],"collect":bool(d.get("collect")),"lock":bool(d.get("lock")),"collection_errors":sum(1 for x in end.get("collection",{}).get("results",[]) if not x["ok"])})
- with con() as c:row=c.execute("SELECT * FROM exams WHERE id=?",(row["id"],)).fetchone()
- return respond(start,"200 OK",{"now":int(time.time()),"exam":exam_row(row,True)})
+ audit(u,"pruefung_ende",ids,{"exam":row["id"],"auto":auto,"collect":bool(d.get("collect")),"lock":bool(d.get("lock")),"collection_errors":sum(1 for x in end.get("collection",{}).get("results",[]) if not x["ok"])})
+ with con() as c:return c.execute("SELECT * FROM exams WHERE id=?",(row["id"],)).fetchone()
+def claim_exam(exam_id):
+ """Reserviert das Beenden, damit Handabschluss und Automatik sich nicht überlappen."""
+ with EXAM_LOCK:
+  with con() as c:status=c.execute("SELECT status FROM exams WHERE id=?",(exam_id,)).fetchone()["status"]
+  if status!="running":raise ValueError("Die Prüfung ist bereits beendet")
+  if exam_id in EXAM_ENDING:raise ValueError("Die Prüfung wird bereits beendet")
+  EXAM_ENDING.add(exam_id)
+def release_exam(exam_id):
+ with EXAM_LOCK:EXAM_ENDING.discard(exam_id)
+def end_due_exams(now_ts=None):
+ now_ts=int(time.time()) if now_ts is None else now_ts
+ with con() as c:rows=c.execute("SELECT * FROM exams WHERE status='running' AND ends_at<=? AND ends_at>=?",(now_ts-EXAM_AUTO_GRACE,now_ts-EXAM_AUTO_LATEST)).fetchall()
+ for row in rows:
+  options=json.loads(row["results"]).get("start",{}).get("auto_end")
+  if not options or row["id"] in EXAM_AUTO_FAILED:continue
+  try:claim_exam(row["id"])
+  except ValueError:continue
+  try:finish_exam({"username":row["username"]},options,row,auto=True)
+  except Exception:
+   # Nicht wiederholen: sonst gingen Nachrichten und Sperren alle paar Sekunden erneut raus.
+   EXAM_AUTO_FAILED.add(row["id"]);LOG.exception("Automatisches Prüfungsende %s fehlgeschlagen",row["id"])
+  finally:release_exam(row["id"])
+def watch_exams(interval=10):
+ while True:
+  try:end_due_exams()
+  except Exception:LOG.exception("Prüfungsüberwachung fehlgeschlagen")
+  time.sleep(interval)
 def api(env,start):
  path=env["PATH_INFO"]; method=env["REQUEST_METHOD"]
  if path=="/api/health":return respond(start,"200 OK",{"status":"ok","version":VERSION})
@@ -702,6 +732,10 @@ def api(env,start):
   if not 5<=minutes<=480:raise ValueError("Die Dauer muss zwischen 5 und 480 Minuten liegen")
   ids=device_ids(d.get("device_ids",[]));devices=selected_devices(ids)
   if len(devices)!=len(ids):raise ValueError("Mindestens ein ausgewähltes Gerät ist nicht aktiv")
+  auto_end=d.get("auto_end")
+  if auto_end is not None:
+   if not isinstance(auto_end,dict) or not all(isinstance(auto_end.get(k,False),bool) for k in ("collect","lock")):raise ValueError("Automatisches Ende ungültig")
+   auto_end={k:auto_end.get(k,False) for k in ("collect","lock")}
   file_ids=d.get("file_ids",[])
   if not isinstance(file_ids,list) or len(file_ids)>10:raise ValueError("Dateiauswahl ungültig")
   files=[];root=(DATA/"uploads").resolve()
@@ -721,6 +755,7 @@ def api(env,start):
    text=f"Die Prüfung „{title}“ beginnt. Dauer: {minutes} Minuten."
    message_results=run_parallel(devices,lambda x:[(FEATURES["nachricht"][0],True,{"text":text})])
    exam=uuid.uuid4().hex;started=int(time.time());results={"start":{"files":[f.name.split("-",1)[1] for f in files],"file_results":file_results,"message_results":message_results}}
+   if auto_end:results["start"]["auto_end"]=auto_end
    with con() as c:c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices,results) VALUES(?,?,?,?,?,?,?,?)",(exam,title,u["username"],"running",started,started+minutes*60,json.dumps(ids),json.dumps(results)))
   finally:
    with EXAM_LOCK:EXAM_STARTING.difference_update(ids)
@@ -732,15 +767,11 @@ def api(env,start):
   u=protect(env)
   with con() as c:row=c.execute("SELECT * FROM exams WHERE id=?",(m.group(1),)).fetchone()
   if not row or (u["role"]!="administrator" and row["username"]!=u["username"]):return respond(start,"404 Not Found",{"error":"Prüfung nicht gefunden"})
-  with EXAM_LOCK:
-   with con() as c:current_status=c.execute("SELECT status FROM exams WHERE id=?",(row["id"],)).fetchone()["status"]
-   if current_status!="running":raise ValueError("Die Prüfung ist bereits beendet")
-   if row["id"] in EXAM_ENDING:raise ValueError("Die Prüfung wird bereits beendet")
-   EXAM_ENDING.add(row["id"])
+  claim_exam(row["id"])
   try:
-   return end_exam(start,u,d,row)
-  finally:
-   with EXAM_LOCK:EXAM_ENDING.discard(row["id"])
+   row=finish_exam(u,d,row)
+   return respond(start,"200 OK",{"now":int(time.time()),"exam":exam_row(row,True)})
+  finally:release_exam(row["id"])
  if path=="/api/maintenance" and method=="GET":
   protect_read(env,True)
   st=channel_state(MAINT_CFG)
@@ -847,4 +878,4 @@ class RequestHandler(WSGIRequestHandler):
  timeout=60  # Ein hängender Client darf keinen Thread dauerhaft belegen.
 def make_app_server(bind,port): return make_server(bind,port,application,server_class=AppServer,handler_class=RequestHandler)
 if __name__=="__main__":
- init_db();make_app_server("127.0.0.1",8000).serve_forever()
+ init_db();threading.Thread(target=watch_exams,daemon=True).start();make_app_server("127.0.0.1",8000).serve_forever()

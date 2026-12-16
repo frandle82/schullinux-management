@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Verwaltungswerkzeuge und WSGI-Startpunkt für bestehende Installationen."""
-import argparse, getpass, os, sqlite3
+import argparse, getpass, os, sqlite3,threading
 from pathlib import Path
 os.environ.setdefault("SCHULLINUX_DATA_DIR", "/var/lib/schullinux")
-from app import con, init_db, make_app_server, now, password_hash
+from app import con, init_db, make_app_server, now, password_hash,watch_exams
 
 def compatibility_check():
     app_dir=Path(os.getenv("SCHULLINUX_APP_DIR","/opt/schullinux")); data_dir=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux"))
@@ -28,4 +28,5 @@ elif args.cmd=="create-admin":
  with con() as c:c.execute("INSERT INTO users(username,password,role,created_at) VALUES(?,?,?,?)",(args.username,password_hash(pw),"administrator",now()))
 elif args.cmd=="serve":
  init_db()
+ threading.Thread(target=watch_exams,daemon=True).start()
  make_app_server(args.bind,args.port).serve_forever()

@@ -227,6 +227,36 @@ class AppTest(unittest.TestCase):
    self.assertEqual(self.call(f"/api/exams/{exam['id']}/end",'POST',{},thead)[0],'400 Bad Request')
    self.assertEqual(self.call('/api/exams','POST',{**good,'device_ids':[301],'file_ids':[]},thead)[0],'201 Created')
   finally: app.veyon_features,app.transfer_to_device,app.sftp=orig
+ def test_exam_automatic_end(self):
+  head=self.admin_session()
+  with app.con() as c:
+   c.execute("UPDATE exams SET status='ended' WHERE status='running'")
+   c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(651,'Auto-1','auto1.local',1),(652,'Auto-2','auto2.local',1),(653,'Auto-3','auto3.local',1)")
+  calls=[];orig=(app.veyon_features,app.collect_archive)
+  def fake_v(host,c):calls.append((host,c[0][0]))
+  def status(i):
+   with app.con() as c:return c.execute("SELECT status FROM exams WHERE id=?",(i,)).fetchone()["status"]
+  try:
+   app.veyon_features=fake_v;app.collect_archive=lambda u,devices:('f'*32,[{'id':x['id'],'name':x['name'],'ok':True,'files':[]} for x in devices])
+   base={'title':'Auto','duration_minutes':5,'file_ids':[]}
+   self.assertEqual(self.call('/api/exams','POST',{**base,'device_ids':[651],'auto_end':{'lock':'ja'}},head)[0],'400 Bad Request')
+   auto=self.call('/api/exams','POST',{**base,'device_ids':[651],'auto_end':{'collect':True,'lock':True}},head)[2]['exam']
+   manual=self.call('/api/exams','POST',{**base,'device_ids':[652]},head)[2]['exam']
+   calls.clear()
+   app.end_due_exams(auto['ends_at']+app.EXAM_AUTO_GRACE-1);self.assertEqual(status(auto['id']),'running')
+   app.end_due_exams(auto['ends_at']+app.EXAM_AUTO_LATEST+1);self.assertEqual(status(auto['id']),'running')
+   app.EXAM_ENDING.add(auto['id']);app.end_due_exams(auto['ends_at']+100);app.EXAM_ENDING.discard(auto['id']);self.assertEqual(status(auto['id']),'running')
+   app.end_due_exams(manual['ends_at']+100)
+   self.assertEqual((status(auto['id']),status(manual['id'])),('ended','running'))
+   self.assertEqual({h for h,_ in calls},{'auto1.local'});self.assertIn(app.FEATURES['sperren'][0],[f for _,f in calls])
+   with app.con() as c:row=c.execute("SELECT results FROM exams WHERE id=?",(auto['id'],)).fetchone()
+   self.assertTrue(json.loads(row['results'])['end']['auto'])
+   broken=self.call('/api/exams','POST',{**base,'device_ids':[653],'auto_end':{'collect':True}},head)[2]['exam']
+   def fail(u,devices):raise OSError('Platte voll')
+   app.collect_archive=fail;calls.clear()
+   app.end_due_exams(broken['ends_at']+100);app.end_due_exams(broken['ends_at']+110)
+   self.assertEqual(status(broken['id']),'running');self.assertEqual(len(calls),1)
+  finally:app.veyon_features,app.collect_archive=orig;app.EXAM_AUTO_FAILED.clear()
  def test_exam_table_migration_is_idempotent(self):
   with app.con() as c:app.migrate(c);app.migrate(c);self.assertIn('ends_at',app.columns(c,'exams'))
  def test_maintenance_api_and_rules(self):

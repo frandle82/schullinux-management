@@ -43,5 +43,12 @@ try {
   const realApi=api;previewCache.set(1000,{url:'data:,',at:Date.now()});api=async()=>({rooms:[],devices:devices.map(d=>d.id===1000?{...d,host:'neu'}:d)});screenBlob=()=>new Promise(()=>{});await load();api=realApi;const forgotten=!previewCache.has(1000);
   return {onlyVisible,previewSize,loaded,failShown,failOnce,backoff,scrolled,liveOnly,resumed,forgotten};})()`);
  const pv=previews.result?.result?.value;if(!pv||Object.values(pv).some(v=>v!==true))throw Error("Vorschau-Prüfung fehlgeschlagen: "+JSON.stringify(pv??previews));
+ const exam=await evaluate(`(async()=>{const q=s=>document.querySelector(s);q('[data-view=exam]').click();await new Promise(r=>setTimeout(r,400));
+  const f=q('#exam-form'),fields=!!f.auto_collect&&!!f.auto_lock&&!f.auto_collect.checked&&!f.auto_lock.checked;
+  const card=(late)=>examCard({id:'a',title:'T',username:'admin',status:'running',started_at:0,ends_at:Math.floor(nowSec())-late,device_ids:[],results:{start:{auto_end:{collect:true,lock:true}}}});
+  const announced=card(-600).textContent.includes('Endet automatisch nach Ablauf (einsammeln und sperren).');
+  const c=card(200);document.body.append(c);const real=loadExams;let loads=0;loadExams=()=>{loads++};tick();tick();loadExams=real;
+  const failed=loads===1&&c.textContent.includes('von Hand beenden');c.remove();return {fields,announced,failed,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
+ const ev=exam.result?.result?.value;if(!ev||Object.values(ev).some(v=>v!==true))throw Error("Prüfungsende-Anzeige fehlgeschlagen: "+JSON.stringify(ev??exam));
  ws.close(); console.log("Echter Browser-Test erfolgreich.");
 } finally { chrome.kill("SIGTERM"); }
