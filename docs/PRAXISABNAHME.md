@@ -67,6 +67,22 @@ Vom Arbeitsplatz: `ssh -L 8001:127.0.0.1:8001 ADMIN@SERVER`, dann `http://127.0.
 | 4.3 | Abgaben einsammeln | ZIP vollständig, Originale bleiben | |
 | 4.4 | Profil-Reset, danach 4.2 und 4.3 erneut | funktioniert | |
 
+## 4a. Internetsperre (Client mit nftables und Schulnetz eingerichtet)
+
+| Nr | Schritt | Erwartet | Ergebnis |
+| --- | --- | --- | --- |
+| 4a.1 | Sperren ohne Freigaben, Firefox als Schüler | keine Internetseite, Seite im Schulnetz erreichbar, Admin hat Internet | |
+| 4a.2 | `wikipedia.org` freigeben, erneut sperren | Wikipedia lädt, andere Seiten nicht | |
+| 4a.3 | `ping 1.1.1.1`, `curl --resolve` mit fremder IP, `curl -6` als Schüler | kein Zugriff auf nicht freigegebene Ziele | |
+| 4a.3b | `getent hosts example.org` und `dig @1.1.1.1 example.org` als Schüler; Schulserver per Name | fremde Namen nicht auflösbar, Schulserver schon | |
+| 4a.4 | Neustart während der Sperre | Sperre besteht vor der Anmeldung | |
+| 4a.5 | `systemctl stop schullinux-internet.socket schullinux-internet.service` als Admin | Internet bleibt gesperrt | |
+| 4a.5b | `systemctl restart nftables` während der Sperre (falls aktiv) | Sperre besteht wieder | |
+| 4a.5c | Als Schüler `nmcli connection add type vpn …`; `ping -6` ins Schulnetz während der Sperre | abgelehnt; IPv6 im Schulnetz funktioniert | |
+| 4a.5d | Installer bei aktiver Sperre und angemeldetem Schüler erneut ausführen | Sitzung bleibt bestehen | |
+| 4a.6 | Freigeben | Internet wie vorher, keine Tabelle in `nft list ruleset` | |
+| 4a.7 | Veyon-Bild und Dateiübertragung während der Sperre | unverändert | |
+
 ## 5. Viele Geräte
 
 Vorher die Verbindungsgrenze anpassen (deployment/README.md, „Viele Geräte“). Zahlen notieren; „geht“ reicht nicht.

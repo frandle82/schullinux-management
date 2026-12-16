@@ -1,6 +1,6 @@
 #!/bin/bash
 # Richtet den Wartungskanal auf weiteren Clients ein. Aufruf auf dem Server als root:
-#   sudo bash maintenance-add-client.sh [-u ADMIN] [--nur-vertrauen] [-f DATEI] HOST...
+#   sudo bash maintenance-add-client.sh [-u ADMIN] [--nur-vertrauen] [-n SCHULNETZ]... [-f DATEI] HOST...
 # Je Client: 1. Hostschluessel pruefen (Fingerabdruck von der Client-Konsole eintippen),
 # 2. in known_hosts eintragen, 3. Wartungskanal per Administrator-SSH installieren, 4. Kanal testen.
 # Der Hostschluessel wird nie ungeprueft uebernommen und ein bestehender abweichender Eintrag nie ueberschrieben.
@@ -9,13 +9,15 @@ SSH_DIR=${SCHULLINUX_SSH_DIR:-/var/lib/schullinux/ssh}
 CLIENT_DIR=${SCHULLINUX_CLIENT_DIR:-/opt/schullinux/client}
 TEST_MODE=${SCHULLINUX_TEST_MODE:-0}
 KEY="$SSH_DIR/id_maint_ed25519"; KNOWN="$SSH_DIR/known_hosts"
-ADMIN=schuladmin; ONLY_TRUST=0; LIST=; HOSTS=()
+ADMIN=schuladmin; ONLY_TRUST=0; LIST=; NET=; HOSTS=()
 
 usage() {
  cat >&2 <<'EOF'
 Verwendung: sudo bash maintenance-add-client.sh [-u ADMIN] [--nur-vertrauen] [-f DATEI] HOST...
   -u ADMIN          Administratorkonto auf den Clients (Standard: schuladmin)
   --nur-vertrauen   nur Hostschluessel eintragen und Kanal testen, nichts auf dem Client installieren
+  -n SCHULNETZ      Internetsperre einrichten, z. B. 10.1.1.0/24; mehrfach fuer weitere
+                    Netze oder interne Namensendungen (schule.lan)
   -f DATEI          Hosts aus Datei lesen (eine Adresse je Zeile, # beginnt einen Kommentar)
 Der Fingerabdruck wird an der Konsole des Clients abgelesen:
   ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub
@@ -29,6 +31,7 @@ fingerprint() { ssh-keygen -lf "$1" 2>/dev/null | grep -o 'SHA256:[A-Za-z0-9+/]\
 while (($#)); do
  case $1 in
   -u) [[ $# -ge 2 ]] || usage; ADMIN=$2; shift 2 ;;
+  -n) [[ $# -ge 2 && $2 =~ ^([0-9a-fA-F.:]+/[0-9]{1,3}|[a-z0-9][a-z0-9.-]*)$ ]] || usage; NET+=" $2"; shift 2 ;;
   -f) [[ $# -ge 2 ]] || usage; LIST=$2; shift 2 ;;
   --nur-vertrauen) ONLY_TRUST=1; shift ;;
   -h|--help) usage ;;
@@ -80,13 +83,13 @@ trust_host() {
 install_on_client() {
  local host=$1 scan="$work/hk-$1" stage="$work/stage-$1" f ans rd rc=0 ctl="$work/c-$1"
  local opts=(-o UserKnownHostsFile="$scan" -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o ConnectTimeout=10 -o ControlPath="$ctl")
- for f in install-maintenance-client.sh schullinux-maint schullinux-maint-gate; do
+ for f in install-maintenance-client.sh schullinux-maint schullinux-maint-gate schullinux-internet; do
   [[ -f $CLIENT_DIR/$f ]] || { fail "Fehlt: $CLIENT_DIR/$f"; return 1; }
  done
  read -r -p "Ist auf $host kein Schueler angemeldet? [j/N] " ans || ans=
  [[ $ans == j || $ans == J ]] || { fail "$host: Installation uebersprungen"; return 1; }
  mkdir -m 700 "$stage" || return 1
- for f in install-maintenance-client.sh schullinux-maint schullinux-maint-gate; do cp "$CLIENT_DIR/$f" "$stage/$f" || return 1; done
+ for f in install-maintenance-client.sh schullinux-maint schullinux-maint-gate schullinux-internet; do cp "$CLIENT_DIR/$f" "$stage/$f" || return 1; done
  cp "$KEY.pub" "$stage/id_maint_ed25519.pub" || return 1
  echo "$host: Anmeldung als $ADMIN (Passwort wird einmal abgefragt) ..."
  ssh "${opts[@]}" -o ControlMaster=yes -o ControlPersist=300 -N -f "$ADMIN@$host" || { fail "$host: Administrator-Anmeldung fehlgeschlagen"; return 1; }
@@ -96,7 +99,7 @@ install_on_client() {
   scp -q "${opts[@]}" "$stage"/* "$ADMIN@$host:$rd/" || rc=1
  fi
  if ((rc == 0)); then
-  ssh -t "${opts[@]}" "$ADMIN@$host" "sudo bash '$rd/install-maintenance-client.sh' '$rd/id_maint_ed25519.pub'" || rc=1
+  ssh -t "${opts[@]}" "$ADMIN@$host" "sudo bash '$rd/install-maintenance-client.sh' '$rd/id_maint_ed25519.pub'$NET" || rc=1
  fi
  [[ $rd =~ ^/[A-Za-z0-9._/-]+$ ]] && ssh "${opts[@]}" "$ADMIN@$host" "rm -rf '$rd'" || true
  ssh "${opts[@]}" -O exit "$ADMIN@$host" 2>/dev/null || true

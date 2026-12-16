@@ -417,19 +417,47 @@ def channel_state(cfg_path):
  if not isinstance(cfg,dict):return {"configured":False,"ready":False}
  ready=all(cfg.get(k) and non_empty_file(cfg[k]) for k in ("identity_file","known_hosts"))
  return {"configured":True,"ready":ready}
-def maint_ssh(host,action):
+def maint_ssh(host,action,data=None):
  """Fuehrt genau eine Whitelist-Aktion per SSH aus; der Client erzwingt sie zusaetzlich per Forced-Command."""
- if action not in MAINT_ACTIONS:raise ValueError("Aktion ungültig")
+ if action not in MAINT_ACTIONS+INTERNET_ACTIONS:raise ValueError("Aktion ungültig")
  cfg=maintenance_config();key=Path(cfg.get("identity_file",""));known=Path(cfg.get("known_hosts",""))
  if not key.is_file() or not known.is_file():raise RuntimeError("SSH-Schlüssel oder known_hosts der Wartung fehlt")
  args=["ssh","-q","-T","-i",str(key),"-oBatchMode=yes","-oIdentitiesOnly=yes","-oStrictHostKeyChecking=yes",f"-oUserKnownHostsFile={known}","-oLogLevel=ERROR",f"-oConnectTimeout={int(cfg.get('connect_timeout',10))}",f"{cfg.get('user','slmc-maint')}@{host}",action]
- try:run=subprocess.run(args,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=MAINT_TIMEOUT[action])
+ try:run=subprocess.run(args,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=MAINT_TIMEOUT.get(action,60),**({"stdin":subprocess.DEVNULL} if data is None else {"input":data}))
  except subprocess.TimeoutExpired:raise RuntimeError("Zeitüberschreitung")
  lines=run.stdout[:65536].decode(errors="replace").strip().splitlines()
  try:result=json.loads(lines[-1]) if lines else None
  except json.JSONDecodeError:result=None
  if not isinstance(result,dict):raise RuntimeError(run.stderr.decode(errors="replace")[-300:].strip() or "Keine gültige Antwort des Clients")
  return result
+INTERNET_ACTIONS=("internet-on","internet-off","internet-status")
+DOMAIN=re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{2,59})")
+def clean_domains(value):
+ """Eingaben wie "https://Wikipedia.org/wiki" auf den Domainnamen kürzen; gleiche Regel wie auf dem Client."""
+ if not isinstance(value,list) or len(value)>200:raise ValueError("Höchstens 200 Domains")
+ result=[]
+ for raw in value:
+  text=str(raw).strip().lower()
+  if not text:continue
+  name=re.split(r"[/?#]",re.sub(r"^https?://","",text),maxsplit=1)[0].split(":")[0].rstrip(".")
+  if name.startswith("*."):name=name[2:]
+  try:name=name.encode("idna").decode("ascii")
+  except UnicodeError:raise ValueError(f"Ungültige Domain: {text[:80]}")
+  if not DOMAIN.fullmatch(name):raise ValueError(f"Ungültige Domain: {text[:80]}")
+  if name not in result:result.append(name)
+ return result
+def internet_whitelist():
+ try:return clean_domains(json.loads((DATA/"internet-whitelist.json").read_text()))
+ except (FileNotFoundError,ValueError):return []
+def internet_apply(devices,action):
+ data=json.dumps(internet_whitelist()).encode() if action=="internet-on" else None
+ def one(x):
+  try:
+   r=maint_ssh(x["host"],action,data)
+   return {"id":x["id"],"name":x["name"],"ok":bool(r.get("ok")),"blocked":r.get("blocked"),"filter_running":r.get("filter_running"),"error":str(r.get("error",""))[:300]}
+  except Exception as e:
+   LOG.warning("Internetsperre %s auf %s fehlgeschlagen: %s",action,x["host"],e);return {"id":x["id"],"name":x["name"],"ok":False,"error":str(e)}
+ with ThreadPoolExecutor(max_workers=16) as pool:return list(pool.map(one,devices))
 def spawn(fn):threading.Thread(target=fn,daemon=True).start()
 def maint_finish(run_id,status,result):
  with con() as c:c.execute("UPDATE maintenance_runs SET status=?,finished_at=?,result=? WHERE id=?",(status,int(time.time()),json.dumps(result,ensure_ascii=False)[:20000],run_id))
@@ -772,6 +800,22 @@ def api(env,start):
    row=finish_exam(u,d,row)
    return respond(start,"200 OK",{"now":int(time.time()),"exam":exam_row(row,True)})
   finally:release_exam(row["id"])
+ if path=="/api/internet" and method=="GET":
+  protect_read(env)
+  return respond(start,"200 OK",{"domains":internet_whitelist(),"ready":channel_state(MAINT_CFG)["ready"]})
+ if path=="/api/internet/whitelist" and method=="POST":
+  u=protect(env);domains=clean_domains(d.get("domains"))
+  DATA.mkdir(parents=True,exist_ok=True);tmp=DATA/f"internet-whitelist.{uuid.uuid4().hex}";tmp.write_text(json.dumps(domains));tmp.replace(DATA/"internet-whitelist.json")
+  audit(u,"internet_whitelist",[],{"domains":domains})
+  return respond(start,"200 OK",{"domains":domains})
+ if path=="/api/internet" and method=="POST":
+  u=protect(env);action={"sperren":"internet-on","freigeben":"internet-off","status":"internet-status"}.get(d.get("action"))
+  if not action:raise ValueError("Aktion ungültig")
+  ids=device_ids(d.get("device_ids",[]));devices=selected_devices(ids)
+  if not devices:raise ValueError("Kein aktives Gerät ausgewählt")
+  maintenance_config();results=internet_apply(devices,action)
+  if action!="internet-status":audit(u,"internet_"+d["action"],ids,{"errors":sum(1 for x in results if not x["ok"])})
+  return respond(start,"200 OK",{"results":results})
  if path=="/api/maintenance" and method=="GET":
   protect_read(env,True)
   st=channel_state(MAINT_CFG)

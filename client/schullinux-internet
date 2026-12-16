@@ -1,0 +1,437 @@
+#!/usr/bin/python3 -I
+"""Internetsperre für das Schülerkonto.
+
+Gesperrt: alles vom Konto "schueler" außer Loopback und Schulnetz. Web-Zugriffe
+(TCP 80/443) werden auf einen lokalen Filter umgeleitet: HTTPS wird nur für
+Domains der Whitelist weitergeleitet (SNI, ohne Entschlüsselung), HTTP nie,
+sondern auf HTTPS verwiesen. DNS-Anfragen (Port 53) beantwortet derselbe Dienst
+und löst nur freigegebene und schulinterne Namen auf.
+Die Existenz der Domainliste bedeutet "gesperrt".
+
+Aufrufe: on (Domains als JSON-Liste auf stdin) | off | status | apply | check | proxy
+"""
+import asyncio, contextlib, fcntl, ipaddress, json, os, pwd, re, socket, subprocess, sys
+
+CONF = "/etc/schullinux-internet.conf"          # je Zeile ein Schulnetz (CIDR) oder eine interne Namensendung
+STATE_DIR = "/var/lib/schullinux-internet"
+DOMAINS = STATE_DIR + "/domains"
+SOCKET = "schullinux-internet.socket"
+RULES = "schullinux-internet-rules.service"
+LOCK = "/run/schullinux-internet.lock"
+TABLE = "schullinux_internet"
+STUDENT = "schueler"
+PORT = 812          # privilegiert, damit kein Schülerprozess ihn belegen kann; systemd hält ihn
+DNS_PORT = 813
+UPSTREAM = ("127.0.0.53", 53)          # systemd-resolved; der Filter selbst wird nicht umgeleitet
+LOCAL_SUFFIXES = ("lan", "internal", "intern", "home.arpa", "fritz.box")
+SUFFIX = re.compile(r"([a-z0-9-]{1,63}\.)*[a-z0-9-]{1,63}")
+NFT = "/usr/sbin/nft"
+DOMAIN = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{2,59})")
+BLOCKED = "Diese Seite ist während der Internetsperre nicht freigegeben.\n".encode()
+
+
+def valid_domains(value):
+    if not isinstance(value, list) or len(value) > 200:
+        raise ValueError("Whitelist ungültig")
+    if not all(isinstance(d, str) and DOMAIN.fullmatch(d) for d in value):
+        raise ValueError("Whitelist enthält eine ungültige Domain")
+    return value
+
+
+def parse_conf(text):
+    """(Schulnetze, interne Namensendungen) aus der Konfiguration."""
+    nets, suffixes = [], []
+    for line in (l.strip() for l in text.splitlines()):
+        if not line or line.startswith("#"):
+            continue
+        try:
+            nets.append(ipaddress.ip_network(line))
+        except ValueError:
+            if not SUFFIX.fullmatch(line) or line.replace(".", "").isdigit():
+                raise
+            suffixes.append(line)
+    if not nets or any(n.prefixlen == 0 for n in nets):
+        raise ValueError("Schulnetz fehlt oder umfasst alles")
+    return nets, suffixes
+
+
+def school_suffixes():
+    try:
+        with open(CONF, encoding="ascii") as handle:
+            return parse_conf(handle.read())[1]
+    except (OSError, ValueError):
+        return []
+
+
+def ruleset(uid, nets):
+    """nftables-Regeln; die ersten zwei Zeilen ersetzen eine bestehende Tabelle atomar."""
+    v4 = ", ".join(["127.0.0.0/8"] + [str(n) for n in nets if n.version == 4])
+    v6 = ", ".join(["::1"] + [str(n) for n in nets if n.version == 6])
+    return f"""table inet {TABLE} {{}}
+delete table inet {TABLE}
+table inet {TABLE} {{
+ chain redirect {{
+  type nat hook output priority -100; policy accept;
+  meta skuid {uid} udp dport 53 redirect to :{DNS_PORT}
+  meta skuid {uid} tcp dport 53 redirect to :{DNS_PORT}
+  meta skuid {uid} ip daddr != {{ {v4} }} tcp dport {{ 80, 443 }} redirect to :{PORT}
+  meta skuid {uid} ip6 daddr != {{ {v6} }} tcp dport {{ 80, 443 }} redirect to :{PORT}
+ }}
+ chain output {{
+  type filter hook output priority 0; policy accept;
+  meta skuid {uid} goto pupil
+  meta skuid != {uid} accept
+  # Ab hier nur Pakete ohne Socket (Kernel): IPv6-Nachbarerkennung und Fehlermeldungen müssen durch.
+  icmpv6 type {{ destination-unreachable, packet-too-big, time-exceeded, parameter-problem, mld-listener-report, mld-listener-done, nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert, mld2-listener-report }} accept
+  meta l4proto icmp accept
+  tcp flags & rst == rst accept
+  reject
+ }}
+ chain pupil {{
+  # Was hier noch Port 53 hat, lief schon vor dem Sperren und wurde nicht umgeleitet.
+  udp dport 53 reject
+  tcp dport 53 reject
+  ip daddr {{ {v4} }} accept
+  ip6 daddr {{ {v6} }} accept
+  reject
+ }}
+}}
+"""
+
+
+def allowed(host, domains):
+    host = host.lower().rstrip(".")
+    return any(host == d or host.endswith("." + d) for d in domains)
+
+
+def public_name(host):
+    """Nur ein echter Domainname darf aufgelöst werden; ein Nullbyte etwa schnitte ihn beim Auflösen ab."""
+    return bool(host) and bool(DOMAIN.fullmatch(host.lower().rstrip(".")))
+
+
+def server_name(hello):
+    """SNI aus einem ClientHello (Inhalt des TLS-Records) lesen, sonst None."""
+    try:
+        if hello[0] != 1:
+            return None
+        pos = 4 + 2 + 32
+        pos += 1 + hello[pos]                                        # Session-ID
+        pos += 2 + int.from_bytes(hello[pos:pos + 2], "big")         # Cipher-Suites
+        pos += 1 + hello[pos]                                        # Kompression
+        end = pos + 2 + int.from_bytes(hello[pos:pos + 2], "big")
+        pos += 2
+        while pos + 4 <= end:
+            kind = int.from_bytes(hello[pos:pos + 2], "big")
+            size = int.from_bytes(hello[pos + 2:pos + 4], "big")
+            pos += 4
+            if kind == 0:
+                length = int.from_bytes(hello[pos + 3:pos + 5], "big")
+                return hello[pos + 5:pos + 5 + length].decode("ascii") or None
+            pos += size
+    except (IndexError, UnicodeDecodeError):
+        return None
+    return None
+
+
+async def first_request(reader):
+    """Liefert (Hostname, Zielport, gelesene Bytes, Pfad)."""
+    head = await reader.readexactly(1)
+    if head == b"\x16":
+        head += await reader.readexactly(4)
+        length = int.from_bytes(head[3:5], "big")
+        if length > 18432:
+            return None, 443, head, None
+        body = await reader.readexactly(length)
+        return server_name(body), 443, head + body, None
+    head += await reader.readuntil(b"\r\n\r\n")
+    hosts = re.findall(rb"\r\nhost:[ \t]*([A-Za-z0-9.-]+)(?::\d+)?[ \t]*(?=\r\n)", head, re.I)
+    target = re.match(rb"[A-Z]+ (/[!-~]*) ", head)
+    return ((hosts[0].decode() if len(hosts) == 1 else None), 80, head,
+            target.group(1).decode() if target else "/")
+
+
+async def connect_public(host, port):
+    """Selbst auflösen und nur öffentliche Adressen ansprechen; die ursprüngliche Ziel-IP zählt nicht."""
+    if not public_name(host):
+        raise OSError("ungültiger Name")
+    loop = asyncio.get_running_loop()
+    for info in await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+        address = info[4][0]
+        if ipaddress.ip_address(address).is_global:
+            try:
+                return await asyncio.wait_for(asyncio.open_connection(address, port), 10)
+            except (OSError, asyncio.TimeoutError):
+                continue
+    raise OSError("Ziel nicht erreichbar")
+
+
+async def pipe(reader, writer):
+    try:
+        while data := await reader.read(65536):
+            writer.write(data)
+            await writer.drain()
+        writer.write_eof()              # halbes Schließen: die Gegenrichtung läuft weiter
+    except OSError:
+        writer.close()
+
+
+def read_domains():
+    try:
+        with open(DOMAINS, encoding="ascii") as handle:
+            return valid_domains(handle.read().split())
+    except (OSError, ValueError):
+        return []
+
+
+def answer(writer, status, extra, body=b""):
+    writer.write(b"HTTP/1.1 %s\r\n%sContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n"
+                 b"Content-Length: %d\r\n\r\n%s" % (status, extra, len(body), body))
+
+
+async def handle(reader, writer, connect=connect_public):
+    try:
+        host, port, data, path = await asyncio.wait_for(first_request(reader), 10)
+        permitted = public_name(host) and allowed(host, read_domains())
+        if port == 80:
+            # Nie weiterreichen: Folgeanfragen derselben Verbindung wären ungeprüft.
+            if permitted:
+                answer(writer, b"301 Moved Permanently", b"Location: https://%s%s\r\n" % (host.encode(), path.encode()))
+            else:
+                answer(writer, b"403 Forbidden", b"", BLOCKED)
+            await writer.drain()
+            return
+        if not permitted:
+            return
+        upstream_reader, upstream_writer = await connect(host, port)
+        try:
+            upstream_writer.write(data)
+            await asyncio.gather(pipe(reader, upstream_writer), pipe(upstream_reader, writer))
+        finally:
+            upstream_writer.close()
+    except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError):
+        pass
+    finally:
+        writer.close()
+
+
+def parse_query(packet):
+    """(Name, Typ, Ende der Frage) einer einfachen DNS-Anfrage, sonst ValueError."""
+    if len(packet) < 17 or packet[2] & 0xF8 or packet[4:6] != b"\x00\x01":
+        raise ValueError("keine einfache Anfrage")
+    labels, pos = [], 12
+    while pos < len(packet) and packet[pos]:
+        size = packet[pos]
+        label = packet[pos + 1:pos + 1 + size]
+        # Ein Punkt im Label sähe nach dem Zusammensetzen wie eine freigegebene Domain aus.
+        if size > 63 or len(label) != size or not re.fullmatch(rb"[A-Za-z0-9_-]+", label):
+            raise ValueError("ungültiger Name")
+        labels.append(label.decode().lower())
+        pos += 1 + size
+    end = pos + 5
+    if not labels or end > len(packet) or end > 12 + 255 + 4 or packet[pos + 3:end] != b"\x00\x01":
+        raise ValueError("ungültige Frage")
+    return ".".join(labels), int.from_bytes(packet[pos + 1:pos + 3], "big"), end
+
+
+def reply(packet, end, code):
+    """Antwort ohne Einträge: 0 = Name ohne diesen Typ, 3 = Name gibt es nicht."""
+    return packet[:2] + bytes([0x81, 0x80 | code]) + b"\x00\x01\x00\x00\x00\x00\x00\x00" + packet[12:end]
+
+
+async def ask(query, tcp):
+    loop = asyncio.get_running_loop()
+    if tcp:
+        reader, writer = await asyncio.open_connection(*UPSTREAM)
+        try:
+            writer.write(len(query).to_bytes(2, "big") + query)
+            size = int.from_bytes(await reader.readexactly(2), "big")
+            return await reader.readexactly(size)
+        finally:
+            writer.close()
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+        sock.setblocking(False)
+        sock.connect(UPSTREAM)
+        await loop.sock_sendall(sock, query)
+        return await loop.sock_recv(sock, 4096)
+
+
+async def resolve(packet, tcp=False, ask=ask):
+    """Antwortpaket zu einer Anfrage, oder None zum Verwerfen."""
+    try:
+        name, kind, end = parse_query(packet)
+    except ValueError:
+        return None
+    internal = "." not in name or allowed(name, (*LOCAL_SUFFIXES, *school_suffixes()))
+    if not internal and not allowed(name, read_domains()):
+        return reply(packet, end, 3)
+    # Öffentlich nur A und AAAA. Das hält auch HTTPS-Einträge zurück, die ECH (verdeckte SNI) einschalten.
+    if not internal and kind not in (1, 28):
+        return reply(packet, end, 0)
+    # Neu aufbauen: fremde Kennung, keine Optionen des Schülers.
+    ident = os.urandom(2)
+    query = (ident + b"\x01\x00\x00\x01\x00\x00\x00\x00\x00\x01" + packet[12:end]
+             + b"\x00\x00\x29\x04\xd0\x00\x00\x00\x00\x00\x00")
+    try:
+        answered = await asyncio.wait_for(ask(query, tcp), 5)
+    except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+        return reply(packet, end, 2)
+    if answered[:2] != ident:
+        return reply(packet, end, 2)
+    return packet[:2] + answered[2:]
+
+
+class DnsDatagrams(asyncio.DatagramProtocol):
+    def __init__(self):
+        self.tasks = set()
+
+    def connection_made(self, transport):
+        self.transport = transport
+
+    def datagram_received(self, packet, peer):
+        if len(self.tasks) < 200:
+            task = asyncio.get_running_loop().create_task(self.answer(packet, peer))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+
+    async def answer(self, packet, peer):
+        response = await resolve(packet)
+        if response:
+            self.transport.sendto(response, peer)
+
+
+async def handle_dns(reader, writer):
+    try:
+        size = int.from_bytes(await asyncio.wait_for(reader.readexactly(2), 10), "big")
+        if size <= 4096:
+            response = await resolve(await asyncio.wait_for(reader.readexactly(size), 10), tcp=True)
+            if response:
+                writer.write(len(response).to_bytes(2, "big") + response)
+                await writer.drain()
+    except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError):
+        pass
+    finally:
+        writer.close()
+
+
+def inherited_sockets():
+    """Von der .socket-Unit geöffnete Sockets (ab Dateideskriptor 3)."""
+    return [socket.socket(fileno=3 + i) for i in range(int(os.environ.get("LISTEN_FDS", 0)))]
+
+
+async def serve(sockets):
+    loop = asyncio.get_running_loop()
+    servers = []
+    for sock in sockets:
+        if sock.type == socket.SOCK_DGRAM:
+            await loop.create_datagram_endpoint(DnsDatagrams, sock=sock)
+        else:
+            callback = handle_dns if sock.getsockname()[1] == DNS_PORT else handle
+            servers.append(await asyncio.start_server(callback, sock=sock, limit=16384))
+    await asyncio.Event().wait()
+
+
+async def proxy():
+    sockets = inherited_sockets()
+    if not sockets:
+        raise SystemExit("Start nur über schullinux-internet.socket")
+    await serve(sockets)
+
+
+def run(args, **kwargs):
+    return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, **kwargs)
+
+
+def apply():
+    with open(CONF, encoding="ascii") as handle:
+        nets = parse_conf(handle.read())[0]
+    done = run([NFT, "-f", "-"], input=ruleset(pwd.getpwnam(STUDENT).pw_uid, nets).encode())
+    if done.returncode != 0:
+        raise OSError("Firewall-Regeln abgelehnt: " + done.stderr.decode(errors="replace")[-200:])
+
+
+def status():
+    blocked = run([NFT, "list", "table", "inet", TABLE]).returncode == 0
+    running = run(["systemctl", "is-active", "--quiet", SOCKET]).returncode == 0
+    return {"ok": True, "blocked": blocked, "filter_running": running,
+            "domains": len(read_domains()) if blocked else 0}
+
+
+@contextlib.contextmanager
+def locked():
+    """Sperren, Freigeben und Regelaufbau nie gleichzeitig."""
+    with open(LOCK, "w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def on(raw):
+    domains = valid_domains(json.loads(raw))
+    if not os.path.isfile(CONF):
+        raise ValueError("Schulnetz auf dem Client nicht eingerichtet")
+    os.makedirs(STATE_DIR, exist_ok=True)
+    os.chmod(STATE_DIR, 0o755)
+    was_blocked = os.path.exists(DOMAINS)
+    with open(DOMAINS + ".new", "w", encoding="ascii") as handle:
+        handle.write("".join(d + "\n" for d in domains))
+    os.chmod(DOMAINS + ".new", 0o644)
+    os.replace(DOMAINS + ".new", DOMAINS)       # vor den Regeln: übersteht einen Stromausfall
+    try:
+        apply()
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        if not was_blocked:
+            os.unlink(DOMAINS)
+        raise
+    # Ohne Warten: die Unit ruft "apply" auf und bräuchte die hier gehaltene Sperre.
+    run(["systemctl", "restart", "--no-block", RULES])
+    if run(["systemctl", "start", SOCKET]).returncode != 0:
+        raise OSError("Filter startet nicht; das Internet ist vollständig gesperrt")
+    return status()
+
+
+def off():
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(DOMAINS)
+    run(["systemctl", "stop", "--no-block", RULES])
+    run([NFT, "delete", "table", "inet", TABLE])
+    result = status()
+    if result["blocked"]:
+        raise OSError("Sperre konnte nicht aufgehoben werden")
+    return result
+
+
+def check():
+    """Für den Anmeldebildschirm: Fehler, wenn gesperrt sein soll, die Regeln aber fehlen."""
+    return 1 if os.path.exists(DOMAINS) and run([NFT, "list", "table", "inet", TABLE]).returncode != 0 else 0
+
+
+def main(argv):
+    action = argv[1] if len(argv) == 2 else ""
+    if action == "proxy":
+        asyncio.run(proxy())
+        return 0
+    if action == "check":
+        return check()
+    try:
+        if action == "apply":
+            with locked():
+                apply()
+            return 0
+        if action == "on":
+            raw = sys.stdin.read(65536)
+            with locked():
+                result = on(raw)
+        elif action == "off":
+            with locked():
+                result = off()
+        elif action == "status":
+            result = status()
+        else:
+            result = {"ok": False, "error": "Aktion nicht erlaubt"}
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        result = {"ok": False, "error": str(error)}
+    print(json.dumps(result, ensure_ascii=False))
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

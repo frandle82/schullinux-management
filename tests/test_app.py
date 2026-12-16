@@ -257,6 +257,23 @@ class AppTest(unittest.TestCase):
    app.end_due_exams(broken['ends_at']+100);app.end_due_exams(broken['ends_at']+110)
    self.assertEqual(status(broken['id']),'running');self.assertEqual(len(calls),1)
   finally:app.veyon_features,app.collect_archive=orig;app.EXAM_AUTO_FAILED.clear()
+ def test_internet_block_api(self):
+  head=self.admin_session()
+  self.assertEqual(self.call('/api/internet/whitelist','POST',{'domains':[]},{})[0],'403 Forbidden')
+  for bad in (['localhost'],['a b.de'],['10.0.0.1'],'x.de',['x.de']*201):
+   self.assertEqual(self.call('/api/internet/whitelist','POST',{'domains':bad},head)[0],'400 Bad Request',bad)
+  r=self.call('/api/internet/whitelist','POST',{'domains':['https://Wikipedia.org/wiki','*.bücher.de','wikipedia.org','']},head)[2]
+  self.assertEqual(r['domains'],['wikipedia.org','xn--bcher-kva.de'])
+  self.assertEqual(self.call('/api/internet',headers=head)[2]['domains'],r['domains'])
+  with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(661,'Net-1','net1.local',1)")
+  calls=[];orig=(app.maint_ssh,app.maintenance_config)
+  try:
+   app.maintenance_config=lambda:{};app.maint_ssh=lambda host,action,data=None:(calls.append((host,action,data)),{'ok':True,'blocked':action=='internet-on','filter_running':True})[1]
+   for act in ('rm','internet-on',None):self.assertEqual(self.call('/api/internet','POST',{'action':act,'device_ids':[661]},head)[0],'400 Bad Request')
+   res=self.call('/api/internet','POST',{'action':'sperren','device_ids':[661]},head)[2]['results']
+   self.assertTrue(res[0]['blocked']);self.assertEqual(calls[-1][:2],('net1.local','internet-on'));self.assertEqual(json.loads(calls[-1][2]),r['domains'])
+   self.call('/api/internet','POST',{'action':'freigeben','device_ids':[661]},head);self.assertEqual(calls[-1],('net1.local','internet-off',None))
+  finally:app.maint_ssh,app.maintenance_config=orig
  def test_exam_table_migration_is_idempotent(self):
   with app.con() as c:app.migrate(c);app.migrate(c);self.assertIn('ends_at',app.columns(c,'exams'))
  def test_maintenance_api_and_rules(self):

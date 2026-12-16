@@ -19,7 +19,7 @@ try {
   return {buttons,auditView,macColumn,opened,mismatch,closed,noOverflow};})()`);
  const extra=more.result?.result?.value;if(!extra||Object.values(extra).some(v=>v!==true))throw Error("Browser-Prüfung (Protokoll, Passwort, neue Aktionen) fehlgeschlagen: "+JSON.stringify(extra??more));
  await new Promise(resolve=>{const n=++id;pending.set(n,resolve);ws.send(JSON.stringify({id:n,method:"Emulation.setDeviceMetricsOverride",params:{width:390,height:800,deviceScaleFactor:1,mobile:true}}))});
- const mobile=await evaluate(`(async()=>{const bad=[];for(const v of ['dashboard','files','exam','devices','rooms','maintenance','users','audit']){document.querySelector('[data-view='+v+']').click();await new Promise(r=>setTimeout(r,250));if(document.documentElement.scrollWidth>window.innerWidth+1)bad.push(v+':'+document.documentElement.scrollWidth);}return bad;})()`);
+ const mobile=await evaluate(`(async()=>{const bad=[];for(const v of ['dashboard','files','exam','internet','devices','rooms','maintenance','users','audit']){document.querySelector('[data-view='+v+']').click();await new Promise(r=>setTimeout(r,250));if(document.documentElement.scrollWidth>window.innerWidth+1)bad.push(v+':'+document.documentElement.scrollWidth);}return bad;})()`);
  if(mobile.result?.result?.value?.length!==0)throw Error("Horizontaler Überlauf bei 390 px: "+JSON.stringify(mobile.result?.result?.value??mobile));
  const notices=await evaluate(`(async()=>{const out={};for(const [v,id] of [['files','#transfer-config'],['maintenance','#maint-config']]){document.querySelector('[data-view='+v+']').click();await new Promise(r=>setTimeout(r,400));const n=document.querySelector(id);out[v]=n.classList.contains('hidden')?'':n.textContent;}return out;})()`);
  const nv=notices.result?.result?.value||{};
@@ -50,5 +50,11 @@ try {
   const c=card(200);document.body.append(c);const real=loadExams;let loads=0;loadExams=()=>{loads++};tick();tick();loadExams=real;
   const failed=loads===1&&c.textContent.includes('von Hand beenden');c.remove();return {fields,announced,failed,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
  const ev=exam.result?.result?.value;if(!ev||Object.values(ev).some(v=>v!==true))throw Error("Prüfungsende-Anzeige fehlgeschlagen: "+JSON.stringify(ev??exam));
+ const net=await evaluate(`(async()=>{const q=s=>document.querySelector(s),pause=ms=>new Promise(r=>setTimeout(r,ms));q('[data-view=internet]').click();await pause(400);
+  q('#internet-domains').value='https://Wikipedia.org/wiki';q('#internet-form').requestSubmit();await pause(500);const saved=q('#internet-domains').value==='wikipedia.org';
+  const notReady=!q('#internet-config').classList.contains('hidden');selectedIds.clear();q('[data-internet=sperren]').click();await pause(100);const needsDevice=q('#internet-results').textContent.includes('mindestens ein Gerät');
+  const lines=internetLine({ok:true,blocked:true,filter_running:false,name:'T'})==='T: vollständig gesperrt, Filter läuft nicht';
+  return {saved,notReady,needsDevice,lines,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
+ const iv=net.result?.result?.value;if(!iv||Object.values(iv).some(v=>v!==true))throw Error("Internetsperre-Ansicht fehlgeschlagen: "+JSON.stringify(iv??net));
  ws.close(); console.log("Echter Browser-Test erfolgreich.");
 } finally { chrome.kill("SIGTERM"); }
