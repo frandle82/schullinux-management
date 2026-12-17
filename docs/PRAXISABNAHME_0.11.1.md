@@ -1,6 +1,6 @@
 # Praxisabnahme 0.11.1
 
-Checkliste für den Testserver. Jeder Schritt erhält genau einen Status: **BESTANDEN**, **FEHLGESCHLAGEN**, **NICHT GETESTET** oder **NICHT ANWENDBAR**, mit Datum, Prüfer und Gerät. Alle Einträge sind ausgeliefert als **NICHT GETESTET**; bis ein Mensch sie ausgefüllt hat, gibt es keine praktische Abnahme. Ergänzend gilt [TESTPROZEDUR.md](TESTPROZEDUR.md); das iPad ist verbindlich (Chrome- oder WebKit-Simulation ersetzt es nicht).
+Checkliste für den Testserver. Für 0.11.1 wurde kein eigenes Release veröffentlicht; geprüft wird der 0.11.1-Funktionsumfang im Release v0.12.0. Jeder Schritt erhält genau einen Status: **BESTANDEN**, **FEHLGESCHLAGEN**, **NICHT GETESTET** oder **NICHT ANWENDBAR**, mit Datum, Prüfer und Gerät. Alle Einträge sind ausgeliefert als **NICHT GETESTET**; bis ein Mensch sie ausgefüllt hat, gibt es keine praktische Abnahme. Ergänzend gilt [TESTPROZEDUR.md](TESTPROZEDUR.md); das iPad ist verbindlich (Chrome- oder WebKit-Simulation ersetzt es nicht).
 
 | Nr | Prüfschritt | Erwartung | Status | Datum / Prüfer / Gerät |
 | --- | --- | --- | --- | --- |
@@ -17,4 +17,4 @@ Checkliste für den Testserver. Jeder Schritt erhält genau einen Status: **BEST
 | A11 | Profilreset: Neustart, vorher Datei in `~/Abgabe` | Profil neu, Abgabe gesichert und zurückholbar | NICHT GETESTET | |
 | A12 | Prüfungsablauf mit automatischem Ende | Einsammeln und Sperren wie eingestellt | NICHT GETESTET | |
 | A13 | Client-Neustart und Wiederverbindung des Agenten | Gerät wird wieder „verbunden“ | NICHT GETESTET | |
-| A14 | Server-Update `sudo schullinux-update v0.11.1` auf dem Testserver, danach Rollback-Probe laut RELEASING/TESTPROZEDUR | Version 0.11.1, Daten unverändert | NICHT GETESTET | |
+| A14 | Server-Update `sudo schullinux-update v0.12.0` auf dem Testserver (0.11.1 hat keinen eigenen Tag; der Stand ist in v0.12.0 enthalten), danach Rollback-Probe laut RELEASING/TESTPROZEDUR | Version 0.11.1, Daten unverändert | NICHT GETESTET | |
