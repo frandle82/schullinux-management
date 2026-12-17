@@ -1,0 +1,19 @@
+name: Tests
+# Dieselbe Vollsuite wie vor der Veröffentlichung (publish.yml), damit Fehler vor dem Merge auffallen.
+on:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Regressionstests
+        env:
+          CHROMIUM_BIN: /usr/bin/google-chrome
+        run: bash scripts/test.sh
