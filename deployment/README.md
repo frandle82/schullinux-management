@@ -114,6 +114,8 @@ Live-Ansicht (docs/LIVE_VIEW.md): Der Client braucht zusätzlich GStreamer; das 
 
 Abschalten: `agent.json` entfernen und den Dienst neu starten; am Client `systemctl disable --now schullinux-agent`.
 
+Bestehende Clients auf 0.11.0 bringen: [docs/CLIENT_UPDATE.md](../docs/CLIENT_UPDATE.md).
+
 ### Fernsteuerung (0.11.0, Standard: aus)
 
 Vertrag und Bedrohungsmodell: docs/REMOTE_CONTROL.md. Voraussetzungen je Client: eingerichteter Agent, X11-Sitzung, `libxtst6` und die GStreamer-Elemente `sctpenc`/`sctpdec` (`gstreamer1.0-plugins-bad`). Server und Client müssen auf demselben Stand sein.
