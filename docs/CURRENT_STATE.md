@@ -1,8 +1,8 @@
 # Aktueller Stand
 
-**In Arbeit:** 0.9.2 (Branch `feat/v0.9.2-stabilisierung`), darauf 0.10.0 (`feat/v0.10.0-live-dashboard`) und 0.11.0 (`feat/v0.11.0-fernsteuerung`); alle nicht veröffentlicht, nicht auf echten Geräten geprüft. Aufgaben: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), Änderungen: CHANGELOG.md.
+**Veröffentlicht:** 0.11.0 (17. Dezember 2026, Tag `v0.11.0` auf `6a490e1`, GitHub-Release, **nur für den Testserver und ohne Praxisabnahme**, Entscheidung Andreas). Enthält 0.9.2 (Stabilisierung, Datensicherheit), 0.10.0 (bewegte Vorschauen) und 0.11.0 (Fernsteuerung, je Client standardmäßig aus). Weder auf dem Server noch auf Clients installiert; automatisch nur gegen Attrappen getestet. Abnahme: [TESTPROZEDUR.md](TESTPROZEDUR.md). Aufgaben: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), Änderungen: CHANGELOG.md.
 
-Die folgenden Absätze beschreiben ältere Stände; maßgeblich für die Versionshistorie ist CHANGELOG.md (dort veröffentlicht bis 0.9.1).
+Die folgenden Absätze beschreiben ältere Stände; maßgeblich für die Versionshistorie ist CHANGELOG.md (dort veröffentlicht bis 0.11.0).
 
 Älterer Stand: Veröffentlicht war **0.6.1** (16. Dezember 2026, Tag `v0.6.1` auf `c1c570f`, auf dem Server eingespielt, keine Migration). `main` enthält danach weitere, noch **nicht veröffentlichte und nicht praktisch geprüfte** Änderungen (CHANGELOG.md, „Unveröffentlicht“).
 
