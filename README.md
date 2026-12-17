@@ -42,7 +42,7 @@ Optionale Einträge in `/etc/schullinux/veyon.json` (noch nicht veröffentlicht,
 Die GitHub-Releases haben **keine Release-Assets**. Der vorhandene Deploy-Key-Launcher lädt benannte Release-Tags direkt aus dem Repository; es gibt kein Archiv, das heruntergeladen werden muss. Für eine Neuinstallation den Tag auschecken (das von GitHub erzeugte Source-Archiv enthält denselben Stand). Ein Update wird so ausgeführt:
 
 ```bash
-sudo schullinux-update v0.11.0
+sudo schullinux-update v0.11.1
 ```
 
 Bei einer vorhandenen Installation bis einschließlich v0.4.0 akzeptiert der

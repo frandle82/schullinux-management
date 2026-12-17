@@ -5,11 +5,14 @@ Vor der ersten fachlichen Anfrage die Skill-Prüfung gemäß `docs/SKILL_PREFLIG
 Start: Repository und Branch prüfen, AGENTS.md lesen, docs/CURRENT_STATE.md und ROADMAP.md abgleichen. Keine Installation oder Veröffentlichung ohne Freigabe.
 
 ## Nächster Schritt
-0.11.0 (enthält 0.9.2 und 0.10.0, veröffentlicht als `v0.11.0` nur für den Testserver) nach docs/TESTPROZEDUR.md abnehmen (PRAXISABNAHME.md P1–P3; LASTTEST.md); Testserver-Update `sudo schullinux-update v0.11.0` ist eine eigene Freigabe: zuerst `setup.sh profil`, Transfer- und Agent-Installer erneut ausführen. Aufgabenstand in IMPLEMENTATION_PLAN.md.
+0.11.1 (Testversion) nach docs/TESTPROZEDUR.md und PRAXISABNAHME.md auf dem Testserver abnehmen; das Testserver-Update ist eine eigene Freigabe (`sudo schullinux-update v0.11.1`). Aufgabenstand: IMPLEMENTATION_PLAN.md, Zustandsmatrix: CURRENT_STATE.md.
 
-Entscheidungen (Andreas, 2026-12-16): lokale Commits je Phase auf eigenem Branch, kein Push; gesicherte Abgaben werden nach 14 Tagen automatisch gelöscht.
+Entscheidungen (Andreas, 2026-12-16): gesicherte Abgaben werden nach 14 Tagen automatisch gelöscht. Entwicklungsauftrag 2026-12-17: 0.11.1 und 0.12.0 sind einschließlich Branches, Pull Requests, Tags und GitHub-Testreleases freigegeben; keine Installation auf Schulserver oder Schülerclients.
 
 ## Stand Wartung
 Der Wartungskanal ist an einem Testclient praktisch abgenommen (siehe docs/CURRENT_STATE.md). Offen: weitere Clients mit `deployment/server/maintenance-add-client.sh` einrichten (erst an einem Client erproben). Der Server-Checkout unter `/opt/schullinux-repository` ist veraltet (v0.2.0) und enthält die Wartungsskripte nicht; sie kommen aus dem Repository-Stand oder von `/opt/schullinux/client/`.
 ## Agentenkoordination
 Verbindliche Aufgabenverteilung, Modellwahl, Dateiverantwortung, Parallelisierung und Review-Gates: `docs/AGENT_ROUTING.md`. Keine parallelen Schreibzugriffe auf dieselbe Datei.
+
+## Notzugang bei gesperrter Anmeldung (ab 0.11.1)
+Die Sperre nach 5 Fehlversuchen gilt je Benutzername und nur im Speicher. Sie hebt sich nach 5 Minuten auf; sofort hilft `systemctl restart schullinux` (bestehende Sitzungen laufen weiter) oder die Anmeldung mit einem anderen Administratorkonto. Weil Nginx die Client-Adresse nicht weiterreicht, kann jemand mit Netzzugang bekannte Konten kurz sperren; eine Begrenzung je Adresse (`X-Real-IP`, `limit_req` in Nginx) ist vor der Produktivfreigabe zu entscheiden.

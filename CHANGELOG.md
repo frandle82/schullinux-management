@@ -1,5 +1,16 @@
 # Änderungsprotokoll
 
+## v0.11.1
+
+**Nur für den Testserver, ohne Praxisabnahme.** Keine Datenbankmigration, keine Client-Änderung (Agent bleibt 0.5.0).
+
+- Browsertest: Zeitgrenzen je Schritt und Gesamtlauf, Erkennung von Startfehlern, Browser und temporäres Profil werden immer beendet bzw. entfernt, freier Port, Diagnosedaten ohne Zugangsdaten bei Fehlern, keine verdeckenden Wiederholungen mehr; `tests/browser_repeat.sh` für den Stabilitätsnachweis.
+- Anmeldung und Passwortänderung: nach 5 Fehlversuchen je Benutzername in 10 Minuten 5 Minuten Sperre (HTTP 429, `Retry-After`).
+- Gerätekarte: einheitliche Angaben (Raum, IP, Benutzer, Agent, Internet, Steuerung, Bildstand), fehlende Werte als „unbekannt“.
+- Live-Ansicht: Vollbild-Ersatz, wenn die Vollbild-API fehlt oder abgelehnt wird (iPad); sofortige Prüfung der Verbindung bei Rückkehr aus dem Hintergrund oder wiederkehrendem Netz.
+- Update: `scripts/update.sh` akzeptiert jede Zielversion (0.11.0 → 0.11.1 und weitere Pfade), verweigert Rückstufungen und prüft nach dem Start die Zielversion; Rollback unverändert.
+- Dokumentation: Zustandsmatrix, veraltete Aussagen bereinigt.
+
 ## v0.11.0
 
 **Nur für den Testserver, ohne Praxisabnahme (Entscheidung Andreas).** Enthält zugleich 0.9.2 und 0.10.0, die nicht einzeln veröffentlicht wurden (Abschnitte unten). Bestehende Clients brauchen `setup.sh profil`, den Transfer-Installer und den Agent-Installer erneut.

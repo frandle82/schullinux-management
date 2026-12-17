@@ -114,7 +114,7 @@ Live-Ansicht (docs/LIVE_VIEW.md): Der Client braucht zusätzlich GStreamer; das 
 
 Abschalten: `agent.json` entfernen und den Dienst neu starten; am Client `systemctl disable --now schullinux-agent`.
 
-Bestehende Clients auf 0.11.0 bringen: [docs/CLIENT_UPDATE.md](../docs/CLIENT_UPDATE.md).
+Bestehende Clients bringen (0.11.1 ändert keine Client-Dateien, Agent bleibt 0.5.0): [docs/CLIENT_UPDATE.md](../docs/CLIENT_UPDATE.md).
 
 ### Fernsteuerung (0.11.0, Standard: aus)
 

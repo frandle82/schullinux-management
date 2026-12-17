@@ -65,6 +65,37 @@ function internetText(id, states = internetStates) {
   if (s.pending) return s.locked ? "Internetsperre ausstehend" : "Internetfreigabe ausstehend";
   return s.blocked ? "Internet gesperrt" : "";
 }
+// Einheitliche Angaben je Gerätekarte; fehlende Meldungen stehen ausdrücklich als „unbekannt“ da.
+function agentCapable(id, cap) { const a = agents.get(Number(id)); return !!a && a.state === "verbunden" && (a.capabilities || []).includes(cap); }
+function internetFact(id) {
+  const s = internetStates.get(Number(id));
+  if (!s) return "unbekannt";
+  return s.pending ? (s.locked ? "Sperre ausstehend" : "Freigabe ausstehend") : s.blocked ? "gesperrt" : "frei";
+}
+function controlFact(id) {
+  const a = agents.get(Number(id));
+  if (!a || a.state !== "verbunden") return "unbekannt";
+  return (a.capabilities || []).includes("control") ? "freigegeben" : "deaktiviert";
+}
+function standText(id) {
+  const shot = typeof previewCache !== "undefined" ? previewCache.get(Number(id)) : null;
+  if (!shot) return "unbekannt";
+  const s = Math.max(0, Math.round((Date.now() - shot.at) / 1000));
+  return s < 90 ? "vor " + s + (s === 1 ? " Sekunde" : " Sekunden") : "vor " + Math.round(s / 60) + " Minuten";
+}
+function deviceFacts(d) {
+  const dl = document.createElement("dl"); dl.className = "facts";
+  const rows = [["Raum", d.room || "Ohne Raum"], ["IP", d.host], ["Benutzer", userInfo.has(Number(d.id)) ? userInfo.get(Number(d.id)) : "unbekannt"],
+    ["Agent", agentsEnabled ? agentText(d.id) : "nicht eingerichtet"], ["Internet", internetFact(d.id)], ["Steuerung", controlFact(d.id)], ["Bildstand", standText(d.id)]];
+  for (const [k, v] of rows) {
+    const dt = document.createElement("dt"), dd = document.createElement("dd");
+    dt.textContent = k; dd.textContent = text(v); if (k === "Bildstand") dd.dataset.stand = d.id; if (v === "unbekannt") dd.className = "unknown";
+    dl.append(dt, dd);
+  }
+  return dl;
+}
+function refreshStand() { for (const el of document.querySelectorAll("dd[data-stand]")) el.textContent = standText(el.dataset.stand); }
+setInterval(() => { if (!document.hidden) refreshStand(); }, 5000);
 function resetSelection() { agents.clear(); internetStates.clear(); agentsEnabled = false; }
 
 async function registerAgent(device) {

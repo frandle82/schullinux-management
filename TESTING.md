@@ -1,7 +1,10 @@
-# Testprotokoll v0.6.1
+# Testprotokoll
 
-Stand: 16. Dezember 2026. Dieses Dokument beschreibt den Teststatus des
-Stands v0.6.1, veröffentlicht am 16. Dezember 2026. Vor der Veröffentlichung wurde genau der getaggte Stand praktisch abgenommen (siehe unten).
+Fortlaufendes Protokoll des Teststatus je Version, neueste zuerst. Zustandsbegriffe (implementiert, automatisch getestet, praktisch getestet, veröffentlicht, produktiv freigegeben) erklärt docs/CURRENT_STATE.md. **Keine Version ist produktiv freigegeben.**
+
+## Änderungen in 0.11.1 (nur Testserver)
+
+Python-Suite, Update- und Rollback-Test (alle Updatepfade), Profilreset-Test und Browsertest laufen über `bash scripts/test.sh`. Der Browsertest hat Zeitgrenzen je Schritt und für den Gesamtlauf, beendet Browser und Profil in jedem Fall, schreibt bei Fehlern Diagnosedaten ohne Zugangsdaten (`SLMC_DIAG_DIR`) und wird **nicht** wiederholt; Stabilitätsnachweis mit `bash tests/browser_repeat.sh 10`. Chrome in CI, lokal `CHROMIUM_BIN` setzen. Nicht geprüft: echtes iPad, echte Schülergeräte, Last auf Raspberry Pi 5.
 
 ## Änderungen in 0.10.0 (nur Testserver)
 
