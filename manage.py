@@ -19,10 +19,17 @@ def compatibility_check():
 p=argparse.ArgumentParser(); s=p.add_subparsers(dest="cmd",required=True)
 a=s.add_parser("create-admin"); a.add_argument("username")
 s.add_parser("migrate"); s.add_parser("check-compatibility")
+m=s.add_parser("set-control-mode",help="Betriebsart der Geräteansteuerung setzen"); m.add_argument("mode",choices=agent_server.CONTROL_MODES)
+m.add_argument("--only-if-unset",action="store_true",help="nur setzen, wenn noch keine Betriebsart gespeichert ist (Neuinstallation)")
 serve=s.add_parser("serve"); serve.add_argument("--bind",default="127.0.0.1"); serve.add_argument("--port",default=8000,type=int)
 args=p.parse_args()
 if args.cmd=="check-compatibility": compatibility_check(); print("Kompatibilität OK")
 elif args.cmd=="migrate": init_db(); print("Migration 0.2.1 OK")
+elif args.cmd=="set-control-mode":
+ init_db()
+ with con() as c:
+  if args.only_if_unset and agent_server.get_setting(c,"control_mode",None) is not None: print("Betriebsart bleibt unverändert")
+  else: agent_server.set_setting(c,"control_mode",args.mode,"manage.py"); print("Betriebsart:",args.mode)
 elif args.cmd=="create-admin":
  init_db(); pw=getpass.getpass("Passwort (mind. 12 Zeichen): ")
  if len(pw)<12: p.error("Passwort muss mindestens 12 Zeichen haben")

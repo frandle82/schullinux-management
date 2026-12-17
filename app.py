@@ -1340,6 +1340,8 @@ def api(env,start):
   audit(u,f"verwaltung_{kind}_{method.lower()}",[rid],detail);return respond(start,"200 OK",{"ok":True})
  if path=="/api/presentation" and method=="POST":
   u=protect(env);act=d.get("action");ids=device_ids(d.get("device_ids",[]));port=int(config().get("demo_server_port",11400))
+  with con() as c:
+   if agent_server.control_mode(c)=="agent-only":raise ValueError("Die Präsentation setzt Veyon voraus und ist in der Betriebsart agent-only noch nicht verfügbar (docs/VEYON_MIGRATION.md)")
   if act not in ("start","stop"):raise ValueError("Aktion ungültig")
   devices=selected_devices(ids)
   if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")

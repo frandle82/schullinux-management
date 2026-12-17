@@ -40,7 +40,19 @@ try {
   return {buttons,auditView,macColumn,opened,mismatch,closed,noOverflow};})()`);
  const extra=more.result?.result?.value;if(!extra||Object.values(extra).some(v=>v!==true))throw Error("Browser-Prüfung (Protokoll, Passwort, neue Aktionen) fehlgeschlagen: "+JSON.stringify(extra??more));
  await rpc("Emulation.setDeviceMetricsOverride",{width:390,height:800,deviceScaleFactor:1,mobile:true});
- const mobile=await evaluate(`(async()=>{const bad=[];for(const v of ['dashboard','files','exam','internet','devices','rooms','maintenance','users','audit']){document.querySelector('[data-view='+v+']').click();await new Promise(r=>setTimeout(r,250));if(document.documentElement.scrollWidth>window.innerWidth+1)bad.push(v+':'+document.documentElement.scrollWidth);}return bad;})()`);
+ // 0.13: Agent-Verwaltung und Registrierungen (echter Server, kein Agent verbunden: Leerzustände, Code erzeugen, widerrufen).
+ const mgmt=await evaluate(`(async()=>{const q=s=>document.querySelector(s),wait=async(f)=>{for(let i=0;i<50&&!f();i++)await new Promise(r=>setTimeout(r,100));};
+  q('[data-view=agentverwaltung]').click();await wait(()=>q('#au-table').children.length>0&&!q('#au-table .state.loading'));
+  const au=!q('#agentverwaltung').classList.contains('hidden')&&q('#page-title').textContent==='Agent-Verwaltung'&&q('#au-metrics').children.length===6&&q('#au-start-outdated').disabled&&q('#au-start-selected').disabled&&!q('#au-table .state.error');
+  q('[data-view=registrierungen]').click();await wait(()=>q('#enroll-table').children.length>0&&!q('#enroll-table .state.loading'));
+  const empty=!!q('#enroll-table .state.empty');
+  q('#enroll-open').click();const dialog=q('#enroll-dialog').open&&q('#enroll-features').querySelectorAll('input').length===6;
+  q('#enroll-name').value='Terra-Test';q('#enroll-form').requestSubmit();await wait(()=>q('#enroll-code').textContent.length>0||q('#enroll-error').textContent);
+  const code=/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(q('#enroll-code').textContent)||q('#enroll-error').textContent.includes('nicht eingerichtet');
+  q('#enroll-close').click();const closed=!q('#enroll-dialog').open&&q('#enroll-code').textContent==='';
+  return {au,empty,dialog,code,closed};})()`);
+ const mg=mgmt.result?.result?.value;if(!mg||Object.values(mg).some(v=>v!==true))throw Error("Browser-Prüfung (Agent-Verwaltung, Registrierungen) fehlgeschlagen: "+JSON.stringify(mg??mgmt));
+ const mobile=await evaluate(`(async()=>{const bad=[];for(const v of ['dashboard','files','exam','internet','devices','rooms','maintenance','agentverwaltung','registrierungen','users','audit']){document.querySelector('[data-view='+v+']').click();await new Promise(r=>setTimeout(r,250));if(document.documentElement.scrollWidth>window.innerWidth+1)bad.push(v+':'+document.documentElement.scrollWidth);}return bad;})()`);
  if(mobile.result?.result?.value?.length!==0)throw Error("Horizontaler Überlauf bei 390 px: "+JSON.stringify(mobile.result?.result?.value??mobile));
  const notices=await evaluate(`(async()=>{const out={};for(const [v,id] of [['files','#transfer-config'],['maintenance','#maint-config']]){document.querySelector('[data-view='+v+']').click();await new Promise(r=>setTimeout(r,400));const n=document.querySelector(id);out[v]=n.classList.contains('hidden')?'':n.textContent;}return out;})()`);
  const nv=notices.result?.result?.value||{};
@@ -182,7 +194,7 @@ try {
   status=new Map(devices.map(d=>[d.id,d.id!==2005]));agentsEnabled=true;controlMode='agent-first';
   agents=new Map(devices.map(d=>[d.id,{state:'verbunden',capabilities:['message','launch','screen-lock','input-lock'],report:null}]));
   q('[data-view=dashboard]').click();render();J.select(devices.map(d=>d.id));
-  return {defaults,nav:q('[data-view=steuerung]').classList.contains('admin'),power:['neustarten','herunterfahren'].every(a=>q('[data-action='+a+']').classList.contains('admin')),version:q('.brand small').textContent==='Management Center 0.12.0'};})()`);
+  return {defaults,nav:q('[data-view=steuerung]').classList.contains('admin'),power:['neustarten','herunterfahren'].every(a=>q('[data-action='+a+']').classList.contains('admin')),version:q('.brand small').textContent==='Management Center 0.13.0'};})()`);
  must("Auftragsansicht, Vorbereitung",jobSetup);
  // Ergebnisansicht: kein Erfolg vor "success", Zwischenzustände, Wiederholung über Veyon, Ende der Abfrage.
  const jobsA=await evaluate(`(async()=>{const {q,pause,until,evil}=J,J_=J;

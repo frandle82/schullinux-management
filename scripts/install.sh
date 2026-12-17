@@ -44,4 +44,6 @@ nginx -t
 systemctl daemon-reload
 systemctl enable --now schullinux nginx
 curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8000/api/health
+# Neuinstallation ohne Veyon-Altbestand: Betriebsart agent-only (kein Veyon-Zugriff). Bestehende Installationen behalten ihre Betriebsart.
+runuser -u schullinux -- env SCHULLINUX_DATA_DIR=/var/lib/schullinux SCHULLINUX_DB=/var/lib/schullinux/db.sqlite python3 /opt/schullinux/manage.py set-control-mode agent-only --only-if-unset
 echo 'Installation abgeschlossen. Danach runuser -u schullinux -- python3 /opt/schullinux/manage.py create-admin ADMIN ausführen.'
