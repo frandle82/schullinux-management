@@ -4,12 +4,14 @@ Ohne agent.json mit "enabled": true ist alles abgeschaltet: kein Port, keine Reg
 Die Identität eines Clients ist allein der Fingerabdruck seines Zertifikats in der Tabelle agents;
 Angaben aus dem Zertifikatsantrag oder aus Meldungen ordnen nie ein Gerät zu.
 """
+import agent_update
 import hashlib, ipaddress, json, logging, os, re, secrets, socket, ssl, subprocess, tempfile, threading, time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 LOG = logging.getLogger("schullinux.agent")
+SERVER_VERSION = "0.0.0"  # setzt app.py; maßgeblich für die Kompatibilitätsprüfung der Agent-Pakete
 CFG = Path(os.getenv("SCHULLINUX_AGENT_CONFIG", "/etc/schullinux/agent.json"))
 PROTOCOL, INTERVAL, ONLINE_AFTER, TOKEN_TTL = 1, 30, 90, 24 * 3600
 OFFLINE_AFTER = 600  # Sekunden ohne Meldung, ab denen ein Gerät als offline gilt (Benutzeranzeige)
@@ -192,6 +194,7 @@ def migrate(c):
     c.execute("CREATE INDEX IF NOT EXISTS agent_jobs_device ON agent_jobs(device_id,status)")
     c.execute("CREATE INDEX IF NOT EXISTS agent_jobs_batch ON agent_jobs(batch_id)")
     c.execute("CREATE INDEX IF NOT EXISTS agent_jobs_state ON agent_jobs(status,finished_at)")
+    agent_update.migrate(c)
     c.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at INTEGER,updated_by TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS app_catalog(id TEXT PRIMARY KEY,name TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1)")
     c.executemany("INSERT OR IGNORE INTO app_catalog(id,name,enabled) VALUES(?,?,1)", DEFAULT_APPS)
@@ -357,6 +360,7 @@ def revoke(c, device_id):
     cancel_device_jobs(c, device_id, "revoked")
     c.execute("DELETE FROM enrollment_tokens WHERE device_id=?", (device_id,))
     c.execute("UPDATE internet_lock_states SET command_id=NULL WHERE device_id=?", (device_id,))
+    c.execute("UPDATE agent_update_jobs SET state='cancelled',error_code='revoked',error='Agent gesperrt',finished_at=? WHERE device_id=? AND state IN ('scheduled','waiting')", (int(clock()), device_id))
     return c.execute("UPDATE agents SET status='revoked' WHERE device_id=?", (device_id,)).rowcount
 
 
@@ -366,6 +370,7 @@ def forget(c, device_id):
     cancel_device_jobs(c, device_id, "device-removed")
     c.execute("DELETE FROM agent_jobs WHERE device_id=? AND status<>'cancelled'", (device_id,))
     c.execute("DELETE FROM live_sessions WHERE device_id=?", (device_id,))
+    c.execute("DELETE FROM agent_update_jobs WHERE device_id=?", (device_id,))
     c.execute("DELETE FROM enrollment_tokens WHERE device_id=?", (device_id,))
     c.execute("DELETE FROM agents WHERE device_id=?", (device_id,))
     c.execute("DELETE FROM internet_lock_states WHERE device_id=?", (device_id,))
@@ -531,6 +536,7 @@ def valid_report(data):
             and isinstance(data.get("streams", []), list) and len(data.get("streams", [])) <= 8
             and all(isinstance(x, str) and len(x) <= 64 for x in data.get("streams", []))
             and isinstance(events, list) and len(events) <= 8
+            and (data.get("update") is None or agent_update.clean_update_report(data["update"]) is not None)
             and (result is None or valid_result(result)))
 
 
@@ -768,6 +774,9 @@ def pending_commands(c, device_id):
                      "AND created_at>=? ORDER BY mode='vorschau',created_at,rowid LIMIT 1", (device_id, int(time.time()) - LIVE_ANSWER)).fetchone()
     if live:
         return [{"id": live["id"], "action": "live-start", "offer": live["offer"], "mode": live["mode"]}]
+    update = agent_update.pending_command(c, device_id, SERVER_VERSION, int(clock()))
+    if update:
+        return update
     r = c.execute("SELECT * FROM internet_lock_states WHERE device_id=? AND command_id IS NOT NULL AND command_expires>?",
                   (device_id, int(time.time()))).fetchone()
     if not r:
@@ -799,6 +808,8 @@ def heartbeat(connect, print_, data, authenticated=lambda: None):
         sweep(c)
         if result:
             apply_result(c, device_id, result)
+        if data.get("update"):
+            agent_update.apply_report(c, device_id, agent_update.clean_update_report(data["update"]), data["version"], int(clock()))
         for event in clean_events(data.get("events", [])):
             apply_event(c, device_id, event)
         if internet:
@@ -875,6 +886,29 @@ class Handler(BaseHTTPRequestHandler):
         print_ = fingerprint(self.connection.getpeercert(binary_form=True))
         # Die Frist gilt bis zur geprüften Meldung, nicht für das anschließende Warten auf Aufträge.
         self.answer(*heartbeat(self.server.connect_db, print_, data, self.timer.cancel))
+
+    def do_GET(self):
+        """Update-Paket für genau den Agenten, dem ein Auftrag für diese Version zugestellt wurde (mTLS, Port 8444)."""
+        match = re.fullmatch(r"/v1/update/([0-9.]{5,20})/(manifest\.json|manifest\.sig|package\.tar\.gz)", self.path)
+        if not match:
+            return self.answer(404, {"error": "Nicht gefunden"})
+        print_ = fingerprint(self.connection.getpeercert(binary_form=True))
+        version, name = match.groups()
+        with self.server.connect_db() as c:
+            row = c.execute("SELECT device_id FROM agents WHERE certificate_fingerprint=? AND status='active'", (print_,)).fetchone()
+            if not row:
+                return self.answer(403, {"error": "Zertifikat ist nicht (mehr) zugelassen"})
+            job = c.execute("SELECT 1 FROM agent_update_jobs WHERE device_id=? AND kind='update' AND target_version=? AND delivered_at IS NOT NULL "
+                            "AND state IN ('downloading','verifying')", (row["device_id"], version)).fetchone()
+            path = agent_update.package_file(c, version, name) if job else None
+        if not path:
+            return self.answer(404, {"error": "Nicht gefunden"})
+        raw = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
 
     def answer(self, status, value):
         raw = json.dumps(value, ensure_ascii=False).encode()

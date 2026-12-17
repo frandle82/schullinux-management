@@ -6,11 +6,11 @@ Aufträge und Rückmeldungen: docs/AGENT_JOBS.md. Der Agent setzt keine weitere 
   enroll --server https://SERVER:8443 --server-cert DATEI   (Token auf stdin)
   run                                                        (Dienst)
 """
-import argparse, collections, hashlib, hmac, http.client, json, math, os, pwd, re, select, socket, ssl, struct, subprocess, sys, threading, time, unicodedata
+import argparse, collections, hashlib, hmac, http.client, importlib.machinery, importlib.util, json, math, os, pwd, re, select, socket, ssl, struct, subprocess, sys, threading, time, unicodedata
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION, PROTOCOL = "0.6.0", 1
+VERSION, PROTOCOL = "0.7.0", 1
 # Der Sitzungs-Agent darf zum Aushandeln etwa 12 s brauchen; der Server wartet 17 s (LIVE_WAIT).
 START_TIMEOUT = 15
 SESSION_SOCKET = os.getenv("SCHULLINUX_SESSION_SOCKET", "/run/schullinux-agent/session.sock")
@@ -30,6 +30,17 @@ SESSION_NEEDS = {"screen-lock": "screen-lock", "screen-unlock": "screen-lock", "
                  "user-info": "user-info"}
 SESSION_CAPS = ("screen-lock", "input-lock", "message", "launch", "open-url", "user-info")
 POWER_ACTIONS = ("logout", "reboot", "shutdown")
+# Zentrale Agent-Updates (docs/AGENT_UPDATE.md): Der Agent lädt nur das vom Server benannte, signierte Paket und gibt es
+# an den Root-Helfer weiter; installiert und zurückgerollt wird ausschließlich dort (schullinux-updater).
+UPDATER = Path(os.getenv("SCHULLINUX_UPDATER", "/usr/local/libexec/schullinux-updater"))
+UPDATE_STATUS = Path(os.getenv("SCHULLINUX_UPDATE_STATUS", "/var/lib/schullinux-update/status.json"))
+TRUST_DIR = Path(os.getenv("SCHULLINUX_UPDATE_TRUST", "/etc/schullinux-update/trust"))
+UPDATE_FILES = ("manifest.json", "manifest.sig", "package.tar.gz")
+UPDATE_LIMITS = {"manifest.json": 65536, "manifest.sig": 512, "package.tar.gz": 8 * 1024 * 1024}
+VERSION_PATTERN = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
+UPDATE = {}  # laufende Aufgabe dieses Prozesses: job, state, version, error, code
+UPDATE_LOCK = threading.Lock()
+UPDATE_REPORT_SECONDS = 1200  # so lange wird ein Ergebnis aus der Statusdatei noch gemeldet (der Server ignoriert Wiederholungen)
 CODES = {"unsupported", "invalid", "expired", "no-session", "not-available", "busy", "failed"}
 JOB_TIMEOUT = 10  # Sekunden für den Sitzungs-Agenten; er braucht höchstens PATIENCE für die Hauptschleife
 SEEN_LIMIT, MAX_EVENTS, MAX_DATA, ACK_WAIT = 256, 8, 1024, 600
@@ -61,6 +72,25 @@ def post(url, path, data, context, pin=None):
         except ValueError:
             value = {}
         return response.status, value
+    finally:
+        connection.close()
+
+
+def fetch(url, path, limit, context):
+    """GET über denselben mTLS-Kanal; größer als limit wird abgelehnt."""
+    target = urlsplit(url)
+    connection = http.client.HTTPSConnection(target.hostname, target.port or 443, context=context, timeout=60)
+    try:
+        connection.request("GET", path)
+        response = connection.getresponse()
+        if response.status != 200:
+            raise ValueError(f"Download abgelehnt (HTTP {response.status})")
+        if int(response.getheader("Content-Length", "-1")) not in range(0, limit + 1):
+            raise ValueError("Download hat eine unzulässige Größe")
+        raw = response.read(limit + 1)
+        if len(raw) > limit:
+            raise ValueError("Download zu groß")
+        return raw
     finally:
         connection.close()
 
@@ -258,6 +288,8 @@ def capabilities():
     able = ["heartbeat", "internet-lock"] if INTERNET_CONF.is_file() and os.path.exists(HELPER) else ["heartbeat"]
     # Leistungsaktionen setzen nur den Helfer voraus, nicht die Schülersitzung.
     power = list(POWER_ACTIONS) if os.path.exists(HELPER) else []
+    if os.path.exists(HELPER) and UPDATER.is_file() and TRUST_DIR.is_dir():
+        power += ["agent-update", "agent-restore"]
     if not (LINK and LINK.connected()):
         return able + power
     able += ["live", "preview"] if LINK.preview else ["live"]
@@ -300,6 +332,12 @@ def execute(command, received=None):
             MODES[str(command.get("id"))] = mode
         return {"id": str(command.get("id")), "ok": answer.get("ok") is True, "answer": str(answer.get("answer", "")),
                 "error": str(answer.get("error", ""))[:300]}
+    if action == "agent-update":
+        start_update(command, received)
+        return None
+    if action == "agent-restore":
+        start_restore(command)
+        return None
     if action not in ("internet-lock", "internet-unlock"):
         return job(command, received)
     request = {"action": action}
@@ -451,6 +489,125 @@ def job(command, received=None):
     return result
 
 
+def load_updater():
+    """Die Prüflogik des Updaters (root-eigene Datei, dieselbe wie im Server und im Paketwerkzeug)."""
+    loader = importlib.machinery.SourceFileLoader("schullinux_updater_agent", str(UPDATER))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def set_update(**fields):
+    with UPDATE_LOCK:
+        UPDATE.update(fields)
+
+
+def update_report():
+    """Zustand des laufenden oder zuletzt beendeten Updates für die Meldung. Nach der Übergabe ist die Statusdatei des
+    Updaters maßgeblich (sie überlebt den Neustart des Agenten); davor und bei Fehlern der Übergabe der eigene Zustand."""
+    with UPDATE_LOCK:
+        current = dict(UPDATE)
+    try:
+        stored = json.loads(UPDATE_STATUS.read_text()) if UPDATE_STATUS.stat().st_size < 4096 else {}
+    except (OSError, ValueError):
+        stored = {}
+    if isinstance(stored, dict) and stored.get("job") and (not current or stored.get("job") == current.get("job")) \
+            and time.time() - int(stored.get("at", 0) or 0) < UPDATE_REPORT_SECONDS:
+        current = {k: stored.get(k, "") for k in ("job", "state", "version", "error", "code")}
+    if not current or not ID_PATTERN.fullmatch(str(current.get("job", ""))):
+        return None
+    version = str(current.get("version", ""))
+    return {"job": str(current["job"]), "state": str(current.get("state", "downloading")), "version": version if VERSION_PATTERN.fullmatch(version) else "",
+            "error": str(current.get("error", ""))[:200], "code": str(current.get("code", ""))[:40]}
+
+
+def write_health(ok=True):
+    """Der Updater prüft nach dem Neustart, ob sich der neue Agent erfolgreich beim Server gemeldet hat."""
+    try:
+        write("health.json", json.dumps({"version": VERSION, "at": int(time.time()), "ok": ok}))
+    except OSError:
+        pass
+
+
+def run_update(command, received):
+    """Aufgabe des Hintergrundthreads: laden, vorprüfen, an den Root-Helfer übergeben. Fehler enden im Zustand "failed"."""
+    job = command["id"]
+    try:
+        busy = [m for m in MODES.values() if m == "steuern"]
+        if busy:
+            raise ValueError("busy|Eine Fernsteuerung läuft")
+        settings = json.loads((STATE / "agent.json").read_text())
+        context = ssl.create_default_context(cafile=str(STATE / "ca.crt"))
+        context.minimum_version = ssl.TLSVersion.TLSv1_3
+        context.load_cert_chain(STATE / "client.crt", STATE / "client.key")
+        stage = STATE / "update" / job
+        stage.parent.mkdir(mode=0o700, exist_ok=True)
+        for old in stage.parent.iterdir():  # Reste früherer Versuche
+            if old.is_dir():
+                for part in old.iterdir():
+                    part.unlink()
+                old.rmdir()
+        stage.mkdir(mode=0o700)
+        needed = UPDATE_LIMITS["package.tar.gz"] * 3
+        if os.statvfs(STATE).f_bavail * os.statvfs(STATE).f_frsize < needed:
+            raise ValueError("space|Nicht genug freier Speicherplatz")
+        raw = {}
+        for name in UPDATE_FILES:
+            raw[name] = fetch(settings["agent_url"], f"/v1/update/{command['version']}/{name}", UPDATE_LIMITS[name], context)
+            with open(os.open(stage / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as handle:
+                handle.write(raw[name])
+        set_update(state="verifying")
+        if hashlib.sha256(raw["manifest.json"]).hexdigest() != command["manifest_sha256"]:
+            raise ValueError("signature|Das Paket ist nicht das vom Server angekündigte")
+        updater = load_updater()
+        manifest, _ = updater.verify_package(raw["manifest.json"], raw["manifest.sig"], [TRUST_DIR])
+        if manifest["version"] != command["version"]:
+            raise ValueError("invalid|Paketversion entspricht nicht dem Auftrag")
+        updater.check_compatibility(manifest, VERSION, command["server_version"])
+        answer = helper({"action": "agent-update", "job": job, "version": command["version"], "server_version": command["server_version"]})
+        if answer.get("ok") is not True:
+            raise ValueError("failed|" + str(answer.get("error", "Übergabe an den Updatehelfer fehlgeschlagen")))
+        set_update(state="installing")  # ab hier schreibt der Updater den Zustand in seine Statusdatei
+    except ValueError as error:
+        code, _, message = str(error).partition("|")
+        set_update(state="failed", error=message or code, code=code if message else "failed")
+    except Exception as error:  # noqa: BLE001 - Rückmeldung statt stillem Thread-Ende (UpdateError des Updaters, OSError, ...)
+        code = getattr(error, "code", "failed")
+        set_update(state="failed", error=str(error)[:200], code=code if re.fullmatch(r"[a-z][a-z0-9-]{0,39}", str(code)) else "failed")
+
+
+def start_update(command, received):
+    """Auftrag vom Server annehmen. Gibt nichts zurück: der Zustand läuft über die Meldungen (update)."""
+    job, version, digest, server = command.get("id"), command.get("version"), command.get("manifest_sha256"), command.get("server_version")
+    if not (isinstance(job, str) and re.fullmatch(r"[0-9a-f]{32}", job) and isinstance(version, str) and VERSION_PATTERN.fullmatch(version)
+            and isinstance(digest, str) and re.fullmatch(r"[0-9a-f]{64}", digest) and isinstance(server, str) and VERSION_PATTERN.fullmatch(server)):
+        return
+    if not remember(job):
+        return
+    if "agent-update" not in capabilities():
+        set_update(job=job, state="failed", version=version, error="Aktualisierung nicht möglich (Updatehelfer fehlt)", code="unsupported")
+        return
+    with UPDATE_LOCK:
+        if UPDATE.get("state") in ("downloading", "verifying", "installing"):
+            return  # läuft schon: derselbe Auftrag wird nicht doppelt gestartet
+        UPDATE.clear()
+        UPDATE.update(job=job, state="downloading", version=version, error="", code="")
+    threading.Thread(target=run_update, args=({"id": job, "version": version, "manifest_sha256": digest, "server_version": server}, received),
+                     daemon=True, name="agent-update").start()
+
+
+def start_restore(command):
+    job = command.get("id")
+    if not (isinstance(job, str) and re.fullmatch(r"[0-9a-f]{32}", job)) or not remember(job):
+        return
+    with UPDATE_LOCK:
+        UPDATE.clear()
+        UPDATE.update(job=job, state="rollback", version="", error="", code="")
+    answer = helper({"action": "agent-restore", "job": job})
+    if answer.get("ok") is not True:
+        set_update(state="failed", error=str(answer.get("error", "Wiederherstellung nicht möglich"))[:200], code="failed")
+
+
 def beat(result=None, wait=0):
     settings = json.loads((STATE / "agent.json").read_text())
     context = ssl.create_default_context(cafile=str(STATE / "ca.crt"))
@@ -466,9 +623,13 @@ def beat(result=None, wait=0):
     events = LINK.pending_events() if LINK else []
     if events:
         body["events"] = events
+    progress = update_report()
+    if progress:
+        body["update"] = progress
     status, answer = post(settings["agent_url"], "/v1/heartbeat", body, context)
     if status != 200:
         raise ValueError(answer.get("error") or f"HTTP {status}")
+    write_health()
     if events:
         LINK.delivered(len(events))  # erst nach der Annahme: ein Fehlversuch behält sie für den nächsten
         for event in events:

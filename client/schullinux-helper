@@ -7,7 +7,7 @@ Domainliste und Schulnetze (nur private) prüft schullinux-internet selbst.
 Leistungsaktionen (0.12.0): logout, reboot, shutdown. Der Aufrufer nennt nur den Aktionsnamen; jede
 weitere Angabe, jeder andere Name und jede andere Form der Anfrage wird abgelehnt.
 """
-import json, subprocess, sys
+import json, os, re, subprocess, sys
 
 INTERNET = "/usr/local/libexec/schullinux-internet"
 ACTIONS = {"internet-status": "status", "internet-lock": "on", "internet-unlock": "off"}
@@ -20,6 +20,12 @@ POWER_DELAY = "5s"
 POWER_UNIT = "schullinux-power"
 POWER = {"reboot": "reboot", "shutdown": "poweroff"}
 LEVELS = {"logout", *POWER}
+# Agent-Updates (docs/AGENT_UPDATE.md): Der Helfer startet nur den festen Updater als eigene Systemeinheit. Pakete, Pfade und
+# Befehle gibt es hier nicht; der Updater prüft das Paket selbst vollständig (Signatur, Manifest, Kompatibilität).
+UPDATER = "/usr/local/libexec/schullinux-updater"
+UPDATE_UNIT = "schullinux-agent-update"
+JOB_ID = re.compile(r"[0-9a-f]{32}")
+VERSION = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
 
 
@@ -53,10 +59,34 @@ def power(action):
     return {"ok": True, "executed": True}
 
 
+def start_updater(*args):
+    """Der Updater läuft als eigene Einheit: Er überlebt den Neustart des Agenten, der ihn auslöst. Eine Einheit mit festem
+    Namen erlaubt höchstens ein laufendes Update."""
+    if not os.path.isfile(UPDATER):
+        return {"ok": False, "error": "Updater nicht installiert", "code": "unsupported", "executed": False}
+    try:
+        done = run([SYSTEMD_RUN, "--quiet", "--no-block", "--collect", f"--unit={UPDATE_UNIT}", UPDATER, *args], 20)
+    except (OSError, subprocess.SubprocessError):
+        return {"ok": False, "error": "Updater nicht startbar", "code": "failed", "executed": False}
+    if done.returncode != 0:
+        return {"ok": False, "error": "Nicht gestartet (läuft bereits ein Update?)", "code": "busy", "executed": False}
+    return {"ok": True, "executed": True}
+
+
 def handle(line):
     try:
         request = json.loads(line)
         name = request["action"]
+        if name == "agent-update":
+            if set(request) != {"action", "job", "version", "server_version"} or not (isinstance(request["job"], str) and JOB_ID.fullmatch(request["job"])
+                    and isinstance(request["version"], str) and VERSION.fullmatch(request["version"])
+                    and isinstance(request["server_version"], str) and VERSION.fullmatch(request["server_version"])):
+                raise KeyError(name)
+            return start_updater("apply", request["job"], request["version"], request["server_version"])
+        if name == "agent-restore":
+            if set(request) != {"action", "job"} or not (isinstance(request["job"], str) and JOB_ID.fullmatch(request["job"])):
+                raise KeyError(name)
+            return start_updater("restore", request["job"])
         if isinstance(name, str) and name in LEVELS:
             # Genau {"action": Name}: andere Schlüssel sind kein Teil des Vertrags.
             if len(request) != 1:

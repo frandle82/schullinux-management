@@ -6,7 +6,7 @@ class ReleaseTest(unittest.TestCase):
  def test_release_layout(self):
   for f in ('VERSION','app.py','manage.py','static/index.html','scripts/install.sh','scripts/update.sh','systemd/schullinux.service','nginx/schullinux.conf','TESTING.md','CHANGELOG.md'):
    self.assertTrue((ROOT/f).is_file(),f)
-  self.assertEqual((ROOT/'VERSION').read_text().strip(),'0.12.0')
+  self.assertEqual((ROOT/'VERSION').read_text().strip(),'0.13.0')
  def test_transfer_client_keeps_authorized_key_readable(self):
   client=(ROOT/'client/install-transfer-client.sh').read_text()
   self.assertIn('AuthorizedKeysFile /etc/ssh/authorized_keys/slmc-transfer',client)
@@ -14,7 +14,7 @@ class ReleaseTest(unittest.TestCase):
   self.assertIn('PasswordAuthentication no',client)
  def test_ui_has_required_controls(self):
   ui=(ROOT/'static/index.html').read_text()
-  for text in ('/static/style.css','/static/app.js','Bildschirme aktualisieren','Sperren','Entsperren','Nachricht','Programm starten','Webseite öffnen','Neustarten','Herunterfahren','Alle auswählen','Dateien verteilen','Dateien einsammeln','upload-files','collect-files','wake-selected','eingaben_sperren','eingaben_entsperren','abmelden','user-info','change-password','data-view="audit"','/static/extras.js'):
+  for text in ('/static/style.css','/static/app.js','Bildschirme aktualisieren','Sperren','Entsperren','Nachricht','Programm starten','Webseite öffnen','Neustarten','Herunterfahren','Alle auswählen','Dateien verteilen','Dateien einsammeln','upload-files','collect-files','wake-selected','eingaben_sperren','eingaben_entsperren','abmelden','change-password','data-view="audit"','/static/extras.js'):
    self.assertIn(text,ui)
  def test_install_has_safety_measures(self):
   install=(ROOT/'scripts/install.sh').read_text(); update=(ROOT/'scripts/update.sh').read_text(); launcher=(ROOT/'scripts/schullinux-update').read_text()

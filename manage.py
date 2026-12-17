@@ -3,8 +3,8 @@
 import argparse, getpass, os, sqlite3,threading
 from pathlib import Path
 os.environ.setdefault("SCHULLINUX_DATA_DIR", "/var/lib/schullinux")
-import agent_server
-from app import DATA, con, init_db, make_app_server, now, password_hash,watch_exams
+import agent_server, agent_update
+from app import DATA, VERSION, con, init_db, make_app_server, now, password_hash,watch_exams
 
 def compatibility_check():
     app_dir=Path(os.getenv("SCHULLINUX_APP_DIR","/opt/schullinux")); data_dir=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux"))
@@ -30,5 +30,7 @@ elif args.cmd=="create-admin":
 elif args.cmd=="serve":
  init_db()
  agent_server.start(DATA,con)
+ with con() as c:agent_update.scan(c,VERSION)
+ agent_update.watch(con,VERSION)
  threading.Thread(target=watch_exams,daemon=True).start()
  make_app_server(args.bind,args.port).serve_forever()

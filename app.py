@@ -12,11 +12,12 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
-import agent_server
+import agent_server, agent_update
 
-VERSION="0.12.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.13.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
+agent_server.SERVER_VERSION=VERSION
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None),
 # Aus dem Veyon-4.11.7-Quellcode belegt (ScreenLockFeaturePlugin.cpp:28, UserSessionControlPlugin.cpp:23); Wirkung von Eingabesperre und Abmelden über die WebAPI ist noch im Pilot zu bestätigen.
 "eingaben_sperren":("e4a77879-e544-4fec-bc18-e534f33b934c",True,{}),"eingaben_entsperren":("e4a77879-e544-4fec-bc18-e534f33b934c",False,{}),"abmelden":("7311d43d-ab53-439e-a03a-8cb25f7ed526",True,{})}
@@ -850,6 +851,77 @@ def run_action(u,d):
   with ThreadPoolExecutor(max_workers=16) as pool:items.update({r["id"]:r for r in pool.map(lambda x:veyon_item(x,act,d),fallback)})
  results=[items[x["id"]] for x in devices]
  audit(u,act,ids,results);return "200 OK",{"batch":batch,"results":results}
+def update_api(env,start,path,method):
+ """Verwaltung der zentralen Agent-Updates; ausschließlich Administratoren (docs/AGENT_UPDATE.md)."""
+ def names():
+  with con() as c:return {r["id"]:r["name"] for r in c.execute("SELECT id,name FROM devices")}
+ if path=="/api/agent-updates" and method=="GET":
+  protect_read(env,True)
+  with con() as c:
+   rooms={r["id"]:r["name"] for r in c.execute("SELECT id,name FROM rooms")};data=agent_update.overview(c,VERSION,{},rooms)
+  return respond(start,"200 OK",data)
+ if path=="/api/agent-updates/history" and method=="GET":
+  protect_read(env,True)
+  with con() as c:return respond(start,"200 OK",{"history":agent_update.history(c,{r["id"]:r["name"] for r in c.execute("SELECT id,name FROM devices")})})
+ if method!="POST":return None
+ u=protect(env,True);d=body(env)
+ if not isinstance(d,dict):raise ValueError("Anfrage ungültig")
+ if path=="/api/agent-updates/rescan":
+  with con() as c:result=agent_update.scan(c,VERSION,u["username"])
+  audit(u,"agent_paket_pruefen",[],{"devices":len(result["found"]),"errors":len(result["problems"])});return respond(start,"200 OK",result)
+ if path=="/api/agent-updates/approve":
+  version=d.get("version")
+  if not isinstance(version,str) or not agent_update.VERSION.fullmatch(version):raise ValueError("Version ungültig")
+  with con() as c:changed=agent_update.approve(c,version,u["username"])
+  audit(u,"agent_paket_freigeben",[],{"version":version,"devices":0});return respond(start,"200 OK",{"ok":True,"changed":changed})
+ if path=="/api/agent-updates/start":
+  with con() as c:
+   ids=resolve_update_targets(c,d)
+   latest=agent_update.latest_approved(c,VERSION);version=d.get("version") or (latest["version"] if latest else "")
+   if not isinstance(version,str) or not agent_update.VERSION.fullmatch(version):raise ValueError("Keine freigegebene Version vorhanden")
+   not_before=d.get("not_before")
+   if not_before is not None and (type(not_before) is not int):raise ValueError("Zeitpunkt ungültig")
+   c.execute("BEGIN IMMEDIATE")
+   run,created,skipped=agent_update.create_run(c,u["username"],version,"update",ids,not_before=not_before,pilot=d.get("pilot") is True,max_parallel=d.get("max_parallel") or agent_update.DEFAULT_PARALLEL)
+  agent_update.wake()
+  audit(u,"agent_update_start",created,{"version":version,"devices":len(created),"errors":len(skipped)});return respond(start,"200 OK",{"run":run,"created":created,"skipped":skipped,"version":version})
+ if path=="/api/agent-updates/restore":
+  with con() as c:
+   ids=device_ids(d.get("device_ids"));c.execute("BEGIN IMMEDIATE")
+   run,created,skipped=agent_update.create_run(c,u["username"],"","restore",ids,max_parallel=agent_update.DEFAULT_PARALLEL)
+  agent_update.wake();audit(u,"agent_wiederherstellen",created,{"devices":len(created),"errors":len(skipped)});return respond(start,"200 OK",{"run":run,"created":created,"skipped":skipped})
+ if path=="/api/agent-updates/retry":
+  ids=device_ids(d.get("device_ids"))
+  with con() as c:
+   c.execute("BEGIN IMMEDIATE");results=agent_update.retry(c,u["username"],ids)
+  agent_update.wake();created=[x for r in results for x in r[1]]
+  audit(u,"agent_update_wiederholen",created,{"devices":len(created),"errors":0});return respond(start,"200 OK",{"created":created})
+ if path=="/api/agent-updates/cancel":
+  job,run=d.get("job_id"),d.get("run_id")
+  if not (isinstance(job,str) and re.fullmatch(r"[0-9a-f]{32}",job)) and not (isinstance(run,str) and re.fullmatch(r"[0-9a-f]{32}",run)):raise ValueError("Auftrag oder Verteilung angeben")
+  with con() as c:n=agent_update.cancel(c,job if isinstance(job,str) else None,run if isinstance(run,str) and not isinstance(job,str) else None)
+  audit(u,"agent_update_verwerfen",[],{"devices":n,"errors":0});return respond(start,"200 OK",{"cancelled":n})
+ if path in ("/api/agent-updates/release","/api/agent-updates/resume"):
+  run=d.get("run_id")
+  if not isinstance(run,str) or not re.fullmatch(r"[0-9a-f]{32}",run):raise ValueError("Verteilung ungültig")
+  with con() as c:n=agent_update.release_run(c,run)
+  if not n:raise ValueError("Die Verteilung wartet auf keine Freigabe")
+  agent_update.wake();audit(u,"agent_update_freigabe",[],{"devices":0,"errors":0});return respond(start,"200 OK",{"ok":True})
+ return None
+def resolve_update_targets(c,d):
+ """Geräte aus device_ids, room_id oder all_outdated."""
+ if d.get("all_outdated") is True:
+  latest=agent_update.latest_approved(c,VERSION)
+  if not latest:raise ValueError("Keine freigegebene Version vorhanden")
+  ids=[r["device_id"] for r in c.execute("SELECT a.device_id,a.version FROM agents a JOIN devices dv ON dv.id=a.device_id WHERE dv.enabled=1 AND a.status='active'") if agent_update.vtuple(r["version"])<agent_update.vtuple(latest["version"])]
+  if not ids:raise ValueError("Es gibt keine veralteten Geräte")
+  return ids
+ if d.get("room_id") is not None:
+  if type(d["room_id"]) is not int:raise ValueError("Raum ungültig")
+  ids=[r["id"] for r in c.execute("SELECT id FROM devices WHERE room_id=? AND enabled=1",(d["room_id"],))]
+  if not ids:raise ValueError("Der Raum enthält keine aktiven Geräte")
+  return ids
+ return device_ids(d.get("device_ids"))
 def api(env,start):
  path=env["PATH_INFO"]; method=env["REQUEST_METHOD"]
  if path=="/api/health":return respond(start,"200 OK",{"status":"ok","version":VERSION})
@@ -894,6 +966,9 @@ def api(env,start):
     c.execute("UPDATE users SET password=? WHERE id=?",(password_hash(new),u["id"]));c.execute("DELETE FROM sessions WHERE user_id=?",(u["id"],));c.execute("INSERT INTO sessions VALUES(?,?,?,?)",(token,u["id"],csrf,int(time.time())+TTL));agent_server.live_end(c,"username=?",(u["username"],))
   agent_server.notify()
   audit(u,"eigenes_passwort",[u["id"]],{"sessions_renewed":True});return respond(start,"200 OK",{"ok":True,"csrf":csrf},[("Set-Cookie",session_cookie(token))])
+ if path.startswith("/api/agent-updates"):
+  r=update_api(env,start,path,method)
+  if r is not None:return r
  if path=="/api/agents/enroll" and method=="POST":
   # Ohne Sitzung: der Einmal-Token ist die Berechtigung.
   settings=agent_server.config()

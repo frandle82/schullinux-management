@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent 0.6.0 und Root-Helfer: Aufträge, Prüfung, Frist, Wiederholung, Rückmeldung, Notfallfreigabe. Ohne Root, X11 und Veyon."""
+"""Agent 0.7.0 und Root-Helfer: Aufträge, Prüfung, Frist, Wiederholung, Rückmeldung, Notfallfreigabe. Ohne Root, X11 und Veyon."""
 import json, os, socket, subprocess, sys, tempfile, threading, time, types, unittest
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -62,7 +62,7 @@ class AgentCase(unittest.TestCase):
 
 class VersionAndCapabilityTest(AgentCase):
     def test_version_and_protocol(self):
-        self.assertEqual((agent.VERSION, agent.PROTOCOL), ('0.6.0', 1))
+        self.assertEqual((agent.VERSION, agent.PROTOCOL), ('0.7.0', 1))
 
     def test_the_agent_needs_no_veyon(self):
         self.assertNotIn('veyon', (ROOT / 'client/schullinux-agent').read_text().lower())
