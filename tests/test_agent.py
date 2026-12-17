@@ -654,6 +654,23 @@ class AgentTest(unittest.TestCase):
             c.execute("UPDATE live_sessions SET offer=NULL WHERE id='z'")
             self.assertEqual([(x['id'], x['mode']) for x in agent_server.pending_commands(c, 1)], [(preview, 'vorschau')])
 
+    def test_live_command_goes_before_internet_lock_and_job_comes_last(self):
+        self.create('a', 1, 'ansehen')
+        with app.con() as c:
+            c.execute("INSERT INTO agents(device_id,certificate_fingerprint,enrolled_at,last_seen_at,capabilities) VALUES(1,'fpx',1,?,?)",
+                      (int(time.time()), '["internet-lock","message"]'))
+            agent_server.request_lock(c, 1, True, ['wikipedia.org'], 'admin')
+            self.assertEqual([x['action'] for x in agent_server.pending_commands(c, 1)], ['live-start'])
+            c.execute("UPDATE live_sessions SET offer=NULL")
+            self.assertEqual([x['action'] for x in agent_server.pending_commands(c, 1)], ['internet-lock'])
+            job = agent_server.create_job(c, 'admin', 'b' * 32, 1, 'message', {'text': 'x', 'sender': 'admin', 'confirm': False})
+        status, answer = agent_server.heartbeat(app.con, 'fpx', {'protocol': 1, 'version': '0.6.0', 'capabilities': ['internet-lock', 'message']})
+        self.assertEqual((status, [x['action'] for x in answer['commands']]), (200, ['internet-lock']))
+        with app.con() as c:
+            c.execute("UPDATE internet_lock_states SET command_id=NULL")
+        status, answer = agent_server.heartbeat(app.con, 'fpx', {'protocol': 1, 'version': '0.6.0', 'capabilities': ['internet-lock', 'message']})
+        self.assertEqual([x['id'] for x in answer['commands']], [job])
+
     def test_waiting_preview_starts_are_capped_but_the_single_view_is_not(self):
         with patch.object(app, 'PREVIEW_WAITS', threading.BoundedSemaphore(1)) as slots:
             slots.acquire()

@@ -6,7 +6,7 @@ class ReleaseTest(unittest.TestCase):
  def test_release_layout(self):
   for f in ('VERSION','app.py','manage.py','static/index.html','scripts/install.sh','scripts/update.sh','systemd/schullinux.service','nginx/schullinux.conf','TESTING.md','CHANGELOG.md'):
    self.assertTrue((ROOT/f).is_file(),f)
-  self.assertEqual((ROOT/'VERSION').read_text().strip(),'0.11.1')
+  self.assertEqual((ROOT/'VERSION').read_text().strip(),'0.12.0')
  def test_transfer_client_keeps_authorized_key_readable(self):
   client=(ROOT/'client/install-transfer-client.sh').read_text()
   self.assertIn('AuthorizedKeysFile /etc/ssh/authorized_keys/slmc-transfer',client)

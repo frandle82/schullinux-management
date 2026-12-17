@@ -3,17 +3,66 @@
 
 Eine JSON-Zeile rein, eine raus. Feste Befehlsliste; keine Pfade oder Befehle vom Aufrufer.
 Domainliste und Schulnetze (nur private) prüft schullinux-internet selbst.
+
+Leistungsaktionen (0.12.0): logout, reboot, shutdown. Der Aufrufer nennt nur den Aktionsnamen; jede
+weitere Angabe, jeder andere Name und jede andere Form der Anfrage wird abgelehnt.
 """
 import json, subprocess, sys
 
 INTERNET = "/usr/local/libexec/schullinux-internet"
 ACTIONS = {"internet-status": "status", "internet-lock": "on", "internet-unlock": "off"}
+STUDENT = "schueler"
+LOGINCTL, SYSTEMD_RUN, SYSTEMCTL = "/usr/bin/loginctl", "/usr/bin/systemd-run", "/usr/bin/systemctl"
+# Neustart und Herunterfahren laufen als vorübergehende Zeitschaltung von systemd, nicht als Kindprozess dieses
+# Dienstes: dessen Prozessgruppe endet mit der Antwort. Die Verzögerung lässt dem Agenten Zeit, die Rückmeldung
+# beim Server abzuliefern. Der feste Name erlaubt höchstens eine ausstehende Leistungsaktion.
+POWER_DELAY = "5s"
+POWER_UNIT = "schullinux-power"
+POWER = {"reboot": "reboot", "shutdown": "poweroff"}
+LEVELS = {"logout", *POWER}
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
+
+
+def run(args, timeout):
+    return subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          timeout=timeout, env=ENV)
+
+
+def logout():
+    """Beendet die Sitzung des Schülerkontos. Der Kontoname ist fest; es gibt keine Angabe vom Aufrufer."""
+    try:
+        if run([LOGINCTL, "show-user", STUDENT], 15).returncode != 0:
+            return {"ok": False, "error": "Keine Schülersitzung angemeldet", "code": "no-session", "executed": False}
+        done = run([LOGINCTL, "terminate-user", STUDENT], 30)
+    except (OSError, subprocess.SubprocessError):
+        return {"ok": False, "error": "Abmelden nicht möglich", "code": "failed", "executed": False}
+    if done.returncode != 0:
+        return {"ok": False, "error": "Abmelden fehlgeschlagen", "code": "failed"}
+    return {"ok": True, "executed": True}
+
+
+def power(action):
+    try:
+        done = run([SYSTEMD_RUN, "--quiet", "--no-block", f"--unit={POWER_UNIT}", f"--on-active={POWER_DELAY}",
+                    SYSTEMCTL, POWER[action]], 20)
+    except (OSError, subprocess.SubprocessError):
+        return {"ok": False, "error": "Zeitschaltung nicht möglich", "code": "failed", "executed": False}
+    if done.returncode != 0:
+        # Meist ist bereits eine Leistungsaktion vorgemerkt; es wurde nichts zusätzlich geplant.
+        return {"ok": False, "error": "Nicht geplant (läuft bereits eine Aktion?)", "code": "failed", "executed": False}
+    return {"ok": True, "executed": True}
 
 
 def handle(line):
     try:
         request = json.loads(line)
-        action = ACTIONS[request["action"]]
+        name = request["action"]
+        if isinstance(name, str) and name in LEVELS:
+            # Genau {"action": Name}: andere Schlüssel sind kein Teil des Vertrags.
+            if len(request) != 1:
+                raise KeyError(name)
+            return logout() if name == "logout" else power(name)
+        action = ACTIONS[name]
         data = json.dumps(request["domains"]).encode() if action == "on" else b""
     except (ValueError, KeyError, TypeError, RecursionError):
         return {"ok": False, "error": "Aktion nicht erlaubt"}

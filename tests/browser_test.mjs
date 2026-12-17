@@ -133,17 +133,252 @@ try {
   return {stored,keptWhenFiltered,restored,marked,shown,back,cleared,hidden,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
  const cv=central.result?.result?.value;if(!cv||Object.values(cv).some(v=>v!==true))throw Error("Zentrale Geräteauswahl fehlgeschlagen: "+JSON.stringify(cv??central));
  const facts=await evaluate(`(async()=>{const q=s=>document.querySelector(s),id=Number(devices[0].id);q('[data-view=dashboard]').click();render();
-  const labels=[...q('.device-card .facts').querySelectorAll('dt')].map(x=>x.textContent).join()==='Raum,IP,Benutzer,Agent,Internet,Steuerung,Bildstand';
+  const labels=[...q('.device-card .facts').querySelectorAll('dt')].map(x=>x.textContent).join()==='Raum,IP,Benutzer,Agent,Internet,Steuerung,Sperre,Sitzung,Bildstand';
   const value=(dl,k)=>{const i=[...dl.querySelectorAll('dt')].findIndex(x=>x.textContent===k);return dl.querySelectorAll('dd')[i].textContent};
   agents.clear();internetStates.clear();userInfo.clear();previewCache.delete(id);let dl=deviceFacts(devices[0]);
-  const unknown=['Benutzer','Internet','Steuerung','Bildstand'].every(k=>value(dl,k)==='unbekannt');
+  const unknown=['Benutzer','Internet','Steuerung','Sperre','Sitzung','Bildstand'].every(k=>value(dl,k)==='unbekannt');
   agents.set(id,{state:'verbunden',capabilities:['live']});internetStates.set(id,{blocked:true});userInfo.set(id,'schueler');previewCache.set(id,{url:'data:,',at:Date.now()-4000});
   dl=deviceFacts(devices[0]);const known=value(dl,'Benutzer')==='schueler'&&value(dl,'Internet')==='gesperrt'&&value(dl,'Steuerung')==='deaktiviert'&&/^vor [45] Sekunden$/.test(value(dl,'Bildstand'));
   agents.set(id,{state:'getrennt',capabilities:['control']});const detached=value(deviceFacts(devices[0]),'Steuerung')==='unbekannt';
   agents.set(id,{state:'verbunden',capabilities:['control']});const allowed=value(deviceFacts(devices[0]),'Steuerung')==='freigegeben';
+  const rep=(state,report)=>{agents.set(id,{state,capabilities:[],report});const d=deviceFacts(devices[0]);return [value(d,'Sperre'),value(d,'Sitzung')].join('|');};
+  const reports=rep('verbunden',{screen_lock:true,input_lock:false,graphical:true})==='Bildschirm gesperrt|grafische Sitzung vorhanden'&&rep('verbunden',{screen_lock:true,input_lock:true,graphical:false})==='Bildschirm und Eingaben gesperrt|keine'
+   &&rep('verbunden',{screen_lock:false,input_lock:true})==='Eingaben gesperrt|unbekannt'&&rep('verbunden',{screen_lock:false,input_lock:false,graphical:true})==='keine|grafische Sitzung vorhanden'
+   &&rep('verbunden',{user:null})==='unbekannt|unbekannt'&&rep('verbunden',null)==='unbekannt|unbekannt'&&rep('getrennt',{screen_lock:true,graphical:true})==='unbekannt|unbekannt';
+  const marked=q('.device-card .facts').querySelectorAll('dd.unknown').length>=3;
   agents.clear();internetStates.clear();userInfo.clear();previewCache.delete(id);render();
-  return {labels,unknown,known,detached,allowed,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
+  return {labels,unknown,known,detached,allowed,reports,marked,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
  const fv=facts.result?.result?.value;if(!fv||Object.values(fv).some(v=>v!==true))throw Error("Geräteinformationen fehlgeschlagen: "+JSON.stringify(fv??facts));
+ // 0.12: Agent-Aufträge im Dashboard. Server und Zeit sind nachgestellt (api, JOBS), die Statusabfrage wird von Hand beantwortet,
+ // damit jeder Zwischenzustand sichtbar geprüft werden kann. Die Standardwerte (1,5 s und 60 s) werden vor dem Verkürzen geprüft.
+ // Eine Ausnahme im Seitenskript liefert value {} und darf nicht als Erfolg zählen.
+ const must=(name,r)=>{const v=r.result?.result?.value;if(r.result?.exceptionDetails||!v||!Object.keys(v).length||Object.values(v).some(x=>x!==true))throw Error(name+" fehlgeschlagen: "+JSON.stringify(r.result?.exceptionDetails?.exception?.description??v??r));};
+ const jobSetup=await evaluate(`(async()=>{const q=s=>document.querySelector(s);
+  const defaults=JOBS.interval===1500&&JOBS.limit===60000;JOBS.interval=40;JOBS.limit=60000;
+  const J=window.J={q,pause:ms=>new Promise(r=>setTimeout(r,ms)),posts:[],cancels:[],gets:[],waiters:[],puts:[],examList:[],catalog:[],hid:false,hold:null,actionReply:null,jobsReply:null,
+   ctl:{mode:'agent-first',fail:false},realApi:api,evil:'<img src=x onerror="window.__xss=1">',
+   saved:{devices,status,selectedIds,agents,agentsEnabled,userRole,controlMode,appCatalog}};
+  J.until=async(f,ms=10000)=>{for(let i=0;i<ms/20&&!f();i++)await J.pause(20);return !!f()};
+  J.answer=payload=>J.waiters.shift()(payload);J.poll=()=>J.until(()=>J.waiters.length===1);
+  J.rows=()=>[...q('#job-list').children];J.row=id=>q('#job-list [data-id="'+id+'"]');J.label=id=>{const r=J.row(id);return r?r.querySelector('.job-label').textContent:''};
+  J.btn=(id,which)=>[...J.row(id).querySelectorAll('.job-actions button')].find(b=>b.textContent===which);J.shown=b=>!!b&&!b.classList.contains('hidden');
+  J.summary=()=>q('#job-summary').textContent;J.end=()=>{resetJobs();J.waiters.length=0;J.jobsReply=null;J.hold=null;J.posts.length=J.gets.length=J.cancels.length=0;};
+  J.select=ids=>{selectedIds=new Set(ids);renderSelection();};
+  J.send=async(name,fill)=>{q('[data-action='+name+']').click();if(fill){await J.until(()=>q('#action-dialog').open);fill();q('#action-form').requestSubmit();}};
+  Object.defineProperty(document,'hidden',{configurable:true,get:()=>J.hid});
+  api=async(p,o={})=>{
+   if(p==='/api/action'){const b=JSON.parse(o.body);J.posts.push(b);if(J.hold)await J.hold;return J.actionReply(b);}
+   if(p.startsWith('/api/jobs?batch=')){J.gets.push(p);if(J.jobsReply)return J.jobsReply(p);
+    return new Promise((ok,no)=>{J.waiters.push(ok);o.signal&&o.signal.addEventListener('abort',()=>{const i=J.waiters.indexOf(ok);if(i>=0)J.waiters.splice(i,1);no(Object.assign(new Error('abgebrochen'),{name:'AbortError'}));});});}
+   if(/^\\/api\\/jobs\\/.+\\/cancel$/.test(p)){J.cancels.push(p);return {ok:true,status:'cancelled'};}
+   if(p==='/api/exams')return {now:0,exams:J.examList};
+   if(p==='/api/control-mode'){if(J.ctl.fail)throw new Error('Betriebsart nicht lesbar');if(o.method==='PUT'){const b=JSON.parse(o.body);J.puts.push(['mode',b]);J.ctl.mode=b.mode;}return {mode:J.ctl.mode,modes:['agent-first','agent-only','legacy'],agent_enabled:true};}
+   if(p==='/api/app-catalog'){if(J.ctl.fail)throw new Error('Katalog nicht lesbar');if(o.method==='PUT'){const b=JSON.parse(o.body);J.puts.push(['apps',b]);J.catalog=b.apps.map(a=>({...a}));}return {apps:J.catalog};}
+   return J.realApi(p,o);};
+  devices=[1,2,3,4,5].map(i=>({id:2000+i,name:i===1?J.evil:'G'+i,host:'g'+i,enabled:1,room_id:null}));
+  status=new Map(devices.map(d=>[d.id,d.id!==2005]));agentsEnabled=true;controlMode='agent-first';
+  agents=new Map(devices.map(d=>[d.id,{state:'verbunden',capabilities:['message','launch','screen-lock','input-lock'],report:null}]));
+  q('[data-view=dashboard]').click();render();J.select(devices.map(d=>d.id));
+  return {defaults,nav:q('[data-view=steuerung]').classList.contains('admin'),power:['neustarten','herunterfahren'].every(a=>q('[data-action='+a+']').classList.contains('admin')),version:q('.brand small').textContent==='Management Center 0.12.0'};})()`);
+ must("Auftragsansicht, Vorbereitung",jobSetup);
+ // Ergebnisansicht: kein Erfolg vor "success", Zwischenzustände, Wiederholung über Veyon, Ende der Abfrage.
+ const jobsA=await evaluate(`(async()=>{const {q,pause,until,evil}=J,J_=J;
+  const refuse={ok:false,via:null,status:'rejected',code:'agent-unsupported',error:'Der Agent dieses Geräts ist nicht verbunden oder unterstützt diese Aktion nicht'};
+  J.actionReply=b=>b.retry_of?{batch:null,results:[{id:b.device_ids[0],ok:true,via:'veyon',job:b.retry_of}]}
+   :{batch:'b1',results:[{id:2001,ok:null,via:'agent',job:'j1',status:'pending'},{id:2002,ok:null,via:'agent',job:'j2',status:'pending'},{id:2003,ok:null,via:'agent',job:'j3',status:'pending'},{id:2004,...refuse},{id:2005,...refuse}]};
+  await J.send('nachricht',()=>{const t=q('#dialog-fields textarea');t.value=evil+' Hinweis';t.dispatchEvent(new Event('input'));q('#dialog-fields input[type=checkbox]').checked=true;});
+  await J.poll();
+  const early=J.summary()==='Nachricht an 5 Geräte: 3 werden verarbeitet, 1 Gerät offline, 1 Agent nicht verfügbar'&&J.rows().length===5&&J.rows().every(li=>li.dataset.state!=='success')&&!/bestätigt|erfolgreich/.test(J.summary())&&J.label(2001)==='wartet';
+  const body=J.posts[0],sent=body.action==='nachricht'&&body.device_ids.join()==='2001,2002,2003,2004,2005'&&body.text===evil+' Hinweis'&&body.confirm_read===true;
+  const cancels=[2001,2002,2003].every(id=>J.shown(J.btn(id,'Abbrechen')))&&!J.shown(J.btn(2001,'Mit Veyon wiederholen'))&&J.label(2004)==='Agent nicht verfügbar'&&J.label(2005)==='Gerät offline';
+  J.answer({jobs:[{id:'j1',status:'success',completion:null},{id:'j2',status:'delivered'},{id:'j3',status:'pending'}],done:false});await J.poll();
+  const second=J.summary()==='Nachricht an 5 Geräte: 1 bestätigt, 2 werden verarbeitet, 1 Gerät offline, 1 Agent nicht verfügbar'&&J.label(2002)==='zugestellt'&&J.label(2001)==='bestätigt'&&!J.shown(J.btn(2001,'Abbrechen'));
+  J.answer({jobs:[{id:'j1',status:'success'},{id:'j2',status:'running'},{id:'j3',status:'failed',error:'Programm nicht verfügbar '+evil,executed:false}],done:false});await J.poll();
+  const third=J.summary()==='Nachricht an 5 Geräte: 1 bestätigt, 1 angezeigt, wartet auf Bestätigung, 1 Gerät offline, 1 Agent nicht verfügbar, 1 fehlgeschlagen'&&J.label(2002)==='angezeigt, wartet auf Bestätigung'
+   &&J.label(2003)==='fehlgeschlagen'&&J.row(2003).querySelector('.job-detail').textContent==='Programm nicht verfügbar '+evil;
+  const retry=J.btn(2003,'Mit Veyon wiederholen'),onlyFailed=J.shown(retry)&&!J.shown(J.btn(2001,'Mit Veyon wiederholen'))&&!J.shown(J.btn(2002,'Mit Veyon wiederholen'))&&!J.shown(J.btn(2004,'Mit Veyon wiederholen'))&&!J.shown(J.btn(2005,'Mit Veyon wiederholen'))&&q('#job-retry-all').classList.contains('hidden');
+  retry.click();await until(()=>J.label(2003)==='ausgeführt');
+  const rb=J.posts[1],veyon=rb.via==='veyon'&&rb.retry_of==='j3'&&rb.device_ids.join()==='2003'&&rb.text===evil+' Hinweis'&&rb.confirm===undefined&&J.row(2003).dataset.state==='success'&&!J.shown(J.btn(2003,'Mit Veyon wiederholen'));
+  await J.poll();J.answer({jobs:[{id:'j1',status:'success'},{id:'j2',status:'success'}],done:true});await until(()=>J.summary().includes('3 bestätigt'));
+  const getsBefore=J.gets.length;await pause(200);
+  const done=J.summary()==='Nachricht an 5 Geräte: 3 bestätigt, 1 Gerät offline, 1 Agent nicht verfügbar'&&J.waiters.length===0&&J.gets.length===getsBefore&&q('#job-note').textContent==='';
+  const text=window.__xss===undefined&&!q('#job-panel img')&&J.row(2001).querySelector('.job-name').textContent===evil;
+  const live=q('#job-summary').getAttribute('role')==='status'&&q('#job-list').getAttribute('aria-label')==='Ergebnis je Gerät'&&J.btn(2003,'Mit Veyon wiederholen').getAttribute('aria-label').startsWith('Auftrag für G3');
+  J.end();
+  // Ohne Bestätigungswunsch heißt Erfolg "erfolgreich angezeigt"; wartende Aufträge sind einzeln abbrechbar.
+  J.select([2001,2002]);J.actionReply=b=>({batch:'b2',results:[{id:2001,ok:null,via:'agent',job:'j11',status:'pending'},{id:2002,ok:null,via:'agent',job:'j12',status:'pending'}]});
+  await J.send('nachricht',()=>{const t=q('#dialog-fields textarea');t.value='Kurz';t.dispatchEvent(new Event('input'));});await J.poll();
+  J.btn(2002,'Abbrechen').click();await until(()=>J.label(2002)==='abgebrochen');
+  const cancelled=J.cancels.length===1&&J.cancels[0]==='/api/jobs/j12/cancel'&&!J.shown(J.btn(2002,'Abbrechen'))&&J.shown(J.btn(2002,'Mit Veyon wiederholen'))&&J.shown(J.btn(2001,'Abbrechen'))&&J.posts[0].confirm_read===false;
+  await J.poll();J.answer({jobs:[{id:'j11',status:'success'},{id:'j12',status:'cancelled'}],done:true});await until(()=>J.summary().includes('erfolgreich'));
+  const wording=J.summary()==='Nachricht an 2 Geräte: 1 erfolgreich angezeigt, 1 abgebrochen';
+  J.end();
+  return {early,sent,cancels,second,third,onlyFailed,veyon,done,text,live,cancelled,wording};})()`);
+ must("Ergebnisansicht",jobsA);
+ // Statusabfrage: Ende nach 60 s (hier verkürzt), Pause im versteckten Tab, Abbruch bei Abmeldung; Zustände ohne Auftrag (Ablehnung, Veyon, Fehler).
+ const jobsB=await evaluate(`(async()=>{const {q,pause,until}=J;
+  J.select([2001]);J.jobsReply=()=>({jobs:[{id:'j21',status:'pending'}],done:false});J.actionReply=b=>({batch:'b3',results:[{id:2001,ok:null,via:'agent',job:'j21',status:'pending'}]});
+  JOBS.limit=300;await J.send('entsperren');
+  await until(()=>q('#job-note').textContent.includes('Ergebnis noch offen'));
+  const open=J.summary()==='Entsperren an 1 Gerät: 1 wird verarbeitet'&&J.shown(q('#job-recheck'))&&J.label(2001)==='wartet'&&J.posts[0].action==='entsperren'&&J.posts[0].seconds===undefined;
+  const n=J.gets.length;await pause(250);const stopped=J.gets.length===n;
+  q('#job-recheck').click();await until(()=>J.gets.length>n);const again=!J.shown(q('#job-recheck'))&&q('#job-note').textContent.includes('laufend abgefragt');
+  await until(()=>J.shown(q('#job-recheck')));J.end();
+  // versteckter Tab: keine Anfragen, die versteckte Zeit zählt nicht
+  JOBS.limit=1500;J.jobsReply=()=>({jobs:[{id:'j21',status:'pending'}],done:false});await J.send('entsperren');await until(()=>J.gets.length>=2);
+  J.hid=true;document.dispatchEvent(new Event('visibilitychange'));await pause(60);const m=J.gets.length;await pause(1700);
+  const paused=J.gets.length===m&&q('#job-note').textContent.includes('ruht');
+  J.hid=false;document.dispatchEvent(new Event('visibilitychange'));await until(()=>J.gets.length>m);
+  const resumed=J.gets.length>m&&!q('#job-note').textContent.includes('Ergebnis noch offen');
+  await until(()=>J.shown(q('#job-recheck')));const limited=q('#job-note').textContent.includes('Ergebnis noch offen');J.end();
+  // Abmeldung bricht die Abfrage ab
+  JOBS.limit=60000;J.jobsReply=null;await J.send('entsperren');await J.poll();const hung=J.waiters.length===1;resetJobs();await pause(150);const g=J.gets.length;await pause(150);
+  const aborted=hung&&J.waiters.length===0&&J.gets.length===g&&q('#job-panel').classList.contains('hidden')&&jobView===null;J.end();
+  // Ablehnung ohne Auftrag (code), Veyon-Weg, Wiederholung nie ohne Grund
+  J.select([2001,2002,2003]);JOBS.limit=60000;
+  J.actionReply=b=>({batch:null,results:[{id:2001,ok:true,via:'veyon'},{id:2002,ok:false,via:null,status:'rejected',code:'busy',error:'Fernsteuerung läuft'},{id:2003,ok:false,via:null,status:'rejected',code:'exam'}]});
+  q('#lock-text').value='Pause bis 10:15';await J.send('sperren');await until(()=>J.rows().length===3);
+  const rejected=J.summary()==='Bildschirmsperre an 3 Geräte: 1 gesperrt, 2 fehlgeschlagen'&&J.label(2001)==='ausgeführt'&&J.row(2002).querySelector('.job-detail').textContent==='Fernsteuerung läuft'&&J.row(2003).querySelector('.job-detail').textContent.startsWith('Abgelehnt: Das Gerät gehört zu einer laufenden Prüfung')
+   &&J.rows().every(li=>!J.shown(li.querySelector('.job-actions button:last-child')))&&J.waiters.length===0&&J.gets.length===0&&J.posts.at(-1).seconds===900&&J.posts.at(-1).text==='Pause bis 10:15';
+  q('#lock-text').value='';J.actionReply=b=>({batch:'b9',results:b.device_ids.map(id=>({id,ok:null,via:'agent',job:'j9'+id,status:'pending'}))});J.jobsReply=()=>({jobs:[],done:false});
+  q('#input-lock-seconds').value='600';await J.send('eingaben_sperren');await until(()=>J.rows().length===3);const inputSeconds=J.posts.at(-1).seconds===600&&J.posts.at(-1).text===undefined;J.end();
+  // Senden schlägt fehl (Rate-Grenze): Fehlerzustand, kein Erfolg
+  J.actionReply=()=>{throw Object.assign(new Error('Zu viele Anfragen'),{status:429});};await J.send('entsperren');await until(()=>q('#job-summary').classList.contains('error'));
+  const failed=J.summary()==='Entsperren konnte nicht gesendet werden: Zu viele Anfragen'&&q('#status').textContent==='Zu viele Anfragen'&&J.rows().length===0&&!J.shown(q('#job-recheck'));
+  // Antwort ohne Ergebnis wartet nicht ewig: done:true ohne Status gilt als unklar
+  J.actionReply=b=>({batch:'b10',results:[{id:2001,ok:null,via:'agent',job:'j10',status:'pending'}]});J.jobsReply=()=>({jobs:[],done:true});await J.send('entsperren');await until(()=>J.label(2001)==='Ergebnis unklar');
+  const unclear=J.summary().endsWith('1 Ergebnis unklar')&&J.row(2001).querySelector('.job-detail').textContent.includes('nicht automatisch wiederholt');J.end();
+  JOBS.interval=40;JOBS.limit=60000;
+  return {open,stopped,again,paused,resumed,limited,aborted,rejected,inputSeconds,failed,unclear};})()`);
+ must("Statusabfrage",jobsB);
+ // Fallback-Schaltfläche genau im richtigen Zustand, Neustart-Abschluss
+ const jobsC=await evaluate(`(async()=>{const {q,pause,until}=J;
+  const state=async(status,extra)=>{J.select([2001]);J.actionReply=()=>({batch:'bx',results:[{id:2001,ok:null,via:'agent',job:'jx',status:'pending'}]});await J.send('entsperren');await J.poll();J.answer({jobs:[{id:'jx',status,...extra}],done:true});await until(()=>J.label(2001)!=='wartet');const v=J.shown(J.btn(2001,'Mit Veyon wiederholen'));J.end();return v;};
+  const fallback=[await state('failed',{executed:false,error:'x'}),await state('expired',{}),await state('cancelled',{})].every(Boolean)
+   &&![await state('failed',{executed:true,error:'x'}),await state('failed',{error:'x'}),await state('success',{}),await state('unknown',{}),await state('running',{})].some(Boolean);
+  // Neustart: success ist erst der Anfang, die Beobachtung läuft bis zur Rückkehr
+  J.select([2001]);J.actionReply=()=>({batch:'br',results:[{id:2001,ok:null,via:'agent',job:'jr',status:'pending'}]});await J.send('neustarten');
+  await until(()=>q('#critical-dialog').open);q('#critical-form').requestSubmit();await J.poll();
+  J.answer({jobs:[{id:'jr',status:'success',completion:null}],done:true});await J.poll();
+  const first=J.label(2001)==='bestätigt'&&J.row(2001).querySelector('.job-detail').textContent==='Neustart bestätigt, das Gerät wird beobachtet';
+  J.answer({jobs:[{id:'jr',status:'success',completion:'offline'}],done:true});await J.poll();
+  const offline=J.row(2001).querySelector('.job-detail').textContent==='wird neu gestartet, offline'&&J.summary()==='Neustart an 1 Gerät: 1 Neustart bestätigt';
+  J.answer({jobs:[{id:'jr',status:'success',completion:'wieder erreichbar'}],done:true});await until(()=>J.row(2001).querySelector('.job-detail').textContent.includes('wieder erreichbar'));const n=J.gets.length;await pause(150);
+  const back=J.row(2001).querySelector('.job-detail').textContent==='neu gestartet, wieder erreichbar'&&J.waiters.length===0&&J.gets.length===n;J.end();
+  J.actionReply=()=>({batch:'bs',results:[{id:2001,ok:null,via:'agent',job:'js',status:'pending'}]});await J.send('herunterfahren');await until(()=>q('#critical-dialog').open);q('#critical-form').requestSubmit();await J.poll();
+  J.answer({jobs:[{id:'js',status:'success',completion:'abgeschaltet'}],done:true});await until(()=>J.row(2001).querySelector('.job-detail').textContent.includes('abgeschaltet'));
+  const shutdown=J.row(2001).querySelector('.job-detail').textContent==='heruntergefahren, abgeschaltet';await pause(100);const ended=J.waiters.length===0;J.end();
+  return {fallback,first,offline,back,shutdown,ended};})()`);
+ must("Fallback und Neustart-Abschluss",jobsC);
+ // Bestätigungsdialog: Geräteliste, Prüfungshinweis, Doppelklick-Schutz, Ablehnung, Abbruch, Rechte
+ const jobsD=await evaluate(`(async()=>{const {q,pause,until,evil}=J,dlg=q('#critical-dialog');
+  J.select([2001,2002,2003,2004,2005]);J.examList=[{id:'x',title:'Klassenarbeit',status:'running',device_ids:[2002]},{id:'y',title:'Alt',status:'ended',device_ids:[2003]}];
+  J.actionReply=b=>({batch:null,results:b.device_ids.map(id=>({id,ok:true,via:'veyon'}))});
+  q('[data-action=abmelden]').click();await until(()=>dlg.open&&!q('#critical-exam').classList.contains('hidden'));
+  const names=[...q('#critical-list').children].map(li=>li.textContent).join('|')===evil+'|G2|G3|G4|G5';
+  const content=q('#critical-title').textContent==='Benutzer abmelden?'&&q('#critical-warning').textContent.includes('Nicht gespeicherte Arbeit')&&q('#critical-count').textContent==='Betroffen: 5 Geräte'&&!dlg.querySelector('img')&&window.__xss===undefined;
+  const exam=q('#critical-exam').textContent.includes('Klassenarbeit')&&!q('#critical-exam').textContent.includes('Alt')&&!q('#critical-force-row').classList.contains('hidden')&&q('#critical-force').checked===false;
+  const focus=document.activeElement.id==='critical-cancel'&&dlg.getAttribute('aria-labelledby')==='critical-title'&&q('#critical-submit').textContent==='Jetzt abmelden';
+  q('#critical-cancel').click();await pause(50);const cancel=!dlg.open&&J.posts.length===0;
+  // Doppelklick: während die Antwort aussteht, bleibt die Schaltfläche gesperrt und es geht genau eine Anfrage hinaus
+  let release;J.hold=new Promise(r=>{release=r;});q('[data-action=abmelden]').click();await until(()=>dlg.open);
+  const submit=q('#critical-submit');submit.click();submit.click();q('#critical-form').requestSubmit();await pause(60);
+  const once=J.posts.length===1&&submit.disabled&&dlg.open&&J.posts[0].confirm===true&&J.posts[0].force_exam===undefined&&J.posts[0].via===undefined&&J.posts[0].action==='abmelden';
+  q('[data-action=abmelden]').click();const guarded=J.posts.length===1&&q('#status').textContent.includes('wird noch gesendet');
+  release();J.hold=null;await until(()=>!dlg.open&&J.rows().length===5);
+  const sent=J.summary()==='Abmeldung an 5 Geräte: 5 abgemeldet'&&!submit.disabled;J.end();
+  // Ablehnung wegen Prüfung: Administrator kann trotzdem, die Wahl gilt nur für diese Anfrage
+  J.examList=[];J.actionReply=b=>{if(!b.force_exam)throw new Error('Prüfung läuft: Aktion abgelehnt');return {batch:null,results:b.device_ids.map(id=>({id,ok:true,via:'veyon'}))};};
+  q('[data-action=neustarten]').click();await until(()=>dlg.open);await pause(60);const hiddenFirst=q('#critical-force-row').classList.contains('hidden')&&q('#critical-exam').classList.contains('hidden');
+  submit.click();await until(()=>q('#critical-error').textContent!=='');
+  const refused=dlg.open&&q('#critical-error').textContent==='Prüfung läuft: Aktion abgelehnt'&&!q('#critical-force-row').classList.contains('hidden')&&!submit.disabled&&J.posts.length===1&&J.posts[0].force_exam===undefined&&J.rows().length===0;
+  q('#critical-force').click();submit.click();await until(()=>!dlg.open&&J.rows().length===5);
+  const forced=J.posts[1].force_exam===true&&J.posts[1].confirm===true&&J.summary()==='Neustart an 5 Geräte: 5 Neustart bestätigt';J.end();
+  // Rechte: Neustart und Herunterfahren sind Administratoren vorbehalten, Abmelden steht Lehrkräften offen
+  userRole='lehrkraft';J.actionReply=b=>({batch:null,results:[]});await action('herunterfahren');
+  const teacher=!dlg.open&&J.posts.length===0&&q('#status').textContent.includes('Administratoren')&&['neustarten','herunterfahren'].every(a=>q('[data-action='+a+']').classList.contains('admin'));
+  J.examList=[{id:'x',title:'Klassenarbeit',status:'running',device_ids:[2002]}];q('[data-action=abmelden]').click();await until(()=>dlg.open&&!q('#critical-exam').classList.contains('hidden'));
+  const teacherHint=q('#critical-exam').textContent.includes('Nur Administratoren')&&q('#critical-force-row').classList.contains('hidden');dlg.close();userRole='administrator';
+  return {names,content,exam,focus,cancel,once,guarded,sent,hiddenFirst,refused,forced,teacher,teacherHint};})()`);
+ must("Bestätigungsdialog",jobsD);
+ // Escape schließt den Dialog ohne Anfrage (echte Taste)
+ await evaluate(`(async()=>{J.select([2001]);const trigger=J.q('[data-action=abmelden]');trigger.focus();trigger.click();await J.until(()=>J.q('#critical-dialog').open);})()`);
+ for(const type of ["keyDown","keyUp"])await rpc("Input.dispatchKeyEvent",{type,key:"Escape",code:"Escape",windowsVirtualKeyCode:27,nativeVirtualKeyCode:27});
+ await rpc("Page.bringToFront"); // die Taste Escape versteckt in der Browserattrappe den Tab; die späteren Prüfungen brauchen ihn sichtbar
+ const esc=await evaluate(`(async()=>{await J.until(()=>!J.q('#critical-dialog').open);const ok=!J.q('#critical-dialog').open&&J.posts.length===0&&document.activeElement===J.q('[data-action=abmelden]');J.end();return {ok};})()`);
+ if(esc.result?.result?.value?.ok!==true)throw Error("Escape am Bestätigungsdialog fehlgeschlagen: "+JSON.stringify(esc.result?.result?.value??esc));
+ // Programmauswahl aus dem Katalog; Altweg ohne Agent; Hinweise bei leerem oder fehlendem Katalog
+ const jobsE=await evaluate(`(async()=>{const {q,pause,until}=J,dlg=q('#action-dialog');
+  J.catalog=[{id:'firefox',name:'Firefox',enabled:true},{id:'geany',name:'Geany',enabled:false},{id:'thunar',name:'Dateien',enabled:true}];
+  J.actionReply=b=>({batch:'bp',results:b.device_ids.map(id=>({id,ok:null,via:'agent',job:'jp'+id,status:'pending'}))});J.jobsReply=()=>({jobs:[],done:false});
+  J.select([2001,2002]);q('[data-action=programm]').click();await until(()=>dlg.open);
+  const sel=q('#dialog-fields select');const list=!!sel&&[...sel.options].map(o=>o.value).join()==='firefox,thunar'&&!q('#dialog-fields input[type=text]')&&!q('#dialog-fields').textContent.includes('Geany');
+  sel.value='thunar';q('#action-form').requestSubmit();await until(()=>J.posts.length===1);
+  const body=J.posts[0].app==='thunar'&&J.posts[0].application===undefined&&J.posts[0].action==='programm';J.end();
+  agents=new Map();q('[data-action=programm]').click();await until(()=>dlg.open);
+  const legacy=!q('#dialog-fields select')&&q('#dialog-fields input[type=text]').placeholder==='Programm oder Pfad';
+  q('#dialog-fields input').value='notepad';q('#action-form').requestSubmit();await until(()=>J.posts.length===1);const old=J.posts[0].application==='notepad'&&J.posts[0].app===undefined;J.end();
+  agents=new Map([[2001,{state:'verbunden',capabilities:['launch']}],[2002,{state:'verbunden',capabilities:['launch']}]]);controlMode='legacy';
+  q('[data-action=programm]').click();await until(()=>dlg.open);const legacyMode=!q('#dialog-fields select')&&!!q('#dialog-fields input[type=text]');q('#dialog-cancel').click();await pause(30);const closed=!dlg.open&&J.posts.length===0;
+  controlMode='agent-first';J.catalog=J.catalog.map(a=>({...a,enabled:false}));q('[data-action=programm]').click();await until(()=>dlg.open);
+  const none=!q('#dialog-fields select')&&q('#dialog-ok').disabled&&q('#dialog-hint').textContent.includes('kein Programm freigegeben');q('#dialog-cancel').click();await pause(30);
+  J.ctl.fail=true;appCatalog=null;q('[data-action=programm]').click();await until(()=>dlg.open);const failedLoad=q('#dialog-ok').disabled&&q('#dialog-hint').textContent.includes('nicht geladen werden');q('#dialog-cancel').click();await pause(30);J.ctl.fail=false;
+  J.select([2001,2003]);agents.set(2003,{state:'getrennt',capabilities:[]});J.catalog=[{id:'firefox',name:'Firefox',enabled:true}];q('[data-action=programm]').click();await until(()=>dlg.open);
+  const mixed=q('#dialog-hint').textContent.includes('über Veyon')&&!!q('#dialog-fields select');q('#dialog-cancel').click();await pause(30);
+  // Webseite: nur http und https, Hinweis zur Internetsperre
+  q('[data-action=webseite]').click();await until(()=>dlg.open);const u=q('#dialog-fields input');u.value='javascript:alert(1)';const bad=!u.checkValidity();u.value='https://beispiel.schule/seite';const good=u.checkValidity()&&q('#dialog-hint').textContent.includes('Internetsperre');q('#dialog-cancel').click();await pause(30);
+  return {list,body,legacy,old,legacyMode,closed,none,failedLoad,mixed,bad,good};})()`);
+ must("Programmauswahl",jobsE);
+ // Administration: Betriebsart und Programmkatalog
+ const jobsF=await evaluate(`(async()=>{const {q,pause,until}=J;
+  J.catalog=[{id:'firefox',name:'Firefox',enabled:true},{id:'geany',name:'Geany',enabled:false},{id:'thunar',name:'Dateien',enabled:true}];J.puts.length=0;
+  q('[data-view=steuerung]').click();await until(()=>q('#mode-form')&&q('#catalog-form'));
+  const radios=[...q('#mode-form').querySelectorAll('input[type=radio]')],view=q('#page-title').textContent==='Steuerung'&&radios.length===3&&radios[0].checked&&radios.map(r=>r.value).join()==='agent-first,agent-only,legacy'
+   &&q('#steuerung').textContent.includes('weder deinstalliert noch umkonfiguriert')&&radios.every(r=>document.getElementById(r.getAttribute('aria-describedby')).textContent.length>40)&&q('#selection-bar').classList.contains('hidden');
+  radios[2].click();q('#mode-form').requestSubmit();await until(()=>q('#mode-result').textContent.startsWith('Gespeichert'));
+  const mode=J.puts[0][0]==='mode'&&J.puts[0][1].mode==='legacy'&&controlMode==='legacy'&&q('#mode-result').textContent.includes('Nur Veyon');
+  const rows=[...q('#catalog-form').querySelectorAll('.catalog-row')],catalogRows=rows.length===3&&rows[1].querySelector('input[type=checkbox]').checked===false&&rows[0].querySelector('.catalog-id').textContent==='firefox';
+  rows[0].querySelector('input[type=checkbox]').click();const name=rows[1].querySelector('.catalog-name input');name.value='Texteditor';name.dispatchEvent(new Event('input'));rows[1].querySelector('input[type=checkbox]').click();
+  q('#catalog-form').requestSubmit();await until(()=>q('#catalog-result').textContent.startsWith('Gespeichert'));
+  const put=J.puts[1][1].apps,saved=put.length===3&&put[0].enabled===false&&put[1].name==='Texteditor'&&put[1].enabled===true&&put[1].id==='geany'&&q('#catalog-result').textContent==='Gespeichert: 2 von 3 Programmen aktiv.';
+  // Fehler und Laden: eigener Zustand mit Meldung statt leerer Fläche
+  J.ctl.fail=true;q('[data-view=dashboard]').click();q('[data-view=steuerung]').click();const loading=!!q('#mode-box .state.loading');await until(()=>q('#mode-box .state.error'));
+  const error=loading&&q('#mode-box .state.error').getAttribute('role')==='alert'&&q('#catalog-box .state.error').textContent.length>5;J.ctl.fail=false;
+  J.ctl.mode='agent-only';q('[data-view=dashboard]').click();q('[data-view=steuerung]').click();await until(()=>q('#mode-form'));const reload=q('#mode-form input:checked').value==='agent-only';
+  q('[data-view=dashboard]').click();
+  return {view,mode,catalogRows,saved,error,reload};})()`);
+ must("Steuerung (Betriebsart, Katalog)",jobsF);
+ // Layout: kein Überlauf bei 390 und 768 px, Ziele mindestens 44 px, Dialoge im Fenster
+ await evaluate(`(async()=>{const {q,pause,until}=J,long='W'.repeat(120);
+  devices=Array.from({length:25},(_,i)=>({id:3000+i,name:i%3===0?long:'Gerät '+i,host:'x'+i,enabled:1,room_id:null}));status=new Map(devices.map(d=>[d.id,true]));
+  agents=new Map(devices.map(d=>[d.id,{state:'verbunden',capabilities:['message'],report:null}]));controlMode='agent-first';render();J.select(devices.map(d=>d.id));
+  J.actionReply=b=>({batch:'bl',results:b.device_ids.map((id,i)=>i%5===0?{id,ok:null,via:'agent',job:'l'+id,status:'pending'}:i%5===1?{id,ok:false,via:null,status:'rejected',code:'busy',error:long+' '+long}:{id,ok:null,via:'agent',job:'l'+id,status:'pending'})});
+  J.jobsReply=()=>({jobs:devices.map((d,i)=>({id:'l'+d.id,status:['failed','expired','cancelled','unknown','running'][i%5],executed:false,error:i%2?long:''})),done:false});
+  await J.send('nachricht',()=>{const t=q('#dialog-fields textarea');t.value=long;t.dispatchEvent(new Event('input'));});await until(()=>J.rows().length===25&&J.label(3002)!=='wartet');
+  J.jobsReply=()=>new Promise(()=>{});})()`);
+ const viewport2=(width,height,touch)=>rpc("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:touch}).then(()=>rpc("Emulation.setTouchEmulationEnabled",{enabled:touch}));
+ const layout=expr=>evaluate(`(async()=>{const {q,pause,until}=J;const fits=()=>document.documentElement.scrollWidth<=innerWidth+1;const target=sel=>[...document.querySelectorAll(sel)].filter(b=>b.getClientRects().length).every(b=>b.getBoundingClientRect().height>=43.5);${expr}})()`);
+ for(const [width,height,touch] of [[390,800,true],[768,1024,true],[1024,768,true],[1280,900,false]]){
+  await viewport2(width,height,touch);
+  const lv=await layout(`
+   q('[data-view=dashboard]').click();await pause(100);const panel=q('#job-panel').getBoundingClientRect(),list=q('#job-list').getBoundingClientRect();
+   const out={panel:fits()&&panel.right<=innerWidth+1&&list.right<=innerWidth+1&&q('#job-list').scrollWidth<=q('#job-list').clientWidth+1,limits:q('.lock-limits').getBoundingClientRect().right<=innerWidth+1};
+   if(${touch}){out.targets=target('#job-panel button')&&target('.actionbar button')&&target('.lock-limits select');}
+   q('[data-action=abmelden]').click();await until(()=>q('#critical-dialog').open);const d=q('#critical-dialog').getBoundingClientRect();
+   out.dialog=fits()&&d.left>=-1&&d.right<=innerWidth+1&&d.top>=-1&&d.bottom<=innerHeight+1&&q('#critical-list').scrollHeight>q('#critical-list').clientHeight&&q('#critical-list').scrollWidth<=q('#critical-list').clientWidth+1;
+   if(${touch})out.dialogTargets=target('#critical-dialog button')&&target('#critical-dialog .check-row');
+   q('#critical-cancel').click();await pause(30);
+   q('[data-action=nachricht]').click();await until(()=>q('#action-dialog').open);const a=q('#action-dialog').getBoundingClientRect();out.action=fits()&&a.right<=innerWidth+1&&(${touch}?target('#action-dialog button,#action-dialog textarea'):true);q('#dialog-cancel').click();await pause(30);
+   q('[data-view=steuerung]').click();await until(()=>q('#catalog-form'));out.steuerung=fits()&&q('#catalog-form').getBoundingClientRect().right<=innerWidth+1&&(${touch}?target('#steuerung button')&&target('#steuerung .check-row')&&target('#steuerung .choice'):true);
+   q('[data-view=dashboard]').click();return out;`);
+  must("Layout bei "+width+" px",lv);
+ }
+ await viewport2(390,800,false);
+ // Aufräumen: nachgestellte Teile entfernen, den echten Stand wiederherstellen
+ const jobsEnd=await evaluate(`(async()=>{const {q,saved}=J;J.end();api=J.realApi;delete document.hidden;JOBS.interval=1500;JOBS.limit=60000;
+  ({devices,status,selectedIds,agents,agentsEnabled,userRole,controlMode,appCatalog}=saved);q('[data-view=dashboard]').click();render();renderSelection();delete window.J;
+  return {clean:window.__xss===undefined&&typeof document.hidden==='boolean'&&devices.length>0};})()`);
+ if(jobsEnd.result?.result?.value?.clean!==true)throw Error("Aufräumen nach den Auftragstests fehlgeschlagen: "+JSON.stringify(jobsEnd.result?.result?.value??jobsEnd));
  const ipad=await evaluate(`(async()=>{const q=s=>document.querySelector(s),pause=ms=>new Promise(r=>setTimeout(r,ms)),d=devices[0];q('[data-view=dashboard]').click();
   const dialog=q('#live-dialog'),real=dialog.requestFullscreen;agents.clear();openLive(d);await pause(100);
   dialog.requestFullscreen=()=>Promise.reject(new TypeError('nicht erlaubt'));q('#live-fullscreen').click();await pause(100);const fallback=dialog.classList.contains('pseudo-fullscreen')&&q('#live-fullscreen').getAttribute('aria-pressed')==='true';
@@ -166,7 +401,8 @@ try {
  const viewport=(width,height,touch=false)=>send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:touch}).then(()=>send("Emulation.setTouchEmulationEnabled",{enabled:touch}));
  const check=async(name,expression)=>{const r=await evaluate(`(async()=>{const q=s=>document.querySelector(s),{pause,until,live,active,reset,posts}=T;${expression}})()`),v=r.result?.result?.value;
   if(!v||Object.values(v).some(x=>x!==true))throw Error(name+" fehlgeschlagen: "+JSON.stringify(v??r.result?.exceptionDetails??r));};
- await send("Runtime.enable");await viewport(1280,1400);
+ await send("Runtime.enable");await viewport(1280,1800); // Karten sind mit Sperre und Sitzung höher; alle zwölf Vorschaukarten müssen im Fenster liegen
+ 
  await evaluate(`(()=>{const q=s=>document.querySelector(s),pause=ms=>new Promise(r=>setTimeout(r,ms));
   const canvas=document.createElement('canvas');canvas.width=480;canvas.height=270;let n=0;setInterval(()=>{const g=canvas.getContext('2d');g.fillStyle=n++%2?'#246':'#468';g.fillRect(0,0,480,270);},200);
   const png=new Blob([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='),c=>c.charCodeAt(0))],{type:'image/png'});
@@ -484,9 +720,9 @@ try {
  await viewport(1280,900);
  await run(`q('#live-dialog').close();await pause(200);resetPreviews();await pause(300);api=C.before.api;window.RTCPeerConnection=C.before.pc;`);
 
- await check("Abmelden",`reset();await until(()=>live().length===4);const mark=T.log.length;q('#logout').click();await pause(1500);
+ await check("Abmelden",`reset();await until(()=>live().length===4);const mark=T.log.length;const rj=resetJobs;let resets=0;resetJobs=()=>{resets++;rj()};q('#logout').click();await pause(1500);
   const after=T.log.slice(mark).map(x=>x[0]).join()==='delete,delete,delete,delete,logout';
-  return {after,none:T.active.size===0&&!q('video[aria-label^="Live-Bild von"]')};`);
+  return {after,none:T.active.size===0&&!q('video[aria-label^="Live-Bild von"]'),jobsReset:resets===1&&jobView===null&&userRole===''};`);
  if(thrown.length)throw Error("Unbehandelte Ausnahmen: "+JSON.stringify(thrown));
  ws.close(); finished=true; console.log("Echter Browser-Test erfolgreich.");
 } catch(e) { console.error("Browser-Test fehlgeschlagen: "+(e?.message||e)); await diagnose(String(e?.message||e)); process.exitCode=1; } finally { finished=true; clearTimeout(watchdog); await stopChrome(); }

@@ -1,0 +1,21 @@
+#!/bin/bash
+# Notfallfreigabe: hebt Bildschirm- und Eingabesperren auf allen angemeldeten Schuelersitzungen dieses Clients auf.
+# Aufruf als root auf dem Client (z. B. per SSH oder am Anmeldebildschirm ueber die Textkonsole): schullinux-unlock
+# Der Sitzungs-Agent prueft /run/schullinux-unlock jede Sekunde. Er reagiert nur auf eine neue Datei von root
+# (neuer Inode oder neue Zeit), eine alte Datei sperrt also spaetere Sperren nicht. Es werden keine Daten geloescht.
+set -Eeuo pipefail
+umask 022
+mode=${SCHULLINUX_TEST_MODE:-0}
+[[ $EUID == 0 || $mode == 1 ]] || { echo 'Als root ausfuehren' >&2; exit 1; }
+target=/run/schullinux-unlock
+# Nur der Test darf den Zielpfad aendern, nie ein Aufruf mit uebernommener Umgebung (sudo -E).
+[[ $mode == 1 && -n ${SCHULLINUX_UNLOCK_FILE:-} ]] && target=$SCHULLINUX_UNLOCK_FILE
+[[ ! -d $target || -L $target ]] || { echo "$target ist ein Verzeichnis" >&2; exit 1; }
+# Neue Datei im selben Verzeichnis, dann atomar an die Stelle der alten: ein Symlink an dieser Stelle wird ersetzt, nie verfolgt.
+tmp=$(mktemp "$(dirname "$target")/.schullinux-unlock.XXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+printf '%s\n' "$$" >"$tmp"
+chmod 644 "$tmp"
+mv -f -- "$tmp" "$target"
+trap - EXIT
+echo 'Notfallfreigabe ausgeloest. Die Sperren enden innerhalb einer Sekunde.'
