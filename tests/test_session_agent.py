@@ -68,6 +68,50 @@ def fake_gi():
     return {'gi': gi, 'gi.repository': repository}
 
 
+class ScreenshotAppSinkTest(unittest.TestCase):
+    """Screenshot: PyGObject kennt try_pull_sample nur mit GstApp; das Signal funktioniert immer (Fehler in 0.13.0)."""
+
+    def streams(self, sink):
+        Gst = types.SimpleNamespace(SECOND=10 ** 9, State=types.SimpleNamespace(PLAYING=1, NULL=0), MapFlags=types.SimpleNamespace(READ=1),
+                                    ElementFactory=types.SimpleNamespace(find=lambda name: True),
+                                    parse_launch=lambda text: types.SimpleNamespace(set_state=lambda state: None, get_by_name=lambda name: sink))
+        streams = session.Streams.__new__(session.Streams)
+        streams.Gst = Gst
+        return streams
+
+    def sink(self, data=b'\xff\xd8\xffjpeg'):
+        class Buffer:
+            def map(self, flags):
+                return True, types.SimpleNamespace(data=data)
+
+            def unmap(self, info):
+                pass
+        sample = types.SimpleNamespace(get_buffer=lambda: Buffer())
+        calls = []
+
+        class Sink:  # absichtlich ohne try_pull_sample
+            def emit(self, name, timeout):
+                calls.append((name, timeout))
+                return sample
+        sink = Sink()
+        sink.calls = calls
+        return sink
+
+    def test_picture_through_signal_without_gstapp_method(self):
+        sink = self.sink()
+        answer = self.streams(sink).snapshot({'format': 'jpeg', 'width': 1280})
+        self.assertTrue(answer['ok'], answer)
+        self.assertEqual(sink.calls, [('try-pull-sample', 5 * 10 ** 9)])
+
+    def test_capture_error_does_not_break_the_agent_connection(self):
+        class Broken:
+            def snapshot(self, request):
+                raise AttributeError('kaputt')
+        with patch.object(session, 'log', lambda text: None):
+            answer = session.handle({'op': 'screenshot', 'id': 'a' * 32, 'format': 'jpeg', 'width': 1280}, Broken())
+        self.assertFalse(answer['ok'])
+
+
 class StreamsTest(unittest.TestCase):
     def setUp(self):
         self.notice = []

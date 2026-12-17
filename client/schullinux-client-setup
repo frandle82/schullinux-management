@@ -239,7 +239,7 @@ def main():
     say("Serveridentität überprüfen", True)
     url = f"https://{server if ':' not in server else '[' + server + ']'}:{args.port}"
     since = int(time.time())
-    if already:
+    if args.migrate:
         say("Registrierung", True, "vorhanden, Gerätezertifikat bleibt unverändert")
         data = {}  # keine Schlüssel oder Schalter aus einer vom Agenten-Konto beschreibbaren Datei (siehe extras)
     else:
@@ -252,15 +252,16 @@ def main():
         handle.write(pem)
         handle.flush()
         features = data.get("features") if isinstance(data.get("features"), dict) else {}
-        if args.migrate or already:
+        if args.migrate:
             features = {**{k: True for k in ("screen", "files", "internet", "maintenance", "auto_update")}, **features, "control": None}
-        if not install_feature_scripts(features, data, url, handle.name, args.migrate or already):
+        if not install_feature_scripts(features, data, url, handle.name, args.migrate):
             return 1
     alive = wait_for_agent(since)
     say("Agent meldet sich beim Server", alive, "" if alive else "Keine erfolgreiche Meldung innerhalb von 90 Sekunden: journalctl -u schullinux-agent")
     print()
     if all(ok for _, ok in results):
-        print("Registrierung erfolgreich." if not (args.migrate or already) else "Übernahme erfolgreich.")
+        print("Übernahme erfolgreich." if args.migrate else "Registrierung erfolgreich.")
+        print("Hinweis: Der Schüler muss sich am Client einmal ab- und wieder anmelden (neuer Sitzungs-Agent).")
         return 0
     print("Einrichtung unvollständig: siehe die mit FEHLER markierten Schritte.", file=sys.stderr)
     return 2

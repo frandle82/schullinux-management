@@ -673,7 +673,8 @@ class Streams:
                                     f"{self.SNAPSHOT_FORMATS[fmt]} ! appsink name=out max-buffers=1 sync=false")
         try:
             pipeline.set_state(Gst.State.PLAYING)
-            sample = pipeline.get_by_name("out").try_pull_sample(5 * Gst.SECOND)
+            # Das Signal braucht keine GstApp-Typbibliothek; die Methode try_pull_sample fehlt ohne sie in PyGObject.
+            sample = pipeline.get_by_name("out").emit("try-pull-sample", 5 * Gst.SECOND)
             if sample is None:
                 return answer_of(False, "Kein Bild erhalten", "failed", True)
             buffer = sample.get_buffer()
@@ -1364,7 +1365,11 @@ def handle(request, streams):
         job = request.get("id")
         if not isinstance(job, str) or not ID_PATTERN.fullmatch(job):
             return answer_of(False, "Aktion nicht erlaubt", "invalid", False)
-        return streams.snapshot(request)
+        try:
+            return streams.snapshot(request)
+        except Exception as error:  # Ein Aufnahmefehler darf die Verbindung zum Agenten nicht abreißen.
+            log(f"Screenshot fehlgeschlagen: {type(error).__name__}: {error}")
+            return answer_of(False, "Bildaufnahme fehlgeschlagen", "failed", True)
     if request.get("op") in CLASSROOM_OPS:
         if not classroom:
             return answer_of(False, "Aktion nicht verfügbar", "unsupported", False)
