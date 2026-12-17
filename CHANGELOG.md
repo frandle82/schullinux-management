@@ -1,5 +1,15 @@
 # Änderungsprotokoll
 
+## v0.11.0 (unveröffentlicht)
+
+**Nur automatisch getestet (X11, GStreamer und WebRTC als Attrappen).** Clients brauchen den Agent-Installer erneut (Agent 0.5.0, `gstreamer1.0-plugins-bad`, `libxtst6`).
+
+- Fernsteuerung mit Maus und Tastatur im Browser, mit Touch-Bedienung am iPad. Je Client standardmäßig aus (`FERNSTEUERUNG=1`).
+- Höchstens eine Steuerung je Gerät und 5 Minuten; Ende bei Verbindungsverlust, Abmeldung, Untätigkeit oder Sperre. Sichtbarer roter Hinweis am Schülergerät.
+- Beginn und Ende werden protokolliert, Eingaben nicht.
+- Der Sitzungs-Agent startet nach einem Absturz neu und gibt hängende Tasten frei.
+- Keine Datenbankmigration.
+
 ## v0.10.0 (unveröffentlicht)
 
 **Nur automatisch getestet (GStreamer und WebRTC als Attrappen).** Clients brauchen den Agent-Installer erneut (Agent 0.4.0); ohne ihn bleiben ihre Karten beim Veyon-Standbild.

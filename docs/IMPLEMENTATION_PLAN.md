@@ -49,8 +49,10 @@ Unabhängige Sicherheits- und QA-Prüfung: kein kritischer oder hoher Befund; di
 Prüfung: Sicherheit und QA ohne kritische oder hohe Befunde; Befunde (Gerät deaktivieren, Startplätze, Ende der Verbindungsschleife, 403, 10-Minuten-Abbruch, Protokollflut) behoben. Offen (niedrig): Ein hängender Start blockiert die Meldeschleife des Agenten bis 15 s. Abnahme: PRAXISABNAHME.md P2 und LASTTEST.md.
 
 ## Phase 3 – Fernsteuerung (0.11.0)
-- [ ] P3.1 Bedrohungsmodell und Vertrag (Modus `steuern`, DataChannel, Zeit- und Gerätebindung).
-- [ ] P3.2 Client: Eingaben einspeisen, Prüfung jeder Nachricht, sichtbarer Hinweis, Tasten bei Ende loslassen.
-- [ ] P3.3 Server: Berechtigung, Begrenzung, Protokoll Beginn/Ende, Ende bei Abmeldung und Verbindungsverlust.
-- [ ] P3.4 Dashboard (REA): Maus, Tastatur, Touch-Bedienung iPad.
-- [ ] P3.5 Tests, unabhängige Sicherheitsprüfung, Abnahmekriterien.
+- [x] P3.1 Bedrohungsmodell und Vertrag (Modus `steuern`, DataChannel, Zeit- und Gerätebindung).
+- [x] P3.2 Client: Eingaben einspeisen, Prüfung jeder Nachricht, sichtbarer Hinweis, Tasten bei Ende loslassen.
+- [x] P3.3 Server: Berechtigung, Begrenzung, Protokoll Beginn/Ende, Ende bei Abmeldung und Verbindungsverlust.
+- [x] P3.4 Dashboard (REA): Maus, Tastatur, Touch-Bedienung iPad.
+- [x] P3.5 Tests, unabhängige Sicherheitsprüfung, Abnahmekriterien.
+
+Prüfung: Sicherheit ohne kritische oder hohe Befunde. Behoben: hängende Tasten nach Absturz, durch Text blockierte Wächter, ersetzbarer X-Fehlerbehandler, Strg+Alt+Entf. Offen (niedrig): Tastaturbelegung bei mehreren Layout-Gruppen, kein `XInitThreads`, ein Textstück mit sehr neuen Unicode-Zeichen kann ganz verworfen werden. Abnahme: PRAXISABNAHME.md P3 (offen).

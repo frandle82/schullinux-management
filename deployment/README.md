@@ -113,3 +113,22 @@ Live-Ansicht (docs/LIVE_VIEW.md): Der Client braucht zusätzlich GStreamer; das 
 3. Dashboard → Geräte → „Agent registrieren“, am Client `sudo bash client/install-agent-client.sh https://SERVER:8443 tls.crt` und den Token einfügen.
 
 Abschalten: `agent.json` entfernen und den Dienst neu starten; am Client `systemctl disable --now schullinux-agent`.
+
+### Fernsteuerung (0.11.0, Standard: aus)
+
+Vertrag und Bedrohungsmodell: docs/REMOTE_CONTROL.md. Voraussetzungen je Client: eingerichteter Agent, X11-Sitzung, `libxtst6` und die GStreamer-Elemente `sctpenc`/`sctpdec` (`gstreamer1.0-plugins-bad`). Server und Client müssen auf demselben Stand sein.
+
+```bash
+sudo FERNSTEUERUNG=1 bash client/install-agent-client.sh https://SERVER:8443 tls.crt   # freischalten (kein neuer Token)
+sudo FERNSTEUERUNG=0 bash client/install-agent-client.sh https://SERVER:8443 tls.crt   # sperren
+```
+
+Ohne `FERNSTEUERUNG` ändert ein erneuter Installerlauf nichts an der Freischaltung. Nach dem Freischalten oder einem Update muss sich der Schüler neu anmelden. Sofort sperren ohne Installer: `sudo rm /etc/schullinux-remote-control`; eine laufende Steuerung endet mit der nächsten Meldung des Agenten (wenige Sekunden, höchstens etwa 35). Vor einer Rückkehr auf eine ältere Client-Version die Datei ebenso entfernen.
+
+Grenzen:
+- **Keine Passwörter über die Fernsteuerung eingeben.** Der Sitzungs-Agent läuft als Schüler; ein Schülerprogramm kann ihn ersetzen, das Bild fälschen und Eingaben mitlesen, oder ihn beenden und damit die Steuerung abbrechen.
+- Gesteuert wird nur die angemeldete Schülersitzung, nicht der Anmeldebildschirm.
+- Eine Steuerung endet nach spätestens 5 Minuten, außerdem nach 6 Sekunden ohne Nachricht vom Browser, nach 2 Minuten ohne Eingabe und nach 35 Sekunden ohne Abgleich mit dem Agenten. Ein Abbruch durch den Server kann bis zu 35 Sekunden brauchen.
+- Bildschirmsperre oder Vollbildfenster können den roten Hinweis verdecken.
+- Stürzt der Sitzungs-Agent ab, startet er neu und gibt gehaltene Tasten frei. Wird auch sein Elternprozess beendet, bleibt eine gehaltene Taste bis zur Neuanmeldung gedrückt.
+- Noch nicht am echten Gerät abgenommen; bis dahin nur auf Testclients freischalten.

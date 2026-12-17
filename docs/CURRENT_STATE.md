@@ -1,6 +1,6 @@
 # Aktueller Stand
 
-**In Arbeit:** 0.9.2 (Branch `feat/v0.9.2-stabilisierung`) und darauf 0.10.0 (`feat/v0.10.0-live-dashboard`); beide nicht veröffentlicht, nicht auf echten Geräten geprüft. Aufgaben: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), Änderungen: CHANGELOG.md.
+**In Arbeit:** 0.9.2 (Branch `feat/v0.9.2-stabilisierung`), darauf 0.10.0 (`feat/v0.10.0-live-dashboard`) und 0.11.0 (`feat/v0.11.0-fernsteuerung`); alle nicht veröffentlicht, nicht auf echten Geräten geprüft. Aufgaben: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md), Änderungen: CHANGELOG.md.
 
 Die folgenden Absätze beschreiben ältere Stände; maßgeblich für die Versionshistorie ist CHANGELOG.md (dort veröffentlicht bis 0.9.1).
 
@@ -30,7 +30,7 @@ Ablauf und Ergebnisse gehören in [PRAXISABNAHME.md](PRAXISABNAHME.md).
 - Aus den unveröffentlichten Änderungen: wiederverwendete WebAPI-Leseverbindungen, parallele Aktionen, mehrthreadiger Server, optionale verkleinerte Vorschaubilder (`preview_width`).
 
 ## Bekannte Grenzen
-- Keine Fernsteuerung mit Maus und Tastatur: Die Veyon-WebAPI 4.11.7 hat dafür keinen Endpunkt. Dafür den Veyon Master verwenden.
+- Fernsteuerung nur über den eigenen Agenten (0.11.0, je Client freizuschalten, noch nicht abgenommen); Grenzen in REMOTE_CONTROL.md. Die Veyon-WebAPI 4.11.7 hat dafür keinen Endpunkt.
 - Kein Programmfilter. Die Internetsperre ist nur gegen Attrappen getestet (Grenzen in deployment/README.md, „Internetsperre“). Das automatische Prüfungsende ist nur gegen Attrappen getestet; nach einem Fehler wird es nicht wiederholt, die Prüfung bleibt zum Beenden von Hand offen.
 - Die Veyon-WebAPI erlaubt standardmäßig 32 gleichzeitige Verbindungen. Die Anwendung teilt sie in 10 für Befehle, 18 offene Leseverbindungen und 2 einmalige Abrufe auf; 2 bleiben frei. Sind mehr Vorschauen gleichzeitig sichtbar, kosten die überzähligen je Abruf wieder 2 s Anmeldung (siehe deployment/README.md, „Viele Geräte“).
 - Server: `wsgiref` mit einem Thread je Anfrage, höchstens 32 gleichzeitig. Reine Standardbibliothek, kein eigenständiger Produktions-WSGI-Server.

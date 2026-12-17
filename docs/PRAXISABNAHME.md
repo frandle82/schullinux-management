@@ -49,6 +49,26 @@ Vorher Agent-Installer erneut ausführen und Schüler neu anmelden (Agent 0.4.0)
 | P2.6 | iPad im Stromsparmodus | Bild oder gekennzeichnetes Standbild, kein eingefrorenes „Live“-Bild | |
 | P2.7 | Prüfung mit Aufsicht | Höchstens 4 bewegte Bilder | |
 
+## P3. Fernsteuerung (0.11.0)
+
+Nur an Testgeräten. Vorher je Client `FERNSTEUERUNG=1` mit dem Agent-Installer, danach Schüler neu anmelden (Agent 0.5.0). Vertrag: [REMOTE_CONTROL.md](REMOTE_CONTROL.md).
+
+| Nr | Schritt | Erwartet | Ergebnis |
+| --- | --- | --- | --- |
+| P3.1 | Am Client `echo $XDG_SESSION_TYPE`, `gst-inspect-1.0 sctpenc sctpdec` | `x11`, beide Elemente vorhanden | |
+| P3.2 | Gerät ohne Freischaltung im Dashboard | Kein Steuern möglich | |
+| P3.3 | Steuerung starten, Maus und Klicks auch im Bereich des Hinweises | Roter Hinweis sichtbar, Klicks gehen hindurch, Zeiger trifft genau | |
+| P3.4 | Text mit `äöüß @ € {}` und Emoji; AltGr (Windows), Option (Mac) | Zeichen kommen richtig an | |
+| P3.5 | iPad (Safari): Tippen, lang halten, ziehen, zwei Finger, Bildschirmtastatur, Strg/Alt | Wie in REMOTE_CONTROL.md, „Bedienung“ | |
+| P3.6 | Strg+Alt+F1, Strg+Alt+Entf, Strg+Alt+Rücktaste | Keine Wirkung am Gerät | |
+| P3.7 | Strg gehalten: WLAN aus, Tab wechseln, abmelden (einzeln) | Steuerung endet bzw. Strg ist losgelassen; Hinweis weg | |
+| P3.8 | Strg gehalten, am Client das Kind beenden: `pkill -9 -f 'session-agent --child'` | Neustart, keine Taste hängt, neue Steuerung möglich | |
+| P3.9 | Internetsperre während der Steuerung schalten | Sperre wirkt, Steuerung endet oder läuft sauber weiter | |
+| P3.10 | 5 Minuten steuern; 2 Minuten ohne Eingabe | Ende mit Meldung | |
+| P3.11 | `FERNSTEUERUNG=0` während der Steuerung | Ende innerhalb 35 s | |
+| P3.12 | Protokoll im Dashboard | Beginn und Ende mit Lehrkraft und Gerät, keine Eingaben | |
+| P3.13 | 10 Minuten am Terra-Gerät arbeiten, `journalctl` prüfen | Bedienbar, keine X-Fehler oder Abstürze | |
+
 ## 1. Live-Bild
 
 | Nr | Schritt | Erwartet | Ergebnis |

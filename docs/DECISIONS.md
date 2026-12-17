@@ -10,6 +10,6 @@
 - 2026-12-16: Vorschauen werden zusammengefasst protokolliert (ein Eintrag je Lehrkraft, Gerät und 10 Minuten); Einzelansicht weiter mit Beginn und Ende. Von Andreas noch nicht bestätigt.
 - Server bleibt bei der Standardbibliothek: `wsgiref` mit `ThreadingMixIn` und Obergrenze statt eines zusätzlichen WSGI-Servers (keine neue Paketabhängigkeit, kein Eingriff in Installer und Unit).
 - WebAPI-Leseverbindungen werden wiederverwendet; Befehle nutzen weiter je eine eigene Verbindung mit den bewährten Wartezeiten. Abschaltbar über `session_reuse`.
-- Keine browserbasierte Fernsteuerung, solange die Veyon-WebAPI keinen Eingabe-Endpunkt hat.
+- Fernsteuerung nicht über Veyon (kein Eingabe-Endpunkt), sondern seit 0.11.0 über den eigenen Agenten: WebRTC-DataChannel und XTEST, je Client standardmäßig aus (REMOTE_CONTROL.md).
 - GitHub-Releases ohne Assets; Update-Weg ist der Git-Tag über den Deploy-Key.
 - Internetsperre: nftables je Benutzer und transparenter Filter auf dem Client (SNI/Host, ohne Entschlüsselung), gesteuert über den Wartungskanal; fällt der Filter aus, bleibt gesperrt.

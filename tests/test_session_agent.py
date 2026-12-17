@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Sitzungs-Agent: Grenzen, Vorrang, Qualitätsstufen. GStreamer ist eine Attrappe."""
-import sys, types, unittest
+"""Sitzungs-Agent: Grenzen, Vorrang, Qualitätsstufen, Fernsteuerung. GStreamer und X sind Attrappen."""
+import ctypes, json, os, subprocess, sys, tempfile, threading, time, types, unittest
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -14,7 +14,7 @@ OFFER = ('v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 H264/90000\r\n'
 
 class Element:
     def __init__(self, pipeline):
-        self.pipeline, self.properties = pipeline, {}
+        self.pipeline, self.properties, self.handlers = pipeline, {}, {}
 
     def set_property(self, name, value):
         assert not self.pipeline.stopped, 'Zugriff auf eine beendete Pipeline'
@@ -22,25 +22,35 @@ class Element:
 
     def get_property(self, name):
         if name == 'local-description':
-            return types.SimpleNamespace(sdp=types.SimpleNamespace(as_text=lambda: 'v=0 antwort'))
+            return types.SimpleNamespace(sdp=types.SimpleNamespace(as_text=lambda: self.pipeline.answer))
         return self.properties.get(name, 'complete' if name == 'ice-gathering-state' else 'new')
 
-    def connect(self, *args):
-        pass
+    def connect(self, name, handler, *data):
+        self.handlers[name] = (handler, data)
+
+    def fire(self, name, *args):
+        handler, data = self.handlers[name]
+        handler(self, *args, *data)
 
     def emit(self, *args):
         pass
 
 
 class Pipeline:
+    answer_with = None
     def __init__(self, description):
         self.description, self.stopped, self.elements = description, False, {}
+        self.answer, self.events = 'v=0 antwort', []
+        if Pipeline.answer_with:
+            self.answer = Pipeline.answer_with
 
     def get_by_name(self, name):
         return self.elements.setdefault(name, Element(self))
 
     def set_state(self, state):
         self.stopped = state == 'null'
+        if self.stopped:
+            self.events.append(('pipeline-stop',))
 
 
 def fake_gi():
@@ -117,7 +127,7 @@ class StreamsTest(unittest.TestCase):
     def test_sync_announces_preview_support(self):
         self.start('v', 'vorschau')
         self.assertEqual(session.handle({'op': 'sync', 'sessions': ['v']}, self.streams),
-                         {'ok': True, 'streams': ['v'], 'preview': True})
+                         {'ok': True, 'streams': ['v'], 'preview': True, 'control': False})
 
     def settings(self, sid):
         elements = self.pipeline(sid).elements
@@ -155,6 +165,848 @@ class StreamsTest(unittest.TestCase):
         self.assertEqual(self.pipeline('b').elements.keys(), {'w'})
 
 
+SHIFT, CTRL, CTRL_R, ALT, SUPER, ALTGR = 0xffe1, 0xffe3, 0xffe4, 0xffe9, 0xffeb, 0xfe03
+RETURN, BACKSPACE, F1, F12 = 0xff0d, 0xff08, 0xffbe, 0xffc9
+CONTROL_OFFER = OFFER + 'm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n'
+CONTROL_ANSWER = 'v=0\r\nm=video 9 x 96\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n'
+FREE = (200, 201, 202)
+
+
+class FakeX:
+    """X-Server-Attrappe: merkt sich, was gedrückt und wie belegt ist."""
+
+    def __init__(self, events):
+        self.events, self.codes, self.down, self.typed = events, {}, set(), ''
+        self.table = {code: [0, 0] for code in FREE}
+        self.table[38] = [0x61, 0x41]
+        self.state, self.screen, self.mappings = 0, (1920, 1080), []
+
+    def keycode(self, keysym):
+        return self.codes.setdefault(keysym, 10 + len(self.codes))
+
+    def key(self, code, down):
+        self.events.append(('key', code, down))
+        (self.down.add if down else self.down.discard)(('key', code))
+        if down and code in FREE:
+            symbol = self.table[code][0]
+            self.typed += chr(symbol - 0x01000000 if symbol >= 0x01000000 else symbol)
+
+    def button(self, button, down):
+        self.events.append(('button', button, down))
+        (self.down.add if down else self.down.discard)(('button', button))
+
+    def motion(self, x, y):
+        self.events.append(('motion', x, y))
+
+    def size(self):
+        return self.screen
+
+    def modifiers(self):
+        return self.state
+
+    def caps_lock(self, on):
+        self.events.append(('caps', on))
+        self.state = self.state | 2 if on else self.state & ~2
+
+    def mapping(self):
+        return {code: list(symbols) for code, symbols in self.table.items()}
+
+    def map_keycode(self, code, keysym):
+        self.mappings.append((code, keysym))
+        self.table[code] = [keysym, keysym]
+
+    def sync(self):
+        pass
+
+    def refresh(self):
+        pass
+
+    def guard(self):
+        self.guarded = True
+
+
+class FakeNotice:
+    def __init__(self):
+        self.visible, self.raised = False, 0
+
+    def show(self):
+        self.visible = True
+
+    def hide(self):
+        self.visible = False
+
+    def raise_(self):
+        self.raised += 1
+
+
+class Channel:
+    def __init__(self, label='input'):
+        self.label, self.handlers = label, {}
+
+    def get_property(self, name):
+        return self.label
+
+    def connect(self, name, handler):
+        self.handlers[name] = handler
+
+    def emit(self, *args):
+        pass
+
+
+class ControlCase(unittest.TestCase):
+    def setUp(self):
+        for patcher in (patch.object(session, 'log', lambda text: None),
+                        patch.object(Pipeline, 'answer_with', CONTROL_ANSWER)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.record = os.path.join(directory.name, 'keycodes.json')
+        self.events, self.posted, self.now, self.sleeps = [], [], 1000.0, []
+        self.x, self.notice = FakeX(self.events), FakeNotice()
+        self.on_sleep = lambda: None
+        with patch.dict(sys.modules, fake_gi()):
+            self.streams = session.Streams(lambda active: None)
+        self.remote = session.Remote(self.x, self.notice, self.posted.append, clock=lambda: self.now,
+                                     sleep=self.sleep, record=self.record)
+        self.streams.attach(self.remote)
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.on_sleep()
+
+    def run_posted(self):
+        while self.posted:
+            self.posted.pop(0)()
+
+    def request(self, sid, mode):
+        offer = CONTROL_OFFER if mode == 'steuern' else OFFER
+        answer = session.handle({'op': 'start', 'session': sid, 'offer': offer, 'mode': mode}, self.streams)
+        if answer['ok']:
+            self.streams.running[sid].pipeline.events = self.events
+        return answer
+
+    def element(self, sid):
+        return self.streams.running[sid].web
+
+    def control(self, sid='c', mapped=True):
+        answer = self.request(sid, 'steuern')
+        self.assertTrue(answer['ok'], answer)
+        self.channel = Channel()
+        self.element(sid).fire('on-data-channel', self.channel)
+        if mapped:
+            self.remote.mapped(True)
+        return self.streams.running[sid].pipeline
+
+    def raw(self, data):
+        self.channel.handlers['on-message-string'](self.channel, data)
+        self.run_posted()
+
+    def send(self, **message):
+        self.raw(json.dumps(message))
+
+    def hold(self):
+        self.send(t='k', k=CTRL, d=True)
+        self.send(t='b', b=1, d=True, x=0.5, y=0.5)
+        self.assertEqual(len(self.x.down), 2)
+
+    def at(self, seconds):
+        self.now = 1000.0 + seconds
+        self.remote.tick()
+        self.run_posted()
+
+
+class TerminationTest(ControlCase):
+    def assert_ended(self, pipeline):
+        self.assertEqual(self.x.down, set())
+        self.assertTrue(pipeline.stopped)
+        stop = self.events.index(('pipeline-stop',))
+        releases = [i for i, e in enumerate(self.events) if e[0] in ('key', 'button') and e[2] is False]
+        self.assertEqual(len(releases), 2)
+        self.assertLess(max(releases), stop)
+        self.assertFalse(self.remote.open())
+        self.assertEqual(self.notice.visible, self.remote.session is not None)  # nur noch für eine neue
+        before = list(self.events)
+        self.channel.handlers['on-message-string'](self.channel, '{"t":"b","b":1,"d":true,"x":0,"y":0}')
+        self.run_posted()
+        self.assertEqual(self.events, before)
+
+    def keep_alive(self, until, ping=True, activity=False, sync=True):
+        """Lässt die Zeit laufen; alle 2 s kommen die angegebenen Lebenszeichen."""
+        while self.now < 1000 + until - 2:
+            self.now += 2
+            if ping:
+                self.send(t='ping', h=[CTRL], m=[1])
+            if activity:
+                self.send(t='m', x=0.5, y=0.5)
+            if sync:
+                self.streams.keep({'c'})
+            self.remote.tick()
+        self.assertIn('c', self.streams.ids())
+
+    def test_ending_control_closes_the_data_channel_before_the_pipeline(self):
+        pipeline = self.control()
+        order = []
+        with patch.object(self.channel, 'emit', side_effect=lambda *a: order.append(a[0])), \
+             patch.object(pipeline, 'set_state', side_effect=lambda *a: order.append('pipeline')):
+            self.streams.keep(set())
+        self.assertEqual(order, ['close', 'pipeline'])
+
+    def test_every_path_releases_and_closes_the_gate_before_the_pipeline_stops(self):
+        def fire(name):
+            def change():
+                element = self.element('c')
+                element.properties['connection-state'] = types.SimpleNamespace(value_nick=name)
+                element.fire('notify::connection-state', types.SimpleNamespace(name='connection-state'))
+                self.run_posted()
+            return change
+
+        def channel(signal, *args):
+            def change():
+                self.channel.handlers[signal](self.channel, *args)
+                self.run_posted()
+            return change
+
+        def watchdog(seconds, **alive):
+            def change():
+                self.keep_alive(seconds, **alive)
+                self.at(seconds - 0.1)
+                self.assertIn('c', self.streams.ids())
+                self.at(seconds)
+            return change
+
+        def broken():
+            with patch.object(self.x, 'motion', side_effect=RuntimeError('x')):
+                self.send(t='m', x=0.1, y=0.1)
+
+        paths = {
+            'sync ohne Sitzung': lambda: session.handle({'op': 'sync', 'sessions': []}, self.streams),
+            'Verbindung zum Agenten weg': lambda: self.streams.keep(set()),
+            'neue Steuerung': lambda: self.request('d', 'steuern'),
+            'dieselbe Sitzung neu': lambda: self.request('c', 'steuern'),
+            'disconnected': fire('disconnected'), 'failed': fire('failed'), 'closed': fire('closed'),
+            'Kanal geschlossen': channel('on-close'), 'Kanalfehler': channel('on-error', None),
+            'Höchstdauer 300 s': watchdog(300, activity=True),
+            '6 s ohne Nachricht': watchdog(6, ping=False),
+            '120 s ohne Eingabe': watchdog(120),
+            '35 s ohne sync': watchdog(35, activity=True, sync=False),
+            'Fehler bei der Eingabe': broken,
+        }
+        for name, path in paths.items():
+            with self.subTest(name):
+                self.events.clear()
+                self.now = 1000.0
+                pipeline = self.control()
+                pipeline.events = self.events
+                self.hold()
+                try:
+                    path()
+                    self.assert_ended(pipeline)
+                    replaced = name in ('neue Steuerung', 'dieselbe Sitzung neu')
+                    self.assertEqual(self.remote.session is not None, replaced)
+                finally:
+                    self.streams.keep(set())
+
+    def test_no_channel_ends_after_the_connect_limit(self):
+        self.assertTrue(self.request('c', 'steuern')['ok'])
+        for seconds in (7, 29):
+            self.streams.keep({'c'})
+            self.at(seconds)
+            self.assertEqual(self.streams.ids(), ['c'])
+        self.at(30)
+        self.assertEqual((self.streams.ids(), self.notice.visible), ([], False))
+
+    def test_from_the_connection_thread_release_happens_before_the_pipeline_stops(self):
+        pipeline = self.control()
+        self.hold()
+        worker = threading.Thread(target=self.streams.keep, args=(set(),))
+        worker.start()
+        for _ in range(200):
+            if self.posted:
+                break
+            time.sleep(0.01)
+        self.assertFalse(self.remote.open())  # das Tor schließt sofort
+        self.assertFalse(pipeline.stopped)  # die Pipeline wartet auf den Hauptthread
+        self.run_posted()
+        worker.join(5)
+        self.assert_ended(pipeline)
+
+    def test_hanging_main_loop_closes_the_gate_and_still_stops_the_pipeline(self):
+        pipeline = self.control()
+        self.hold()
+        with patch.object(session, 'PATIENCE', 0.05):
+            worker = threading.Thread(target=self.streams.keep, args=(set(),))
+            worker.start()
+            worker.join(5)
+        self.assertTrue(pipeline.stopped)
+        self.assertFalse(self.remote.open())
+        self.run_posted()  # sobald der Hauptthread wieder läuft
+        self.assertEqual(self.x.down, set())
+
+    def test_a_failing_begin_fails_the_start(self):
+        with patch.object(self.x, 'refresh', side_effect=OSError('kein Display')):
+            answer = []
+            worker = threading.Thread(target=lambda: answer.append(self.request('c', 'steuern')))
+            worker.start()
+            while worker.is_alive():
+                self.run_posted()
+                time.sleep(0.01)
+        self.assertEqual((answer[0]['ok'], self.streams.ids()), (False, []))
+
+    def test_rejected_data_channel_in_the_answer_aborts(self):
+        for answer in ('v=0\r\nm=video 9 x 96\r\nm=application 0 UDP/DTLS/SCTP webrtc-datachannel\r\n',
+                       'v=0\r\nm=video 9 x 96\r\n'):
+            with patch.object(Pipeline, 'answer_with', answer):
+                self.assertFalse(self.request('c', 'steuern')['ok'])
+            self.assertEqual((self.streams.ids(), self.notice.visible, self.remote.session), ([], False, None))
+
+
+class GateTest(ControlCase):
+    def inputs(self):
+        self.send(t='m', x=0.5, y=0.5)
+        self.send(t='b', b=1, d=True, x=0.5, y=0.5)
+        self.send(t='w', dx=0, dy=1)
+        self.send(t='k', k=RETURN, d=True)
+        self.send(t='k', k=CTRL, d=True)
+        self.send(t='text', s='a')
+
+    def test_nothing_is_injected_before_the_notice_is_mapped_or_after_unmap(self):
+        self.control(mapped=False)
+        self.assertTrue(self.notice.visible)
+        self.inputs()
+        self.assertEqual((self.events, self.x.mappings), ([], []))
+        self.remote.mapped(True)
+        self.hold()
+        self.remote.mapped(False)
+        self.assertEqual(self.x.down, set())
+        del self.events[:]
+        self.inputs()
+        self.assertEqual((self.events, self.x.mappings), ([], []))
+
+    def test_only_one_channel_named_input(self):
+        self.assertTrue(self.request('c', 'steuern')['ok'])
+        self.remote.mapped(True)
+        other, first, second = Channel('x'), Channel(), Channel()
+        for channel in (other, first, second):
+            self.element('c').fire('on-data-channel', channel)
+        self.assertEqual([bool(c.handlers) for c in (other, first, second)], [False, True, False])
+
+    def test_views_have_no_data_channel(self):
+        self.assertTrue(self.request('a', 'ansehen')['ok'])
+        self.assertNotIn('on-data-channel', self.element('a').handlers)
+        self.assertFalse(self.notice.visible)
+
+    def test_limits_and_precedence(self):
+        self.request('v', 'vorschau')
+        self.control('c')
+        self.assertEqual(self.streams.ids(), ['c'])
+        self.assertFalse(self.request('v', 'vorschau')['ok'])
+        self.request('a1', 'ansehen')
+        self.request('a2', 'ansehen')  # zusammen höchstens 2; die Ansicht verdrängt nie die Steuerung
+        self.assertEqual(self.streams.ids(), ['c', 'a2'])
+        self.control('d')
+        self.assertEqual(self.streams.ids(), ['a2', 'd'])
+        self.request('a3', 'ansehen')
+        self.assertEqual(self.streams.ids(), ['d', 'a3'])
+        self.assertIn('width=1280,height=720', self.streams.running['d'].pipeline.description)
+        self.assertEqual(session.LADDER['steuern'], session.LADDER['ansehen'])
+
+    def test_sync_reports_control_and_it_needs_x(self):
+        self.assertTrue(session.handle({'op': 'sync', 'sessions': []}, self.streams)['control'])
+        self.streams.remote = None
+        self.assertFalse(session.handle({'op': 'sync', 'sessions': []}, self.streams)['control'])
+        self.assertFalse(self.request('c', 'steuern')['ok'])
+        find = {'sctpenc', 'sctpdec'}.__contains__
+        self.assertIsNone(session.control_missing({'XDG_SESSION_TYPE': 'x11'}, find))
+        for environ in ({}, {'XDG_SESSION_TYPE': 'wayland'}):
+            self.assertIn('X11', session.control_missing(environ, find))
+        self.assertIn('sctpdec', session.control_missing({'XDG_SESSION_TYPE': 'x11'}, lambda e: e == 'sctpenc'))
+
+
+class MessageTest(ControlCase):
+    def test_validation(self):
+        good = [{'t': 'ping', 'h': [], 'm': []}, {'t': 'm', 'x': 0, 'y': 1}, {'t': 'b', 'b': 3, 'd': False, 'x': .5, 'y': .5},
+                {'t': 'w', 'dx': -1, 'dy': 0}, {'t': 'k', 'k': RETURN, 'd': True}, {'t': 'text', 's': 'ä' * 64}]
+        for message in good:
+            self.assertEqual(session.parse_message(json.dumps(message)), message)
+        bad = ['', 'x', '[]', '"t"', 'null', '{}', '{"t":"exec"}', '{"t":["m"]}', '[' * 400,
+               '{"t":"m","x":NaN,"y":0}', '{"t":"m","x":Infinity,"y":0}', '{"t":"m","x":1e400,"y":0}']
+        bad += [json.dumps(m) for m in (
+            {'t': 'm', 'x': -0.1, 'y': 0}, {'t': 'm', 'x': 0, 'y': 1.1}, {'t': 'm', 'x': True, 'y': 0},
+            {'t': 'm', 'x': '0', 'y': 0}, {'t': 'm', 'x': 0},
+            {'t': 'b', 'b': 4, 'd': True, 'x': 0, 'y': 0}, {'t': 'b', 'b': True, 'd': True, 'x': 0, 'y': 0},
+            {'t': 'b', 'b': 1, 'd': 1, 'x': 0, 'y': 0}, {'t': 'b', 'b': 1, 'd': True},
+            {'t': 'w', 'dx': 2, 'dy': 0}, {'t': 'w', 'dx': 0.5, 'dy': 0}, {'t': 'w', 'dy': 1},
+            {'t': 'k', 'k': 0, 'd': True}, {'t': 'k', 'k': 2 ** 40, 'd': True}, {'t': 'k', 'k': 'a', 'd': True},
+            {'t': 'k', 'k': 97}, {'t': 'ping', 'h': [True], 'm': []}, {'t': 'ping', 'h': 1, 'm': []},
+            {'t': 'ping', 'h': [0] * 17, 'm': []}, {'t': 'ping'},
+            {'t': 'text', 's': ''}, {'t': 'text', 's': 'a' * 65}, {'t': 'text', 's': 'a\n'},
+            {'t': 'text', 's': '\x1b'}, {'t': 'text', 's': '\ud800'}, {'t': 'text', 's': '‮'},
+            {'t': 'text', 's': 5})]
+        for data in bad:
+            self.assertIsNone(session.parse_message(data), data)
+
+    def test_size_and_rate_limits(self):
+        self.control()
+        move = '{"t":"m","x":0,"y":0}'
+        self.raw(move + ' ' * (513 - len(move)))
+        self.raw(move[:-1] + ',"z":"' + 'ü' * 260 + '"}')  # unter 512 Zeichen, über 512 Byte
+        self.assertEqual(self.events, [])
+        self.now += 1
+        self.raw(move + ' ' * (512 - len(move)))
+        self.assertEqual(len(self.events), 1)
+        self.now += 1
+        del self.events[:]
+        for _ in range(250):
+            self.channel.handlers['on-message-string'](self.channel, move)
+        self.assertEqual(len(self.posted), 1)  # der Hauptthread wird nur einmal geweckt
+        self.run_posted()
+        self.assertEqual(len(self.events), 200)
+        self.now += 1
+        self.raw(move)
+        self.assertEqual(len(self.events), 201)
+
+    def test_long_text_leaves_room_for_the_watchdogs(self):
+        self.control()
+        for index in range(100):  # nur freie Keycodes 200 bis 202: jeder Stapel wartet
+            self.channel.handlers['on-message-string'](self.channel, json.dumps(
+                {'t': 'text', 's': ''.join(chr(0x4e00 + index * 64 + i) for i in range(64))}))
+        self.assertLessEqual(self.remote.backlog, session.MAX_BACKLOG)
+        self.posted.pop(0)()
+        self.assertEqual(len(self.x.typed), session.DRAIN_TEXT)
+        self.assertLess(sum(self.sleeps), 1)
+        self.assertEqual(len(self.posted), 1)  # der Rest folgt, nachdem die Zeitschaltuhr lief
+        self.at(session.CONTROL_MAX)
+        self.run_posted()
+        self.assertIsNone(self.remote.session)
+        self.assertEqual(len(self.x.typed), session.DRAIN_TEXT)
+
+    def test_backlog_stays_bounded_while_typing(self):
+        self.control()
+
+        def flood():  # während des Tippens kommt weiter Text an
+            self.now += 1
+            for _ in range(20):
+                self.channel.handlers['on-message-string'](self.channel, json.dumps({'t': 'text', 's': 'a' * 64}))
+        self.on_sleep = flood
+        flood()
+        for _ in range(50):
+            if self.posted:
+                self.posted.pop(0)()
+            self.assertLessEqual(self.remote.backlog, session.MAX_BACKLOG)
+            self.assertLessEqual(len(self.remote.queue), 4 * session.MAX_RATE)
+            self.assertEqual(self.remote.backlog, sum(len(m['s']) for _, m in self.remote.queue))
+
+    def test_split_text_keeps_its_order(self):
+        self.control()
+        first = 'ab' * 20
+        for text in (first, 'xyz'):
+            self.channel.handlers['on-message-string'](self.channel, json.dumps({'t': 'text', 's': text}))
+        self.run_posted()
+        self.assertEqual(self.x.typed, first + 'xyz')
+
+    def test_releases_survive_a_flood(self):
+        self.control()
+        self.hold()
+        self.now += 1
+        for _ in range(250):
+            self.channel.handlers['on-message-string'](self.channel, '{"t":"m","x":0,"y":0}')
+        self.send(t='k', k=CTRL, d=False)
+        self.send(t='b', b=1, d=False, x=0.5, y=0.5)
+        self.assertEqual(self.x.down, set())
+
+    def test_error_handler_is_renewed(self):
+        self.control()
+        self.x.guarded = False
+        self.at(1)
+        self.assertTrue(self.x.guarded)
+
+    def test_pointer_follows_the_picture_with_its_black_borders(self):
+        for size, corners in (((1920, 1080), ((0, 0), (1919, 1079))),
+                              ((1366, 768), ((0, 0), (1365, 767)))):
+            self.assertEqual((session.screen_point(0, 0, *size), session.screen_point(1, 1, *size)), corners)
+        # 4:3 in 16:9: je ein Achtel schwarzer Rand links und rechts
+        self.assertEqual(session.screen_point(0.125, 0, 1024, 768), (0, 0))
+        self.assertEqual(session.screen_point(0.5, 0.5, 1024, 768), (512, 384))
+        self.assertEqual(session.screen_point(0.875, 1, 1024, 768), (1023, 767))
+        self.assertEqual(session.screen_point(0, 0.5, 1024, 768), (0, 384))
+        # 21:9: Ränder oben und unten
+        self.assertEqual(session.screen_point(0.5, 0, 2560, 1080), (1280, 0))
+
+    def test_buttons_and_wheel(self):
+        self.control()
+        self.send(t='b', b=3, d=False, x=0, y=0)  # nie gedrückt
+        self.assertEqual(self.events, [])
+        self.send(t='b', b=3, d=True, x=0, y=0)
+        self.send(t='b', b=3, d=False, x=1, y=1)
+        self.assertEqual(self.events, [('motion', 0, 0), ('button', 3, True), ('motion', 1919, 1079), ('button', 3, False)])
+        for message, button in (({'dx': 0, 'dy': -1}, 4), ({'dx': 0, 'dy': 1}, 5), ({'dx': -1, 'dy': 0}, 6),
+                                ({'dx': 1, 'dy': 0}, 7)):
+            del self.events[:]
+            self.send(t='w', **message)
+            self.assertEqual(self.events, [('button', button, True), ('button', button, False)])
+
+
+class KeyTest(ControlCase):
+    def test_held_control_alt_delete_is_blocked(self):
+        self.control()
+        self.send(t='k', k=CTRL, d=True)
+        self.send(t='k', k=ALT, d=True)
+        self.assertFalse(self.tapped(0xffff))
+
+    def test_control_alt_delete_is_blocked(self):
+        self.control()
+        self.x.state = 4 | 8
+        self.assertFalse(self.tapped(0xffff))
+
+    def tapped(self, keysym):
+        del self.events[:]
+        self.send(t='k', k=keysym, d=True)
+        return bool(self.events)
+
+    def test_only_modifiers_are_held(self):
+        self.control()
+        self.send(t='k', k=RETURN, d=True)
+        code = self.x.codes[RETURN]
+        self.assertEqual(self.events, [('key', code, True), ('key', code, False)])
+        self.send(t='k', k=RETURN, d=False)
+        self.assertEqual(len(self.events), 2)
+        self.send(t='k', k=SHIFT, d=True)
+        self.send(t='k', k=SHIFT, d=True)  # Tastenwiederholung des Browsers
+        self.assertEqual(self.events[2:], [('key', self.x.codes[SHIFT], True)])
+        self.send(t='k', k=SHIFT, d=False)
+        self.send(t='k', k=SHIFT, d=False)
+        self.assertEqual(self.events[3:], [('key', self.x.codes[SHIFT], False)])
+
+    def test_blocked_keys(self):
+        self.control()
+        vt, terminate, ungrab, clear = 0x1008fe01, 0xfed5, 0x1008fe20, 0x1008fe21
+        for keysym in (vt, terminate, ungrab, clear, 0xffe5, 0xffe7, 0x61, 0x31):
+            self.assertFalse(self.tapped(keysym), hex(keysym))  # auch Buchstaben nur in Kombinationen
+        for keysym in (F1, F12, BACKSPACE, RETURN):
+            self.assertTrue(self.tapped(keysym), hex(keysym))
+        self.send(t='k', k=SHIFT, d=True)
+        self.assertFalse(self.tapped(0x61))  # Umschalt allein ist keine Kombination
+        for control in (CTRL, CTRL_R):
+            self.send(t='k', k=control, d=True)
+            self.assertTrue(self.tapped(0x63))
+            self.assertTrue(self.tapped(BACKSPACE))
+            self.send(t='k', k=ALT, d=True)
+            for keysym in (*range(F1, F12 + 1), BACKSPACE, vt, terminate, ungrab, clear):
+                self.assertFalse(self.tapped(keysym), hex(keysym))
+            self.send(t='k', k=ALT, d=False)
+            self.send(t='k', k=control, d=False)
+
+    def test_blocked_with_modifiers_latched_on_the_device(self):
+        self.control()
+        self.x.state = 4 | 8  # Strg und Alt wirken, ohne dass die Lehrkraft sie hält
+        self.assertFalse(self.tapped(F1))
+        self.assertFalse(self.tapped(BACKSPACE))
+        self.x.state = 0
+        self.send(t='k', k=ALT, d=True)
+        self.x.state = 4
+        self.assertFalse(self.tapped(F1))
+
+    def test_uppercase_in_combinations_uses_the_letter_key(self):
+        self.control()
+        self.send(t='k', k=CTRL, d=True)
+        self.send(t='k', k=ord('T'), d=True)
+        self.assertIn(ord('t'), self.x.codes)
+        self.assertNotIn(ord('T'), self.x.codes)
+
+    def test_ping_releases_what_is_missing_and_never_presses(self):
+        self.control()
+        for keysym in (SHIFT, CTRL):
+            self.send(t='k', k=keysym, d=True)
+        for button in (1, 3):
+            self.send(t='b', b=button, d=True, x=0, y=0)
+        del self.events[:]
+        self.send(t='ping', h=[CTRL, ALT], m=[3, 2])
+        self.assertEqual(self.events, [('button', 1, False), ('key', self.x.codes[SHIFT], False)])
+        self.send(t='ping', h=[], m=[])
+        self.assertEqual(self.x.down, set())
+
+    def test_startup_releases_modifiers_and_buttons(self):
+        self.remote.startup()
+        self.assertEqual([e for e in self.events if e[0] == 'button'], [('button', b, False) for b in (1, 2, 3)])
+        released = {e[1] for e in self.events if e[0] == 'key' and e[2] is False}
+        self.assertEqual(released, {self.x.codes[k] for k in (0xffe1, 0xffe2, CTRL, CTRL_R, ALT, 0xffea, ALTGR, SUPER, 0xffec)})
+
+
+class TextTest(ControlCase):
+    def assert_restored(self):
+        self.assertEqual([self.x.table[code] for code in FREE], [[0, 0]] * 3)
+        self.assertEqual(self.x.table[38], [0x61, 0x41])
+        self.assertFalse(os.path.exists(self.record))
+        self.assertEqual(self.x.down, set())
+
+    def test_typing_in_batches_and_restoring_the_pool(self):
+        self.control()
+        self.send(t='text', s='Hallo Welt! äß€😀')
+        self.assertEqual(self.x.typed, 'Hallo Welt! äß€😀')
+        symbols = {keysym for _, keysym in self.x.mappings}
+        self.assertLessEqual({ord('H'), ord('ä'), 0x010020ac, 0x0101f600, 0}, symbols)
+        self.assertNotIn(0x20ac, symbols)
+        self.assert_restored()
+        del self.x.mappings[:], self.sleeps[:]
+        self.send(t='text', s='aaaa')  # ein Stapel, eine Belegung
+        self.assertEqual(self.x.mappings, [(200, ord('a')), (200, 0)])
+        self.assertEqual(self.sleeps, [session.SETTLE, session.TYPE_WAIT])
+
+    def test_queued_texts_form_one_batch_and_keep_their_order(self):
+        self.control()
+        for message in ({'t': 'text', 's': 'a'}, {'t': 'text', 's': 'b'}, {'t': 'k', 'k': RETURN, 'd': True},
+                        {'t': 'text', 's': 'c'}):
+            self.channel.handlers['on-message-string'](self.channel, json.dumps(message))
+        self.run_posted()
+        self.assertEqual((self.x.typed, len(self.sleeps)), ('abc', 4))
+        keys = [e[1] for e in self.events if e[0] == 'key' and e[2]]
+        self.assertEqual(keys, [200, 201, self.x.codes[RETURN], 200])
+
+    def test_record_exists_only_while_keycodes_are_mapped(self):
+        self.control()
+        seen = []
+
+        def look():
+            with open(self.record) as handle:
+                seen.append(json.load(handle))
+        self.on_sleep = look
+        self.send(t='text', s='ab')
+        self.assertEqual(seen, [{'200': 97, '201': 98}] * 2)
+        self.assert_restored()
+
+    def test_refused_while_control_alt_or_super_are_held(self):
+        self.control()
+        for keysym in (CTRL, CTRL_R, ALT, SUPER):
+            self.send(t='k', k=keysym, d=True)
+            self.send(t='text', s='x')
+            self.send(t='k', k=keysym, d=False)
+        for state in (4, 8, 64):
+            self.x.state = state
+            self.send(t='text', s='x')
+        self.assertEqual((self.x.typed, self.x.mappings), ('', []))
+        self.x.state = 0
+        for keysym in (SHIFT, ALTGR):
+            self.send(t='k', k=keysym, d=True)
+        self.send(t='text', s='@')
+        self.assertEqual(self.x.typed, '@')
+
+    def test_caps_lock_is_off_while_typing_and_restored(self):
+        self.control()
+        self.x.state = 2
+        self.send(t='text', s='a')
+        self.assertEqual([e for e in self.events if e[0] == 'caps'], [('caps', False), ('caps', True)])
+        self.assertLess(self.events.index(('caps', False)), self.events.index(('key', 200, True)))
+        self.assertEqual(self.x.state, 2)
+
+    def test_ending_while_typing_stops_and_restores(self):
+        self.control()
+        self.on_sleep = lambda: self.remote.revoke('c')  # wie vom Verbindungs-Thread
+        self.send(t='text', s='abcdef')
+        self.assertEqual(self.x.typed, '')
+        self.assert_restored()
+
+    def test_no_free_keycode_types_nothing(self):
+        self.control()
+        self.x.table = {38: [0x61, 0x41]}
+        self.send(t='text', s='a')
+        self.assertEqual((self.x.mappings, self.events), ([], []))
+
+    def test_restart_restores_recorded_keycodes_only_if_unchanged(self):
+        self.x.table.update({200: [0xe4, 0xe4], 201: [0x78, 0x58]})  # 201 ist inzwischen anders belegt
+        with open(self.record, 'w') as handle:
+            json.dump({'200': 0xe4, '201': 0xf6, '38': 0x62, '999': 1}, handle)
+        self.remote.startup()
+        self.assertEqual(self.x.mappings, [(200, 0)])
+        self.assertFalse(os.path.exists(self.record))
+
+    def test_damaged_record_and_symlinks_are_not_followed(self):
+        for content in ('x', '[]', '{"a":1}', '{"200":null}'):
+            with open(self.record, 'w') as handle:
+                handle.write(content)
+            self.remote.startup()
+            self.assertFalse(os.path.exists(self.record), content)
+        target = self.record + '.ziel'
+        with open(target, 'w') as handle:
+            handle.write('{"200": 97}')
+        os.symlink(target, self.record)
+        self.x.table[200] = [97, 97]
+        self.remote.startup()  # nicht gelesen
+        self.assertEqual(self.x.mappings, [])
+        os.symlink(target, self.record)
+        self.assertRaises(OSError, self.remote.store, {98: 201})
+        with open(target) as handle:
+            self.assertEqual(handle.read(), '{"200": 97}')
+
+
+class Function:
+    """Attrappe einer C-Funktion: prüft Deklaration und Argumente wie ctypes."""
+
+    def __init__(self, name, library):
+        self.name, self.library = name, library
+
+    def __call__(self, *args):
+        assert 'argtypes' in vars(self) and 'restype' in vars(self), self.name + ' ohne argtypes/restype'
+        assert len(args) == len(self.argtypes), self.name
+        for kind, value in zip(self.argtypes, args):
+            kind.from_param(value)
+        self.library.calls.append((self.name, args))
+        return self.library.results.get(self.name, 0)
+
+
+class Library:
+    def __init__(self, results):
+        self.functions, self.results, self.calls = {}, results, []
+
+    def __getattr__(self, name):
+        return self.functions.setdefault(name, Function(name, self))
+
+
+class X11LayerTest(unittest.TestCase):
+    def test_every_call_is_declared_and_errors_are_handled(self):
+        forwarded = []
+        previous = session.X_ERROR_HANDLER(lambda display, event: forwarded.append(display) or 0)
+        library = Library({'XOpenDisplay': 0x7f0000001000, 'XDefaultRootWindow': 0x123, 'XTestQueryExtension': 1,
+                           'XSetErrorHandler': ctypes.cast(previous, ctypes.c_void_p).value,
+                           'XKeysymToKeycode': 38, 'XPending': 0})
+        loaded = []
+        x = session.X11(load=lambda name: loaded.append(name) or library)
+        self.assertEqual(loaded, ['libX11.so.6', 'libXtst.so.6', 'libXext.so.6'])
+        x.size(), x.keycode(0x61), x.key(38, True), x.button(1, False), x.motion(3, 4), x.modifiers()
+        x.caps_lock(True), x.mapping(), x.map_keycode(200, 0x010020ac), x.click_through(0x400001), x.sync(), x.refresh()
+        for function in library.functions.values():
+            self.assertIn('argtypes', vars(function), function.name)
+        self.assertIs(library.functions['XOpenDisplay'].restype, ctypes.c_void_p)
+        self.assertIs(library.functions['XDefaultRootWindow'].restype, ctypes.c_ulong)
+        event = session.XErrorEvent(error_code=2, request_code=132)  # BadValue
+        messages = []
+        with patch.object(session, 'log', messages.append):
+            self.assertEqual(x.on_error(x.display, ctypes.pointer(event)), 0)
+        self.assertEqual((forwarded, len(messages)), ([], 1))
+        x.on_error(0x999, ctypes.pointer(event))  # fremde Verbindung: bisheriger Empfänger
+        self.assertEqual(forwarded, [0x999])
+
+    def test_missing_display_or_xtest(self):
+        for results in ({}, {'XOpenDisplay': 1}):
+            self.assertRaises(OSError, session.X11, lambda name: Library(results))
+
+
+class MainTest(unittest.TestCase):
+    """Verdrahtung mit GTK und GLib als Attrappen: Hinweis, Wächter, Signale, Beenden."""
+
+    def run_main(self, x11):
+        modules = fake_gi()
+        glib, gtk = MagicMock(), MagicMock()
+        gtk.init_check.return_value = (True, [])
+        modules['gi.repository'].GLib, modules['gi.repository'].Gtk = glib, gtk
+        modules['gi.repository'].GdkX11 = MagicMock()
+        gtk.main.side_effect = lambda: [call.args[2]() for call in glib.unix_signal_add.call_args_list[:1]]  # SIGTERM
+        streams = []
+        real = session.Streams
+        with patch.dict(sys.modules, modules), patch.dict(os.environ, {'XDG_SESSION_TYPE': 'x11'}), \
+                patch.object(session.pwd, 'getpwuid', lambda uid: types.SimpleNamespace(pw_name=session.STUDENT)), \
+                patch.object(session, 'X11', x11), patch.object(session, 'serve', lambda s: None), \
+                patch.object(session.sys, 'argv', ['agent', '--child']), \
+                patch.object(session, 'Streams', lambda changed: streams.append(real(changed)) or streams[0]), \
+                patch.object(session, 'log', lambda text: None), patch.object(session.faulthandler, 'enable'):
+            os.environ.pop('XDG_RUNTIME_DIR', None)
+            self.assertEqual(session.main(), 0)
+        return streams[0], glib, gtk
+
+    def test_control_is_wired_up(self):
+        x = FakeX([])
+        x.click_through = MagicMock()
+        streams, glib, gtk = self.run_main(lambda: x)
+        remote = streams.remote
+        self.assertEqual(remote.stop, streams.stop)
+        x.click_through.assert_called_once()
+        self.assertIn((1000, remote.tick), [call.args for call in glib.timeout_add.call_args_list])
+        self.assertEqual(glib.unix_signal_add.call_count, 3)
+        gtk.main_quit.assert_called_once()
+        window = gtk.Window.return_value
+        with patch.object(remote, 'mapped') as mapped:
+            remote.notice.connect(remote.mapped)
+            events = {call.args[0]: call.args[1] for call in window.connect.call_args_list}
+            events['map-event'](window, None), events['unmap-event'](window, None)
+        self.assertEqual([call.args for call in mapped.call_args_list], [(True,), (False,)])
+        remote.notice.show(), remote.notice.raise_(), remote.notice.hide()
+
+    def test_without_x_the_view_still_runs(self):
+        def broken():
+            raise OSError('XTEST fehlt')
+        streams, glib, gtk = self.run_main(broken)
+        self.assertIsNone(streams.remote)
+        gtk.main.assert_called_once()
+
+
+class InstallerOptInTest(unittest.TestCase):
+    """Unprivilegiert: Kopie des Installers mit umgebogenen Pfaden und Attrappen für alle Systembefehle."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        for name in ('bin', 'client', 'etc/systemd/system', 'var/lib', 'usr/local/libexec'):
+            (self.root / name).mkdir(parents=True)
+        source = (ROOT / 'client/install-agent-client.sh').read_text()
+        for old, new in (('[[ $EUID == 0 ]]', 'true'), ('/etc/', f'{self.root}/etc/'), ('/usr/local/', f'{self.root}/usr/local/'),
+                         ('/var/lib/', f'{self.root}/var/lib/')):
+            source = source.replace(old, new)
+        (self.root / 'client/install.sh').write_text(source)
+        for name in ('schullinux-agent', 'schullinux-helper', 'schullinux-session-agent', 'server.crt'):
+            (self.root / 'client' / name).write_text('x')
+        stubs = {'python3': 'case "$3" in *sctpenc*) exit ${NO_SCTP:-0};; esac', 'openssl': '', 'id': '', 'systemctl': '',
+                 'runuser': '', 'useradd': '',
+                 # install ohne -o/-g: Eigentümer setzen darf nur root.
+                 'install': 'a=(); while (($#)); do case $1 in -o|-g) shift 2;; *) a+=("$1"); shift;; esac; done\n'
+                            'exec /usr/bin/install "${a[@]}"'}
+        for name, body in stubs.items():
+            (self.root / 'bin' / name).write_text('#!/bin/bash\n' + body + '\n')
+            (self.root / 'bin' / name).chmod(0o755)
+        self.file = self.root / 'etc/schullinux-remote-control'
+
+    def install(self, value=None, **extra):
+        env = {'PATH': f'{self.root}/bin:/usr/bin:/bin', **extra}
+        if value is not None:
+            env['FERNSTEUERUNG'] = value
+        return subprocess.run(['bash', str(self.root / 'client/install.sh'), 'https://server:8443', str(self.root / 'client/server.crt')],
+                              env=env, input='token\n', capture_output=True, text=True, timeout=60)
+
+    def done(self, *args, **extra):
+        result = self.install(*args, **extra)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def test_enable_keep_disable(self):
+        self.done()
+        self.assertFalse(self.file.exists())  # Standard: aus
+        self.done('1')
+        self.assertEqual((self.file.read_bytes(), self.file.stat().st_mode & 0o777), (b'', 0o644))
+        self.done()
+        self.assertTrue(self.file.exists())  # ohne Angabe unverändert
+        self.assertIn('Pakete', self.done(NO_SCTP='1').stderr)  # nur Warnung
+        self.done('0', NO_SCTP='1')
+        self.assertFalse(self.file.exists())
+
+    def test_enabling_needs_the_packages_and_a_valid_value(self):
+        for value, extra in (('1', {'NO_SCTP': '1'}), ('ja', {}), ('2', {})):
+            self.assertNotEqual(self.install(value, **extra).returncode, 0)
+            self.assertFalse(self.file.exists())
+
+    def test_disabling_happens_even_if_the_run_fails_later(self):
+        self.done('1')
+        (self.root / 'bin/openssl').write_text('#!/bin/bash\nexit 1\n')
+        self.assertNotEqual(self.install('0').returncode, 0)
+        self.assertFalse(self.file.exists())
+
+    def test_a_planted_link_is_replaced_not_followed(self):
+        target = self.root / 'fremd'
+        target.write_text('bleibt')
+        self.file.symlink_to(target)
+        self.done('1')
+        self.assertEqual((self.file.is_symlink(), target.read_text()), (False, 'bleibt'))
+
+
 class AdaptationTest(unittest.TestCase):
     def run_loads(self, loads, state=(0, 0, 0), steps=4):
         for load in loads:
@@ -188,6 +1040,39 @@ class AdaptationTest(unittest.TestCase):
             tick = session.sampler(streams)
             self.assertEqual([tick(), tick(), tick()], [True, True, True])
         streams.adapt.assert_called_once_with(90)
+
+
+class SupervisorCase(unittest.TestCase):
+    def test_main_starts_a_supervised_child(self):
+        started = []
+        with patch.object(session.pwd, 'getpwuid', lambda uid: types.SimpleNamespace(pw_name=session.STUDENT)), \
+                patch.object(session.sys, 'argv', ['agent']), patch.object(session.faulthandler, 'enable'), \
+                patch.object(session, 'supervise', lambda command: started.append(command) or 0):
+            self.assertEqual(session.main(), 0)
+        self.assertEqual((started[0][1], started[0][-1]), ('-I', '--child'))
+
+    def run_with(self, codes):
+        started = []
+
+        class Child:
+            def __init__(self, command):
+                started.append(command)
+
+            def wait(self):
+                return codes[min(len(started), len(codes)) - 1]
+
+        with patch.object(session.signal, 'signal'), patch.object(session, 'log', lambda text: None):
+            result = session.supervise(['agent'], popen=Child, clock=lambda: 0, sleep=lambda s: None)
+        return result, len(started)
+
+    def test_restarts_after_a_crash_and_stops_after_a_clean_end(self):
+        self.assertEqual(self.run_with([-9, -11, 0]), (0, 3))
+
+    def test_no_restart_without_a_graphical_session(self):
+        self.assertEqual(self.run_with([1, session.NO_DISPLAY]), (0, 2))
+
+    def test_gives_up_after_repeated_crashes(self):
+        self.assertEqual(self.run_with([1]), (1, session.RESTARTS + 1))
 
 
 if __name__ == '__main__':
