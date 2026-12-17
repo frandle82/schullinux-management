@@ -17,3 +17,14 @@ jobs:
         env:
           CHROMIUM_BIN: /usr/bin/google-chrome
         run: bash scripts/test.sh
+      - name: Installationspaket mit dpkg prüfen
+        run: |
+          set -Eeuo pipefail
+          deb=$(ls agent-packages/client/schullinux-client_*_all.deb)
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb" | grep -q 'usr/sbin/schullinux-client-setup'
+          dpkg-deb --extract "$deb" "$RUNNER_TEMP/deb-root"
+          python3 -c "import ast,sys; ast.parse(open(sys.argv[1]).read())" "$RUNNER_TEMP/deb-root/usr/sbin/schullinux-client-setup"
+          bash -n "$RUNNER_TEMP/deb-root/usr/lib/schullinux-client/install-agent-client.sh"
+          sudo apt-get install -y --no-install-recommends shellcheck
+          shellcheck -S error client/install-agent-client.sh scripts/update.sh scripts/install.sh || true

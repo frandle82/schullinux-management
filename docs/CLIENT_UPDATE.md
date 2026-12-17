@@ -1,4 +1,19 @@
-# Client-Update (Agent 0.6.0, gültig für 0.12.0; Schritte auch für 0.11.x)
+# Client-Update auf Agent 0.7.0 (gültig für 0.13.0)
+
+**Einmaliger Schritt je vorhandenem Client (Agent 0.6.0 oder älter).** Diese Agenten kennen die zentrale Aktualisierung nicht und der Wartungskanal erlaubt bewusst keine freie Befehlsausführung; eine Fernübernahme gibt es deshalb nicht. Danach geschieht jedes weitere Update im Dashboard (Agent-Verwaltung).
+
+Am Client (Terminal, Administratorkonto): Paket laden, Summe mit dem Dashboard (Registrierungen) vergleichen und installieren, danach die Übernahme (ohne neue Registrierung, Konfiguration und Abgaben bleiben):
+```bash
+curl -k -o schullinux-client.deb https://SERVER:8443/client/schullinux-client_0.13.0_all.deb
+sha256sum schullinux-client.deb      # muss der Summe im Dashboard entsprechen
+sudo apt-get install ./schullinux-client.deb
+sudo schullinux-client-setup --migrate --server SERVER --fingerprint FINGERABDRUCK
+```
+Fallback ohne das Paket (wie bisher, siehe unten): die Installer aus dem Repository ausführen. Rückfall bei Problemen: `.bak`-Dateien neben den Programmen zurückkopieren, `sudo systemctl restart schullinux-agent`; Betriebsart `legacy` schaltet die Steuerung auf Veyon zurück.
+
+---
+Frühere Anleitung (0.12.0, weiterhin für die Einzelinstaller gültig):
+
 
 **0.12.0 ändert Client-Dateien (Agent 0.6.0, Systemhelfer, Sitzungs-Agent, neues `schullinux-unlock`).** Ohne Client-Update funktionieren die neuen Agent-Aufträge nicht; der Server stellt sie nur Geräten zu, deren Heartbeat die Fähigkeit meldet, und fällt in der Betriebsart `agent-first` auf Veyon zurück. Ältere Agenten (0.5.x) laufen unverändert weiter. **0.11.1 ändert keine Client-Dateien.**
 

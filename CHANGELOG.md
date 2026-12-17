@@ -1,5 +1,19 @@
 # Änderungsprotokoll
 
+## v0.13.0
+
+**Nur für den Testserver, ohne Praxisabnahme.** Neue Tabellen `agent_packages`, `agent_update_runs`, `agent_update_jobs`, `presentations`, `device_hostkeys` und Spalten in `agents`/`enrollment_tokens` entstehen beim Update ohne Verlust bestehender Daten (Migration aus den Ständen 0.7.0, 0.11.0, 0.12.0 und 0.1 getestet). **Clients mit Agent 0.6.0 brauchen einmalig `schullinux-client-setup --migrate`** (docs/CLIENT_UPDATE.md); danach aktualisiert die Agent-Verwaltung zentral.
+
+**Nur automatisch getestet** (Attrappen für X11, GStreamer, systemd; Browsertest mit Chrome unter macOS). Nichts davon ist auf echtem Xubuntu, Raspberry Pi 5 oder iPad geprüft. Das .deb ist nicht mit `dpkg` installiert worden.
+
+- **Zentrale Agent-Updates** (docs/AGENT_UPDATE.md, docs/UPDATE_SECURITY.md): signierte Pakete (ECDSA P-256/SHA-256, öffentlicher Schlüssel im Client, Rückstufungsschutz, strenge Archivprüfung), Updater als kleiner Root-Helfer, Freigabe, Einzel-/Mehrfach-/Raum-/„alle veralteten“-Auswahl, Zeitplan, Warteschlange für Offline-Geräte, Pilotgerät, höchstens 4 gleichzeitig, Fehlerstopp, Wiederholung, Wiederherstellung, Verlauf, Fortsetzung nach Serverneustart. Erfolg erst, wenn der neue Agent mit erwarteter Version und gültigem Zertifikat meldet; sonst automatischer Rollback.
+- **Agent-Verwaltung** im Dashboard (nur Administratoren), **Registrierungen** mit „Neues Gerät registrieren“.
+- **Registrierung per Code** (`K7MX-48PW-Q9RT`, 15 Minuten, einmalig, gehasht, gedrosselt, widerrufbar), `sudo schullinux-client-setup` (Fingerabdruckprüfung vor dem Senden des Codes, Schritt-Ergebnisse, `--migrate`, `--prepare-image`), signiertes `.deb`, Übernahme der beobachteten Geräteadresse und der SSH-Hostschlüssel, Erkennung doppelter Geräteidentitäten.
+- **Benutzeranzeige** nur aus der Agent-Meldung (Name, „Niemand angemeldet“, „Offline“, „Status unbekannt“, „Nicht registriert“, „Agent-Update erforderlich“); Online-Status aus dem Agenten; kein Veyon-Zugriff in `agent-only`.
+- **Ohne Veyon**: Einzel-Screenshot, Vorschaubild und ZIP (bis 50 Geräte, `Ergebnis.json`) über den Agenten; Prüfungsnachrichten und -sperre über Agent-Aufträge; `agent-only` für Neuinstallationen; `manage.py set-control-mode`.
+- **Nicht enthalten**: eigener Präsentationsmodus (in `agent-only` meldet die Oberfläche das ehrlich, docs/VEYON_MIGRATION.md); Übernahme alter Clients ohne einmaligen Schritt am Client; Messung auf echter Hardware.
+- Gefundener Fehler beim Bau: der Updater lehnte `schullinux-helper@.service` ab (Dateiname mit `@`); behoben, durch Test mit den echten Paketen abgesichert.
+
 ## v0.12.0
 
 **Nur für den Testserver, ohne Praxisabnahme.** Clients brauchen den Agent-Installer erneut (Agent 0.6.0); Anleitung: docs/CLIENT_UPDATE.md. Neue Datenbanktabellen `agent_jobs`, `settings`, `app_catalog` und Spalte `agents.report` entstehen beim Update ohne Verlust bestehender Daten.

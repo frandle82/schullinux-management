@@ -270,6 +270,28 @@ class RollbackTest(Base):
         self.assertEqual(result["state"], "restored", result)
         self.assertIn('"0.6.0"', self.installed())
 
+    def test_restore_goes_back_one_step_only_and_lowers_the_floor(self):
+        self.package()
+        self.assertEqual(self.apply()["state"], "success")
+        self.assertEqual(self.up.restore("job20")["state"], "restored")
+        self.assertEqual(self.up.restore("job21")["code"], "no-backup")  # keine zweite Wiederherstellung ohne neues Update
+        self.package()
+        r = self.apply()
+        self.assertEqual(r["state"], "success", r)  # derselbe Stand lässt sich danach wieder einspielen
+
+    def test_backups_sort_by_time_not_by_version_text(self):
+        state = self.up.State()
+        base = state.dir / "backups"
+        base.mkdir(parents=True, exist_ok=True)
+        for stamp, version in ((1000, "0.10.0"), (2000, "0.9.0"), (3000, "0.10.1")):
+            folder = base / f"{stamp:012d}-{version}"
+            folder.mkdir()
+            (folder / "backup.json").write_text(json.dumps({"version": version, "files": {}}))
+        self.assertTrue(self.up.latest_backup(state).name.endswith("0.10.1"))
+        # Das Aufräumen entfernt die ältesten, nie die neuesten.
+        self.up.make_backup(state, [], "0.10.2")
+        self.assertFalse((base / f"{1000:012d}-0.10.0").exists())
+
     def test_a_corrupted_backup_is_not_restored(self):
         self.package()
         self.apply()

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Client-Installationspaket (.deb): Aufbau, Inhalt, Prüfsummen, Wiederholbarkeit; Einrichtungsprogramm: Fingerabdruck, Eingaben."""
-import hashlib, io, tarfile, unittest, unittest.mock
+import hashlib, io, json, tarfile, tempfile, unittest, unittest.mock
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 import sys
@@ -78,6 +78,13 @@ class SetupTest(unittest.TestCase):
         for bad in ('', 'abc', digest[:-1], digest + '00'):
             with self.assertRaises(ValueError):
                 setup.normalize(bad)
+
+    def test_untrusted_enrollment_file_cannot_inject_ssh_keys(self):
+        with tempfile.TemporaryDirectory() as work, unittest.mock.patch.object(setup, 'STATE', Path(work)):
+            good = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHrQ8hQp3wq8mZqZ0cZ3o8n0eVfWk1m3nU5qJp8s2Y1a'
+            Path(work, 'enrollment.json').write_text(json.dumps({'ssh': {'transfer_public_key': good, 'maintenance_public_key': 'ssh-rsa AAAA\ncommand="x" evil'}}))
+            ssh = setup.extras()['ssh']
+            self.assertEqual(ssh, {'transfer_public_key': good})
 
     def test_fails_without_root(self):
         import os

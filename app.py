@@ -1516,7 +1516,7 @@ def api(env,start):
    elif mode_=="agent-only":return respond(start,"502 Bad Gateway",{"error":"Der Agent dieses Geräts ist nicht verbunden"})
    else:raw,fmt=screen_image(x["host"],preview)
   except RuntimeError as e:return respond(start,"502 Bad Gateway",{"error":str(e)})
-  start("200 OK",[("Content-Type","image/png" if fmt=="png" else "image/jpeg"),("Content-Length",str(len(raw))),("Cache-Control","no-store")]);return [raw]
+  start("200 OK",[("Content-Type","image/png" if fmt=="png" else "image/jpeg"),("Content-Length",str(len(raw))),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),("Content-Security-Policy","sandbox")]);return [raw]
  return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
 CLIENT_FILE=re.compile(r"schullinux-client_[0-9]+\.[0-9]+\.[0-9]+_all\.deb(\.sig|\.sha256)?")
 def client_dir():return agent_update.PACKAGES/"client"

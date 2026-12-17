@@ -55,7 +55,7 @@ def clock():
 # Registrierungscode: 12 Zeichen aus 31 (ohne 0, 1, I, L, O): rund 59 Bit, kryptografisch zufällig, nur als SHA-256 gespeichert.
 CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 CODE_FORMAT = re.compile(r"[A-HJKMNP-Z2-9]{4}-?[A-HJKMNP-Z2-9]{4}-?[A-HJKMNP-Z2-9]{4}")
-ENROLL_LIMIT, ENROLL_WINDOW, ENROLL_LOCK = 10, 600, 300
+ENROLL_LIMIT, ENROLL_WINDOW, ENROLL_LOCK = 60, 600, 60  # Erraten bleibt aussichtslos (59 Bit); die kurze Sperre begrenzt nur Verfügbarkeitsangriffe
 ENROLL_FAILS, ENROLL_LOCKED = [], [0.0]
 ENROLL_GUARD = threading.Lock()
 FEATURES = ("screen", "control", "files", "internet", "maintenance", "auto_update")
@@ -1015,8 +1015,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.answer(400, {"error": "Anfrage ungültig"})
             if not 0 < length <= SHOT_MAX:
                 return self.answer(413, {"error": "Bild zu groß"})
+            print_ = fingerprint(self.connection.getpeercert(binary_form=True))
+            with self.server.connect_db() as c:  # erst berechtigen, dann lesen
+                allowed = c.execute("SELECT 1 FROM agent_jobs j JOIN agents a ON a.device_id=j.device_id WHERE j.id=? AND j.action='screenshot' AND j.status IN ('delivered','running') "
+                                    "AND a.certificate_fingerprint=? AND a.status='active'", (shot.group(1), print_)).fetchone()
+            if not allowed:
+                return self.answer(403, {"ok": False})
             raw = self.rfile.read(length)
-            ok = store_shot(self.server.connect_db, fingerprint(self.connection.getpeercert(binary_form=True)), shot.group(1), raw,
+            ok = store_shot(self.server.connect_db, print_, shot.group(1), raw,
                             (self.headers.get("Content-Type") or "").split(";")[0].strip())
             return self.answer(200 if ok else 403, {"ok": ok})
         try:

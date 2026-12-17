@@ -1,6 +1,6 @@
 # SchulLinux Management Center
 
-Version **0.9.1** (noch nicht vollständig praktisch abgenommen, nur Testserver; siehe CHANGELOG.md) enthält die authentifizierte Live-Ansicht, Live-Dialog, Vollbild, Einzel- und Sammel-Screenshots sowie einstellbare Bildschirmaktualisierung. SQLite, Nutzer, Räume, Geräte sowie Nginx-, TLS- und Veyon-Einstellungen bleiben erhalten.
+Version **0.13.0** (Testversion, noch nicht praktisch abgenommen, nur Testserver; siehe CHANGELOG.md): zentrale, signierte Agent-Updates (Dashboard → Agent-Verwaltung), Geräteregistrierung per Code mit `sudo schullinux-client-setup`, Benutzeranzeige und Screenshots ohne Veyon, Betriebsart `agent-only`. Abnahme: [docs/PRAXISABNAHME_0.13.0.md](docs/PRAXISABNAHME_0.13.0.md).
 
 ## Entwicklung mit Claude Code und Antigravity
 
@@ -13,6 +13,12 @@ git status --short --branch
 Privates Repository: GitHub-Anmeldung mit Entwicklungsberechtigung erforderlich. Produktions-Deploy-Key nicht verwenden. Ordner in Antigravity öffnen oder im Terminal `claude` starten. Einstieg: [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [GEMINI.md](GEMINI.md), [Übergabe](docs/HANDOVER.md). Graphify optional separat einrichten. Stabilisierung-Zweig vor Weiterarbeit mit main abgleichen. Keine Produktionsinstallation aus dem Entwicklungscheckout.
 
 **Sicherheitshinweis:** Neuinstaller und SFTP-Synchronisation haben offene Risiken (siehe deployment/README.md und docs/CURRENT_STATE.md). Keine Produktionsfreigabe. Eine kryptografische Signaturprüfung des Release-Launchers ist nicht bestätigt.
+
+## Neu in 0.13.0: Agenten zentral verwalten
+- Server (Terminal am Managementserver): `sudo schullinux-update v0.13.0`. Danach im Dashboard: **Wartung → Agent-Verwaltung**, Pakete prüfen und freigeben, „Veraltete auswählen“ → Aktualisieren ([docs/AGENT_MANAGEMENT.md](docs/AGENT_MANAGEMENT.md)).
+- Einmalig je vorhandenem Client (Agent 0.6.0 kann sich nicht selbst aktualisieren): [docs/CLIENT_UPDATE.md](docs/CLIENT_UPDATE.md).
+- Neue Clients: Dashboard → Registrierungen → Neues Gerät registrieren, dann [docs/CLIENT_INSTALLATION.md](docs/CLIENT_INSTALLATION.md).
+- Betrieb ohne Veyon und Grenzen: [docs/VEYON_MIGRATION.md](docs/VEYON_MIGRATION.md). Sicherheit der Updates: [docs/UPDATE_SECURITY.md](docs/UPDATE_SECURITY.md).
 
 ## Hardware und Kapazitätsplanung
 
@@ -42,7 +48,7 @@ Optionale Einträge in `/etc/schullinux/veyon.json` (noch nicht veröffentlicht,
 Die GitHub-Releases haben **keine Release-Assets**. Der vorhandene Deploy-Key-Launcher lädt benannte Release-Tags direkt aus dem Repository; es gibt kein Archiv, das heruntergeladen werden muss. Für eine Neuinstallation den Tag auschecken (das von GitHub erzeugte Source-Archiv enthält denselben Stand). Ein Update wird so ausgeführt:
 
 ```bash
-sudo schullinux-update v0.12.0
+sudo schullinux-update v0.13.0
 ```
 
 Bei einer vorhandenen Installation bis einschließlich v0.4.0 akzeptiert der

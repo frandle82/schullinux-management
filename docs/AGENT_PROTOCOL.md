@@ -65,3 +65,6 @@ Der Auftrag `live-start` trägt `mode` (`ansehen` oder `vorschau`). Die Fähigke
 
 ## Ergänzung 0.11.0
 `live-start` kennt zusätzlich `mode` `steuern`. Die Fähigkeit `control` meldet ein Agent nur mit `/etc/schullinux-remote-control` und Bestätigung des Sitzungs-Agenten. Einzelheiten: REMOTE_CONTROL.md.
+
+## Ergänzung 0.13.0
+Heartbeat-Meldung zusätzlich `update` ({job, state, version, error, code}); Befehle `agent-update` ({id, version, manifest_sha256, server_version}) und `agent-restore` ({id}). Fähigkeiten `agent-update`, `agent-restore` (Helfer, Updater, Vertrauensschlüssel vorhanden) und `screenshot` (Sitzungs-Agent bestätigt). Download: `GET /v1/update/VERSION/{manifest.json|manifest.sig|package.tar.gz}` (nur Gerät mit zugestelltem Auftrag), Bild: `POST /v1/screenshot/AUFTRAG` (nur für den offenen Bildauftrag des Geräts, höchstens 2 MB, JPEG oder PNG mit Dateikopfprüfung). Registrierung: Feld `code` (neben `token`), `hostname`, `ssh_host_keys`; HTTP 429 mit `Retry-After` bei gehäuften Fehlversuchen. Einzelheiten: AGENT_UPDATE.md, CLIENT_REGISTRATION.md.

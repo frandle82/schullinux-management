@@ -355,7 +355,7 @@ def targets_of(names):
 def make_backup(state, names, old_version):
     base = state.dir / "backups"
     base.mkdir(mode=0o700, exist_ok=True)
-    backup = base / f"{old_version}-{int(time.time())}"
+    backup = base / f"{int(time.time()):012d}-{old_version}"  # Zeitstempel zuerst: die Textordnung entspricht der zeitlichen
     backup.mkdir(mode=0o700)
     meta = {"version": old_version, "files": {}}
     for name, (target, mode, _) in targets_of(names).items():
@@ -532,7 +532,11 @@ def restore(job):
         ok = healthy(version, started - 5)
         state.write(state="restored" if ok else "failed", error="" if ok else "Der wiederhergestellte Agent meldet sich nicht", code="" if ok else "health")
         if ok:
-            shutil.rmtree(backup, ignore_errors=True)
+            # Nur ein Schritt zurück: Die übrigen Sicherungen (ältere Stände) werden verworfen, die Untergrenze sinkt auf den wiederhergestellten Stand,
+            # damit derselbe Stand später wieder eingespielt werden kann. Eine zweite Wiederherstellung gibt es erst nach einem neuen Update.
+            for path in (state.dir / "backups").iterdir():
+                shutil.rmtree(path, ignore_errors=True)
+            state.floor_file.write_text(version)
     except (UpdateError, OSError, ValueError, KeyError) as error:
         state.write(state="failed", error=str(error)[:200], code="backup")
     return state.read()

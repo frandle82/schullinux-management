@@ -54,8 +54,8 @@
   {
    "mode": "0755",
    "path": "schullinux-updater",
-   "sha256": "6cef780f7f1677a45eb4663feca8af9c0a716dc64e51590fc4086439d542fbd2",
-   "size": 26112
+   "sha256": "3b05034c20cc2f615d6f23bc5898adc44d2e0c0af97c4ce0deca05fc44f4ff28",
+   "size": 26592
   },
   {
    "mode": "0644",
@@ -83,6 +83,6 @@
   "ubuntu >= 22.04",
   "zorin >= 16.00"
  ],
- "total_sha256": "75adb19fe8e5754b3add6dcfb9057be167cf447bd6c82af1feba8eed51dc3591",
+ "total_sha256": "7733a9e3cc0442832e79ca7c81a72b864c61bf1df224d6ad063ca104c4ad101a",
  "version": "0.7.0"
 }
