@@ -1,12 +1,31 @@
 import {spawn} from "node:child_process";
-const sleep=ms=>new Promise(r=>setTimeout(r,ms)), port=10000+(process.pid%20000);
-const chrome=spawn(process.env.CHROMIUM_BIN||"/usr/bin/chromium",["--headless=new","--no-sandbox","--disable-gpu","--unsafely-treat-insecure-origin-as-secure=http://127.0.0.1:3010","--remote-debugging-address=127.0.0.1",`--remote-debugging-port=${port}`,`--user-data-dir=/tmp/slmc-chromium-${process.pid}`,"about:blank"],{stdio:"ignore"});
+import {mkdtempSync,rmSync,mkdirSync,writeFileSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+import {createServer} from "node:net";
+// Harness: jede Wartezeit ist begrenzt, der Browser wird in jedem Fall beendet, das Profil entfernt.
+const sleep=ms=>new Promise(r=>setTimeout(r,ms)), appPort=process.env.SLMC_TEST_PORT||"3010", base=`http://127.0.0.1:${appPort}`;
+const CALL_MS=Number(process.env.SLMC_CALL_TIMEOUT_MS||120000), TOTAL_MS=Number(process.env.SLMC_TOTAL_TIMEOUT_MS||900000), diagDir=process.env.SLMC_DIAG_DIR||"";
+const freePort=()=>new Promise((ok,no)=>{const s=createServer();s.on("error",no);s.listen(0,"127.0.0.1",()=>{const p=s.address().port;s.close(()=>ok(p))})});
+const profile=mkdtempSync(join(tmpdir(),"slmc-chromium-")), port=await freePort(), thrown=[], consoleErrors=[];
+let chromeExit=null, ws=null, id=0, diagnosed=false; const pending=new Map();
+const chrome=spawn(process.env.CHROMIUM_BIN||"/usr/bin/chromium",["--headless=new","--no-sandbox","--disable-gpu","--no-first-run","--no-default-browser-check","--disable-extensions",`--unsafely-treat-insecure-origin-as-secure=${base}`,"--remote-debugging-address=127.0.0.1",`--remote-debugging-port=${port}`,`--user-data-dir=${profile}`,"about:blank"],{stdio:"ignore"});
+chrome.on("error",e=>{chromeExit="Start fehlgeschlagen: "+e.code;for(const p of pending.values())p({error:{message:chromeExit}})});
+chrome.on("exit",(c,sig)=>{chromeExit=`beendet (Code ${c}, Signal ${sig})`;for(const p of pending.values())p({error:{message:"Browser "+chromeExit}})});
+// Kein Zugangsdaten- oder Sitzungsinhalt: nur Titel, Ansicht, sichtbare Texte ohne Formularwerte.
+const diagnose=async reason=>{if(diagnosed||!diagDir)return;diagnosed=true;try{mkdirSync(diagDir,{recursive:true});let page="";if(ws&&ws.readyState===1){const r=await Promise.race([rpc("Runtime.evaluate",{expression:"JSON.stringify({url:location.pathname,views:[...document.querySelectorAll('.view')].map(v=>v.id+':'+(v.classList.contains('hidden')?'hidden':'shown')),text:document.body.innerText.slice(0,2000)})",returnByValue:true}),sleep(5000).then(()=>null)]);page=r?.result?.result?.value||""}
+ writeFileSync(join(diagDir,"browser-diagnose.json"),JSON.stringify({reason,chrome:chromeExit,exceptions:thrown.slice(0,20),console:consoleErrors.slice(0,20),page:page?JSON.parse(page):null},null,1))}catch{}};
+const rpc=(method,params={},ms=CALL_MS)=>new Promise(resolve=>{if(chromeExit)return resolve({error:{message:"Browser "+chromeExit}});const n=++id,t=setTimeout(()=>{pending.delete(n);resolve({error:{message:`Zeitüberschreitung nach ${ms} ms: ${method}`}})},ms);pending.set(n,x=>{clearTimeout(t);resolve(x)});try{ws.send(JSON.stringify({id:n,method,params}))}catch(e){clearTimeout(t);pending.delete(n);resolve({error:{message:"Senden fehlgeschlagen: "+e.message}})}});
+let finished=false;
+const stopChrome=async()=>{if(chromeExit===null){chrome.kill("SIGTERM");for(let i=0;i<30&&chromeExit===null;i++)await sleep(100);if(chromeExit===null){chrome.kill("SIGKILL");for(let i=0;i<30&&chromeExit===null;i++)await sleep(100)}}try{rmSync(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200})}catch{}};
+const watchdog=setTimeout(async()=>{if(finished)return;console.error(`Gesamtzeitlimit (${TOTAL_MS} ms) überschritten`);await diagnose("Gesamtzeitlimit");await stopChrome();process.exit(124)},TOTAL_MS);
 try {
- let info; for(let i=0;i<200;i++){try{info=await (await fetch(`http://127.0.0.1:${port}/json/version`)).json();break}catch{await sleep(100)}}
- if(!info) throw Error("Chromium-CDP nicht verfügbar");
- const tab=await (await fetch(`http://127.0.0.1:${port}/json/new?http://127.0.0.1:3010/`,{method:"PUT"})).json();
- const ws=new WebSocket(tab.webSocketDebuggerUrl); await new Promise((ok,no)=>{ws.onopen=ok;ws.onerror=no}); let id=0; const pending=new Map(), thrown=[]; ws.onmessage=e=>{const x=JSON.parse(e.data),p=pending.get(x.id);if(x.method==='Runtime.exceptionThrown')thrown.push(x.params.exceptionDetails.exception?.description||x.params.exceptionDetails.text);if(p){pending.delete(x.id);p(x)}};
- const evaluate=expression=>new Promise(resolve=>{const n=++id;pending.set(n,x=>resolve(x));ws.send(JSON.stringify({id:n,method:"Runtime.evaluate",params:{expression,awaitPromise:true,returnByValue:true}}))});
+ let info; for(let i=0;i<200&&!chromeExit;i++){try{info=await (await fetch(`http://127.0.0.1:${port}/json/version`,{signal:AbortSignal.timeout(2000)})).json();break}catch{await sleep(100)}}
+ if(!info) throw Error("Chromium-CDP nicht verfügbar"+(chromeExit?": "+chromeExit:""));
+ const tab=await (await fetch(`http://127.0.0.1:${port}/json/new?${base}/`,{method:"PUT",signal:AbortSignal.timeout(10000)})).json();
+ ws=new WebSocket(tab.webSocketDebuggerUrl); await new Promise((ok,no)=>{const t=setTimeout(()=>no(Error("WebSocket-Aufbau Zeitüberschreitung")),10000);ws.onopen=()=>{clearTimeout(t);ok()};ws.onerror=()=>{clearTimeout(t);no(Error("WebSocket-Fehler"))}});
+ ws.onmessage=e=>{const x=JSON.parse(e.data),p=pending.get(x.id);if(x.method==='Runtime.exceptionThrown')thrown.push(x.params.exceptionDetails.exception?.description||x.params.exceptionDetails.text);if(x.method==='Runtime.consoleAPICalled'&&x.params.type==='error')consoleErrors.push((x.params.args||[]).map(a=>String(a.value??a.description??"")).join(" ").slice(0,300));if(p){pending.delete(x.id);p(x)}};
+ const evaluate=expression=>rpc("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true});
  let loaded=false; for(let i=0;i<200&&!loaded;i++){loaded=(await evaluate("document.readyState==='complete'&&!!document.querySelector('#login-form')")).result?.result?.value===true;if(!loaded)await sleep(100)}
  if(!loaded) throw Error("Anmeldeseite nicht geladen");
  const result=await evaluate(`(async()=>{const f=document.querySelector('#login-form');f.elements.username.value='admin';f.elements.password.value='SicheresTestpasswort!';f.requestSubmit();for(let i=0;i<40&&(document.querySelector('#dashboard-view').classList.contains('hidden')||!document.querySelector('.device-check'));i++)await new Promise(r=>setTimeout(r,100));document.querySelector('#select-all').click();document.querySelector('[data-view="files"]').click();const bar=document.querySelector('#selection-bar').textContent;return {bar:bar.includes('1 Gerät ausgewählt · Raum 1')&&!document.querySelector('#transfer-devices'),dashboard:!document.querySelector('#dashboard-view').classList.contains('hidden'),selected:document.querySelectorAll('.device-check:checked').length,view:!document.querySelector('#files').classList.contains('hidden'),upload:!!document.querySelector('#upload-files'),collect:!!document.querySelector('#collect-files'),css:[...document.styleSheets].some(x=>x.href.endsWith('/static/style.css')),script:!!document.querySelector('script[src="/static/app.js"]'),logout:!!document.querySelector('#logout'),error:document.querySelector('#login-error').textContent};})()`);
@@ -20,7 +39,7 @@ try {
   const noOverflow=document.documentElement.scrollWidth<=window.innerWidth+1;
   return {buttons,auditView,macColumn,opened,mismatch,closed,noOverflow};})()`);
  const extra=more.result?.result?.value;if(!extra||Object.values(extra).some(v=>v!==true))throw Error("Browser-Prüfung (Protokoll, Passwort, neue Aktionen) fehlgeschlagen: "+JSON.stringify(extra??more));
- await new Promise(resolve=>{const n=++id;pending.set(n,resolve);ws.send(JSON.stringify({id:n,method:"Emulation.setDeviceMetricsOverride",params:{width:390,height:800,deviceScaleFactor:1,mobile:true}}))});
+ await rpc("Emulation.setDeviceMetricsOverride",{width:390,height:800,deviceScaleFactor:1,mobile:true});
  const mobile=await evaluate(`(async()=>{const bad=[];for(const v of ['dashboard','files','exam','internet','devices','rooms','maintenance','users','audit']){document.querySelector('[data-view='+v+']').click();await new Promise(r=>setTimeout(r,250));if(document.documentElement.scrollWidth>window.innerWidth+1)bad.push(v+':'+document.documentElement.scrollWidth);}return bad;})()`);
  if(mobile.result?.result?.value?.length!==0)throw Error("Horizontaler Überlauf bei 390 px: "+JSON.stringify(mobile.result?.result?.value??mobile));
  const notices=await evaluate(`(async()=>{const out={};for(const [v,id] of [['files','#transfer-config'],['maintenance','#maint-config']]){document.querySelector('[data-view='+v+']').click();await new Promise(r=>setTimeout(r,400));const n=document.querySelector(id);out[v]=n.classList.contains('hidden')?'':n.textContent;}return out;})()`);
@@ -113,6 +132,28 @@ try {
   q('[data-view=users]').click();const hidden=q('#selection-bar').classList.contains('hidden');q('[data-view=dashboard]').click();
   return {stored,keptWhenFiltered,restored,marked,shown,back,cleared,hidden,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
  const cv=central.result?.result?.value;if(!cv||Object.values(cv).some(v=>v!==true))throw Error("Zentrale Geräteauswahl fehlgeschlagen: "+JSON.stringify(cv??central));
+ const facts=await evaluate(`(async()=>{const q=s=>document.querySelector(s),id=Number(devices[0].id);q('[data-view=dashboard]').click();render();
+  const labels=[...q('.device-card .facts').querySelectorAll('dt')].map(x=>x.textContent).join()==='Raum,IP,Benutzer,Agent,Internet,Steuerung,Bildstand';
+  const value=(dl,k)=>{const i=[...dl.querySelectorAll('dt')].findIndex(x=>x.textContent===k);return dl.querySelectorAll('dd')[i].textContent};
+  agents.clear();internetStates.clear();userInfo.clear();previewCache.delete(id);let dl=deviceFacts(devices[0]);
+  const unknown=['Benutzer','Internet','Steuerung','Bildstand'].every(k=>value(dl,k)==='unbekannt');
+  agents.set(id,{state:'verbunden',capabilities:['live']});internetStates.set(id,{blocked:true});userInfo.set(id,'schueler');previewCache.set(id,{url:'data:,',at:Date.now()-4000});
+  dl=deviceFacts(devices[0]);const known=value(dl,'Benutzer')==='schueler'&&value(dl,'Internet')==='gesperrt'&&value(dl,'Steuerung')==='deaktiviert'&&/^vor [45] Sekunden$/.test(value(dl,'Bildstand'));
+  agents.set(id,{state:'getrennt',capabilities:['control']});const detached=value(deviceFacts(devices[0]),'Steuerung')==='unbekannt';
+  agents.set(id,{state:'verbunden',capabilities:['control']});const allowed=value(deviceFacts(devices[0]),'Steuerung')==='freigegeben';
+  agents.clear();internetStates.clear();userInfo.clear();previewCache.delete(id);render();
+  return {labels,unknown,known,detached,allowed,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
+ const fv=facts.result?.result?.value;if(!fv||Object.values(fv).some(v=>v!==true))throw Error("Geräteinformationen fehlgeschlagen: "+JSON.stringify(fv??facts));
+ const ipad=await evaluate(`(async()=>{const q=s=>document.querySelector(s),pause=ms=>new Promise(r=>setTimeout(r,ms)),d=devices[0];q('[data-view=dashboard]').click();
+  const dialog=q('#live-dialog'),real=dialog.requestFullscreen;agents.clear();openLive(d);await pause(100);
+  dialog.requestFullscreen=()=>Promise.reject(new TypeError('nicht erlaubt'));q('#live-fullscreen').click();await pause(100);const fallback=dialog.classList.contains('pseudo-fullscreen')&&q('#live-fullscreen').getAttribute('aria-pressed')==='true';
+  q('#live-fullscreen').click();await pause(50);const left=!dialog.classList.contains('pseudo-fullscreen');
+  dialog.requestFullscreen=undefined;q('#live-fullscreen').click();await pause(50);const noApi=dialog.classList.contains('pseudo-fullscreen');
+  dialog.close();await pause(100);const reset=!dialog.classList.contains('pseudo-fullscreen');dialog.requestFullscreen=real;
+  // Rückkehr aus dem Hintergrund und WLAN: hängende Verbindung sofort prüfen, verbundene unangetastet lassen.
+  let checks=0;liveVideo={pc:{connectionState:'disconnected'},grace:setTimeout(()=>{},9e6),recheck(){checks++}};window.dispatchEvent(new Event('online'));const online=checks===1;document.dispatchEvent(new Event('visibilitychange'));const visible=checks===2;liveVideo=null;
+  return {fallback,left,noApi,reset,online,visible};})()`);
+ const iv2=ipad.result?.result?.value;if(!iv2||Object.values(iv2).some(v=>v!==true))throw Error("Vollbild-Ersatz fehlgeschlagen: "+JSON.stringify(iv2??ipad));
  // Fernsteuerung: das echte Angebot dieses Browsers muss die Prüfung des echten Servers bestehen.
  const realOffer=await evaluate(`(async()=>{const pause=ms=>new Promise(r=>setTimeout(r,ms)),realApi=api;let sdp='',answer='';
   api=async(p,o={})=>{if(p!=='/api/live-sessions')return realApi(p,o);sdp=JSON.parse(o.body).offer;try{return await realApi(p,o);}catch(e){answer=e.message;throw e;}};
@@ -121,7 +162,7 @@ try {
   return {media:media.length===2&&media[0].startsWith('m=video ')&&media[1].startsWith('m=application '),recvonly:sdp.includes('a=recvonly'),accepted:answer==='Für dieses Gerät ist die Fernsteuerung nicht verfügbar',ended:control===null,noteShown:document.querySelector('#control-note').textContent.startsWith('Fernsteuerung nicht gestartet')};})()`);
  const ro=realOffer.result?.result?.value;if(!ro||Object.values(ro).some(v=>v!==true))throw Error("Angebot zur Fernsteuerung fehlgeschlagen: "+JSON.stringify(ro??realOffer));
  // Kartenströme: nachgestellte Verbindung mit echtem Videostrom (Canvas) und nachgestellter Server.
- const send=(method,params={})=>new Promise(resolve=>{const n=++id;pending.set(n,resolve);ws.send(JSON.stringify({id:n,method,params}))});
+ const send=(method,params={})=>rpc(method,params);
  const viewport=(width,height,touch=false)=>send("Emulation.setDeviceMetricsOverride",{width,height,deviceScaleFactor:1,mobile:touch}).then(()=>send("Emulation.setTouchEmulationEnabled",{enabled:touch}));
  const check=async(name,expression)=>{const r=await evaluate(`(async()=>{const q=s=>document.querySelector(s),{pause,until,live,active,reset,posts}=T;${expression}})()`),v=r.result?.result?.value;
   if(!v||Object.values(v).some(x=>x!==true))throw Error(name+" fehlgeschlagen: "+JSON.stringify(v??r.result?.exceptionDetails??r));};
@@ -447,5 +488,5 @@ try {
   const after=T.log.slice(mark).map(x=>x[0]).join()==='delete,delete,delete,delete,logout';
   return {after,none:T.active.size===0&&!q('video[aria-label^="Live-Bild von"]')};`);
  if(thrown.length)throw Error("Unbehandelte Ausnahmen: "+JSON.stringify(thrown));
- ws.close(); console.log("Echter Browser-Test erfolgreich.");
-} finally { chrome.kill("SIGTERM"); }
+ ws.close(); finished=true; console.log("Echter Browser-Test erfolgreich.");
+} catch(e) { console.error("Browser-Test fehlgeschlagen: "+(e?.message||e)); await diagnose(String(e?.message||e)); process.exitCode=1; } finally { finished=true; clearTimeout(watchdog); await stopChrome(); }

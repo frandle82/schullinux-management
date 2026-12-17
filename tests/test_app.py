@@ -16,7 +16,7 @@ class AppTest(unittest.TestCase):
   try: payload=json.loads(out)
   except (json.JSONDecodeError,UnicodeDecodeError): payload=out
   return result[0],dict(result[1]),payload
- def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.11.0')
+ def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.11.1')
  def test_static_mime_and_csp(self):
   status,h,_=self.call('/'); self.assertEqual(status,'200 OK'); self.assertIn("style-src 'self'",h['Content-Security-Policy'])
   status,h,_=self.call('/static/style.css'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'text/css; charset=utf-8');self.assertEqual(h['X-Content-Type-Options'],'nosniff')
@@ -697,5 +697,48 @@ class AppTest(unittest.TestCase):
               head+video+data.replace('m=application 9','m=application 0'),head+video+data.replace('UDP/DTLS/SCTP','TCP/DTLS/SCTP'),
               head+video+data.replace('webrtc-datachannel','5000'),head+video+data+'x'*app.agent_server.MAX_SDP):
    self.assertFalse(app.valid_offer(bad,'steuern'),repr(bad)[:200])
+
+ def test_failed_logins_are_throttled_per_name_and_reset_on_success(self):
+  app.LOGIN_THROTTLE=app.Throttle()
+  with app.con() as c:c.execute("INSERT OR IGNORE INTO users(username,password,role,created_at) VALUES(?,?,?,?)",('lehrer-sperre',app.password_hash('GuteslehrerPasswort1'),'lehrkraft',app.now()))
+  bad=lambda:self.call('/api/login','POST',{'username':'lehrer-sperre','password':'falsch'})
+  for _ in range(app.Throttle.LIMIT-1):self.assertEqual(bad()[0],'401 Unauthorized')
+  self.assertEqual(self.call('/api/login','POST',{'username':'lehrer-sperre','password':'GuteslehrerPasswort1'})[0],'200 OK')
+  for _ in range(app.Throttle.LIMIT):status,headers,payload=bad()
+  self.assertEqual(status,'401 Unauthorized')
+  status,headers,payload=self.call('/api/login','POST',{'username':'lehrer-sperre','password':'GuteslehrerPasswort1'})
+  self.assertEqual(status,'429 Too Many Requests');self.assertIn('Retry-After',headers);self.assertNotIn('Set-Cookie',headers)
+  self.assertEqual(self.call('/api/login','POST',{'username':'admin','password':'SicheresTestpasswort!'})[0],'200 OK')
+  app.LOGIN_THROTTLE.locked['login:lehrer-sperre']=time.monotonic()-1
+  self.assertEqual(self.call('/api/login','POST',{'username':'lehrer-sperre','password':'GuteslehrerPasswort1'})[0],'200 OK')
+  for name in ('unbekannt%d'%i for i in range(app.Throttle.KEYS+50)):app.LOGIN_THROTTLE.failure('login:'+name)
+  self.assertLessEqual(len(app.LOGIN_THROTTLE.ufails),app.Throttle.KEYS)
+  # Erfundene Namen verdrängen den Zähler eines echten Kontos nicht.
+  app.LOGIN_THROTTLE=app.Throttle()
+  for _ in range(app.Throttle.LIMIT-1):bad()
+  for name in ('flut%d'%i for i in range(app.Throttle.KEYS+50)):app.LOGIN_THROTTLE.failure('login:'+name)
+  self.assertEqual(bad()[0],'401 Unauthorized');self.assertEqual(bad()[0],'429 Too Many Requests')
+  for i in range(app.Throttle.KEYS+50):app.LOGIN_THROTTLE.failure('login:gesperrt%d'%i);app.LOGIN_THROTTLE.failure('login:gesperrt%d'%i)
+  # Gleichzeitige Anfragen unterlaufen eine bestehende Sperre nicht.
+  app.LOGIN_THROTTLE=app.Throttle()
+  for _ in range(app.Throttle.LIMIT):bad()
+  out=[]
+  threads=[threading.Thread(target=lambda:out.append(self.call('/api/login','POST',{'username':'lehrer-sperre','password':'GuteslehrerPasswort1'})[0])) for _ in range(8)]
+  [x.start() for x in threads];[x.join() for x in threads]
+  self.assertEqual(set(out),{'429 Too Many Requests'})
+  app.LOGIN_THROTTLE=app.Throttle()
+ def test_wrong_current_password_is_throttled(self):
+  app.LOGIN_THROTTLE=app.Throttle()
+  with app.con() as c:c.execute("INSERT OR IGNORE INTO users(username,password,role,created_at) VALUES(?,?,?,?)",('lehrer-pw2',app.password_hash('PasswortLehrerEins1'),'lehrkraft',app.now()))
+  _,h,l=self.call('/api/login','POST',{'username':'lehrer-pw2','password':'PasswortLehrerEins1'});head={'Cookie':h['Set-Cookie'],'X-CSRF-Token':l['csrf']}
+  for _ in range(app.Throttle.LIMIT):self.call('/api/me/password','POST',{'current_password':'x','new_password':'NeuesLehrerPasswort2'},head)
+  status,headers,_=self.call('/api/me/password','POST',{'current_password':'PasswortLehrerEins1','new_password':'NeuesLehrerPasswort2'},head)
+  self.assertEqual(status,'429 Too Many Requests');app.LOGIN_THROTTLE=app.Throttle()
+ def test_expired_session_and_stale_csrf_are_refused(self):
+  head=self.admin_session();self.assertEqual(self.call('/api/me',headers=head)[2]['user']['username'],'admin')
+  self.assertEqual(self.call('/api/me/password','POST',{'current_password':'x','new_password':'y'},{'Cookie':head['Cookie'],'X-CSRF-Token':'veraltet'})[0],'403 Forbidden')
+  with app.con() as c:c.execute("UPDATE sessions SET expires_at=?",(int(time.time())-1,))
+  self.assertIsNone(self.call('/api/me',headers=head)[2]['user'])
+  self.assertEqual(self.call('/api/devices/status',headers=head)[0],'403 Forbidden')
 
 if __name__=='__main__': unittest.main()

@@ -1,8 +1,10 @@
-# Client-Update auf 0.11.0 (Agent 0.5.0)
+# Client-Update (Agent 0.5.0, gültig für 0.11.0 und 0.11.1)
+
+**0.11.1 ändert keine Client-Dateien.** Clients, die bereits nach dieser Anleitung auf 0.11.0 stehen, brauchen für 0.11.1 nichts zu tun; nur der Server wird aktualisiert (`sudo schullinux-update v0.11.1`).
 
 Anleitung für bereits eingerichtete Xubuntu-Clients. Ein Server-Update ändert die Clients nicht. Neue Clients: deployment/README.md. Danach die Abnahme nach [TESTPROZEDUR.md](TESTPROZEDUR.md).
 
-Server und Client müssen auf demselben Stand sein. Zuerst den Server aktualisieren (`sudo schullinux-update v0.11.0`, eigene Freigabe), dann die Clients. Bis ein Client aktualisiert ist, läuft er mit dem alten Stand und bleibt auf dessen Sicherheitsstand (insbesondere ohne die Absicherung des Profilresets aus 0.9.2).
+Server und Client müssen auf demselben Stand sein. Zuerst den Server aktualisieren (`sudo schullinux-update v0.11.1`, eigene Freigabe), dann die Clients. Bis ein Client aktualisiert ist, läuft er mit dem alten Stand und bleibt auf dessen Sicherheitsstand (insbesondere ohne die Absicherung des Profilresets aus 0.9.2).
 
 ## Voraussetzungen
 - Der Schüler ist abgemeldet; Arbeit als root.

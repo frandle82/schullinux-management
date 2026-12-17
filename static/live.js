@@ -109,6 +109,12 @@ async function startLive(d, attempt = 1, offline = 0) {
     live.checking = false;
     if (live.pc.connectionState !== "connected") fail(reason);
   };
+  // Rückkehr aus dem Hintergrund oder WLAN wieder da: eine hängende Verbindung sofort prüfen statt die Fristen abzuwarten.
+  live.recheck = () => {
+    if (liveVideo !== live || !["disconnected", "failed"].includes(live.pc.connectionState)) return;
+    clearTimeout(live.grace); live.grace = null;
+    lost("Die Verbindung zum Gerät ist abgebrochen.");
+  };
   showLiveVideo(true);
   $("#live-error").textContent = "Verbindung wird aufgebaut …";
   const wire = pc => {
@@ -151,3 +157,6 @@ async function startLive(d, attempt = 1, offline = 0) {
     await live.pc.setRemoteDescription({ type: "answer", sdp: r.answer });
   } catch (e) { fail(e.message + "."); }
 }
+
+window.addEventListener("online", () => liveVideo?.recheck?.());
+document.addEventListener("visibilitychange", () => { if (!document.hidden) liveVideo?.recheck?.(); });

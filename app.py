@@ -14,7 +14,7 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
 import agent_server
 
-VERSION="0.11.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.11.1"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None),
@@ -24,6 +24,35 @@ FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren
 DEMO={"server":"e4b6e743-1f5b-491d-9364-e091086200f4","fullscreen":"7b6231bd-eb89-45d3-af32-f70663b2f878","window":"ae45c3db-dc2e-4204-ae8b-374cdab8c62c"}
 # ACCOUNT_LOCK: Passwortprüfung und Sitzung schreiben sowie Zurücksetzen/Löschen dürfen sich nicht überlappen.
 ACCOUNT_LOCK,MAINT_LOCK,EXAM_LOCK=threading.Lock(),threading.Lock(),threading.Lock()
+class Throttle:
+ """Begrenzt fehlgeschlagene Anmeldungen: je Schlüssel LIMIT Fehlversuche in WINDOW Sekunden, danach LOCK Sekunden Sperre.
+ Zähler bestehender Konten (known) werden nie wegen Platzmangel verdrängt; ihre Zahl ist durch die Zahl der Benutzer begrenzt.
+ Erfundene Namen teilen sich einen Speicher mit fester Obergrenze, damit sie weder den Speicher füllen noch Zähler echter Konten löschen.
+ Nur im Speicher (ein Neustart hebt alle Sperren auf); Zeitbasis ist monotonic."""
+ LIMIT,WINDOW,LOCK,KEYS=5,600,300,2000
+ def __init__(self):self.lock=threading.Lock();self.fails={};self.locked={};self.ufails={};self.ulocked={}
+ def retry_after(self,key):
+  with self.lock:
+   now=time.monotonic();until=max(self.locked.get(key,0),self.ulocked.get(key,0))
+   if until>now:return int(until-now)+1
+   self.locked.pop(key,None);self.ulocked.pop(key,None);return 0
+ def failure(self,key,known=False):
+  with self.lock:
+   now=time.monotonic();fails,locked=(self.fails,self.locked) if known else (self.ufails,self.ulocked)
+   recent=[x for x in fails.get(key,[]) if x>now-self.WINDOW]+[now]
+   if len(recent)>=self.LIMIT:fails.pop(key,None);locked[key]=now+self.LOCK
+   else:fails[key]=recent
+   if not known:
+    while len(fails)>self.KEYS:fails.pop(next(iter(fails)))
+   for store in (locked,):
+    if len(store)>self.KEYS:
+     for k in [k for k,v in store.items() if v<=now]:del store[k]
+     while not known and len(store)>self.KEYS:store.pop(next(iter(store)))
+ def success(self,key):
+  with self.lock:
+   for store in (self.fails,self.locked,self.ufails,self.ulocked):store.pop(key,None)
+LOGIN_THROTTLE=Throttle()
+DUMMY_HASH=base64.b64encode(b"\0"*16+hashlib.pbkdf2_hmac("sha256",b"kein Konto",b"\0"*16,310000)).decode()
 EXAM_STARTING,EXAM_ENDING=set(),set()
 # Automatischer Abschluss: erst nach der Nachfrist, weil die Clients nur einmal pro Minute synchronisieren.
 # Länger Überfälliges (z. B. nach Serverausfall) bleibt liegen, damit keine Geräte späterer Stunden gesperrt werden.
@@ -700,10 +729,18 @@ def api(env,start):
  path=env["PATH_INFO"]; method=env["REQUEST_METHOD"]
  if path=="/api/health":return respond(start,"200 OK",{"status":"ok","version":VERSION})
  if path=="/api/login" and method=="POST":
-  d=body(env)
+  d=body(env); login_name=d.get("username","")
+  if not isinstance(login_name,str) or not isinstance(d.get("password",""),str):raise ValueError("Anmeldedaten ungültig")
+  key="login:"+login_name[:100]
   with ACCOUNT_LOCK,con() as c:
-   u=c.execute("SELECT * FROM users WHERE username=?",(d.get("username",""),)).fetchone()
-   if not u or not password_ok(d.get("password",""),u["password"]):return respond(start,"401 Unauthorized",{"error":"Anmeldung fehlgeschlagen"})
+   # Sperrprüfung und Zählung im selben Block: parallele Anfragen können die Sperre nicht unterlaufen.
+   wait=LOGIN_THROTTLE.retry_after(key)
+   if wait:return respond(start,"429 Too Many Requests",{"error":f"Zu viele fehlgeschlagene Anmeldungen. Bitte in {wait} Sekunden erneut versuchen."},[("Retry-After",str(wait))])
+   u=c.execute("SELECT * FROM users WHERE username=?",(login_name,)).fetchone()
+   # Unbekannte Namen kosten dieselbe Rechenzeit wie ein falsches Passwort (keine Benutzer-Enumeration über die Antwortzeit).
+   if not password_ok(d.get("password",""),u["password"] if u else DUMMY_HASH) or not u:
+    LOGIN_THROTTLE.failure(key,known=bool(u));return respond(start,"401 Unauthorized",{"error":"Anmeldung fehlgeschlagen"})
+   LOGIN_THROTTLE.success(key)
    token,csrf=secrets.token_urlsafe(32),secrets.token_urlsafe(24); c.execute("INSERT INTO sessions VALUES(?,?,?,?)",(token,u["id"],csrf,int(time.time())+TTL))
   return respond(start,"200 OK",{"user":{"username":u["username"],"role":u["role"]},"csrf":csrf},[("Set-Cookie",session_cookie(token))])
  if path=="/api/logout" and method=="POST":
@@ -721,7 +758,10 @@ def api(env,start):
   if not isinstance(old,str) or not isinstance(new,str) or len(old)>256 or len(new)>256:raise ValueError("Passwortangaben ungültig")
   with ACCOUNT_LOCK:
    u=protect(env)
-   if not password_ok(old,u["password"]):return respond(start,"403 Forbidden",{"error":"Das aktuelle Passwort ist falsch"})
+   key="passwort:"+str(u["id"]);wait=LOGIN_THROTTLE.retry_after(key)
+   if wait:return respond(start,"429 Too Many Requests",{"error":f"Zu viele Fehlversuche. Bitte in {wait} Sekunden erneut versuchen."},[("Retry-After",str(wait))])
+   if not password_ok(old,u["password"]):LOGIN_THROTTLE.failure(key,known=True);return respond(start,"403 Forbidden",{"error":"Das aktuelle Passwort ist falsch"})
+   LOGIN_THROTTLE.success(key)
    if len(new)<12:raise ValueError("Neues Passwort ungültig (mindestens 12 Zeichen)")
    if new==old:raise ValueError("Das neue Passwort muss sich vom aktuellen unterscheiden")
    token,csrf=secrets.token_urlsafe(32),secrets.token_urlsafe(24)

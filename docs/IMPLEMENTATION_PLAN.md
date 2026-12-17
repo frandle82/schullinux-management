@@ -56,3 +56,11 @@ Prüfung: Sicherheit und QA ohne kritische oder hohe Befunde; Befunde (Gerät de
 - [x] P3.5 Tests, unabhängige Sicherheitsprüfung, Abnahmekriterien.
 
 Prüfung: Sicherheit ohne kritische oder hohe Befunde. Behoben: hängende Tasten nach Absturz, durch Text blockierte Wächter, ersetzbarer X-Fehlerbehandler, Strg+Alt+Entf. Offen (niedrig): Tastaturbelegung bei mehreren Layout-Gruppen, kein `XInitThreads`, ein Textstück mit sehr neuen Unicode-Zeichen kann ganz verworfen werden. Abnahme: PRAXISABNAHME.md P3 (offen).
+
+## Phase 4 – Stabilisierung und Qualitätssicherung (0.11.1)
+Branch `fix/v0.11.1-stabilisierung`, Ausgang `da95e92` (0.11.0 plus Dokumentation).
+- [x] P4.1 Browsertest-Harness: Zeitgrenzen, Aufräumen, Diagnose, kein verdeckendes Wiederholen; 10 Läufe in Folge (`tests/browser_repeat.sh`).
+- [x] P4.2 Fehlversuch-Sperre für Anmeldung und Passwortänderung; Tests für Sitzungsablauf und veraltetes CSRF-Token.
+- [x] P4.3 Gerätekarte mit einheitlichen Angaben; Vollbild-Ersatz; Wiederaufnahme der Live-Ansicht.
+- [x] P4.4 Updatepfade 0.11.0 → 0.11.1 samt Rollback und Rückstufungsschutz automatisch geprüft.
+- [x] P4.5 Dokumentation bereinigt (Zustandsmatrix), Praxisabnahme: [PRAXISABNAHME_0.11.1.md](PRAXISABNAHME_0.11.1.md) (nicht ausgefüllt).

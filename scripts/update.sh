@@ -4,7 +4,8 @@ set -Eeuo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 [[ $EUID == 0 || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Als root ausführen'; exit 1; }
 cd "$(dirname "$0")/.."
-[[ "$(cat VERSION)" == "0.11.0" ]] || { echo 'Dieses Update ist ausschließlich für 0.11.0'; exit 1; }
+new_version=$(cat VERSION)
+[[ "$new_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Ungültige Version im Update-Archiv'; exit 1; }
 [[ -f app.py && -f manage.py && -f agent_server.py && -f client/schullinux-agent && -f client/schullinux-helper && -f client/schullinux-session-agent && -f client/install-agent-client.sh && -f static/index.html && -f static/style.css && -f static/app.js && -f static/preview.js && -f static/live.js && -f static/streams.js && -f static/control.js && -f client/install-transfer-client.sh && -f client/schullinux-transfer-sync && -f client/install-maintenance-client.sh && -f client/schullinux-maint && -f client/schullinux-maint-gate && -f client/schullinux-internet && -f systemd/schullinux.service && -f scripts/schullinux-update ]] || { echo 'Release unvollständig'; exit 1; }
 APP_DIR=${SCHULLINUX_APP_DIR:-/opt/schullinux}
 DATA_DIR=${SCHULLINUX_DATA_DIR:-/var/lib/schullinux}
@@ -15,6 +16,12 @@ UPDATER_BIN=${SCHULLINUX_UPDATER_BIN:-/usr/local/sbin/schullinux-update}
 [[ "$DATA_DIR" == /var/lib/schullinux || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Ungültiges Datenverzeichnis'; exit 1; }
 [[ "$UPDATER_BIN" == /usr/local/sbin/schullinux-update || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Ungültiger Updater-Pfad'; exit 1; }
 [[ -f "$APP_DIR/app.py" && -f "$DATA_DIR/db.sqlite" ]] || { echo 'Bestehende 0.1-Installation fehlt'; exit 1; }
+# Keine Rückstufung: Datenbank-Migrationen sind nicht umkehrbar. Eine unbekannte alte Version (sehr alte Installation) wird zugelassen.
+if [[ -f "$APP_DIR/VERSION" ]]; then
+ old_version=$(cat "$APP_DIR/VERSION")
+ [[ "$old_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Die installierte VERSION-Datei ist ungültig; bitte prüfen'; exit 1; }
+ [[ "$(printf '%s\n%s\n' "$old_version" "$new_version" | sort -V | head -n1)" == "$old_version" ]] || { echo "Rückstufung von $old_version auf $new_version wird nicht unterstützt"; exit 1; }
+else old_version=""; fi
 python3 -m py_compile app.py manage.py agent_server.py
 SCHULLINUX_APP_DIR="$APP_DIR" SCHULLINUX_DATA_DIR="$DATA_DIR" SCHULLINUX_DB="$DATA_DIR/db.sqlite" python3 manage.py check-compatibility
 mkdir -p "$BACKUP_BASE"
@@ -66,10 +73,10 @@ if [[ ${SCHULLINUX_TEST_MODE:-0} != 1 ]]; then
  systemctl start schullinux
  ok=0
  for i in {1..20}; do
-  if systemctl is-active --quiet schullinux && curl -fsS --max-time 2 http://127.0.0.1:8000/api/health | grep -Eq '"version": *"0.11.0"'; then ok=1; break; fi
+  if systemctl is-active --quiet schullinux && curl -fsS --max-time 2 http://127.0.0.1:8000/api/health | grep -Eq "\"version\": *\"${new_version//./\\.}\""; then ok=1; break; fi
   sleep 1
  done
  [[ $ok == 1 ]]
 fi
 trap - ERR
-echo "Update 0.11.0 erfolgreich. Sicherung: $backup"
+echo "Update ${old_version:-unbekannt} → $new_version erfolgreich. Sicherung: $backup"
