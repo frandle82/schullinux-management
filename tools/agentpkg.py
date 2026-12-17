@@ -4,6 +4,8 @@
   agentpkg.py keygen [--dir ~/.schullinux-signing]      Signaturschlüssel erzeugen (privat nur lokal, nie ins Repository)
   agentpkg.py build  [--key DATEI] [--out agent-packages] Paket aus client/ bauen und signieren
   agentpkg.py check  [--out agent-packages]             Pakete prüfen: Signatur, Prüfsummen, Übereinstimmung mit client/
+  agentpkg.py deb    [--key DATEI] [--out agent-packages] Installationspaket schullinux-client_VERSION_all.deb bauen und signieren
+  agentpkg.py debcheck [--out agent-packages]           .deb prüfen: Aufbau, Signatur, Übereinstimmung mit client/
 """
 import argparse, gzip, hashlib, importlib.machinery, importlib.util, io, json, os, re, subprocess, sys, tarfile, tempfile
 from pathlib import Path
@@ -103,6 +105,108 @@ def cmd_build(args):
     print(f"Paket {version} gebaut und signiert (Schlüssel {identifier}): {out}")
 
 
+CLIENT_SCRIPTS = ("install-agent-client.sh", "install-maintenance-client.sh", "install-transfer-client.sh", "schullinux-agent", "schullinux-helper",
+                  "schullinux-session-agent", "schullinux-unlock", "schullinux-updater", "schullinux-maint", "schullinux-maint-gate",
+                  "schullinux-internet", "schullinux-transfer-sync")
+DEB_DEPENDS = ("python3 (>= 3.10), python3-gi, gir1.2-gst-plugins-bad-1.0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, "
+               "gstreamer1.0-plugins-ugly, gstreamer1.0-nice, gstreamer1.0-x, openssl, openssh-server, nftables, systemd, util-linux, sudo, ca-certificates")
+LIBDIR = "usr/lib/schullinux-client/"
+
+
+def tar_entry(archive, name, data=b"", mode=0o644, directory=False):
+    info = tarfile.TarInfo(name + ("/" if directory else ""))
+    info.type = tarfile.DIRTYPE if directory else tarfile.REGTYPE
+    info.size, info.mtime, info.mode, info.uid, info.gid, info.uname, info.gname = (0 if directory else len(data)), 0, mode, 0, 0, "root", "root"
+    archive.addfile(info, None if directory else io.BytesIO(data))
+
+
+def gz_tar(entries):
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w", format=tarfile.GNU_FORMAT) as archive:
+        for name, data, mode, directory in entries:
+            tar_entry(archive, name, data, mode, directory)
+    out = io.BytesIO()
+    with gzip.GzipFile(fileobj=out, mode="wb", mtime=0, compresslevel=9) as handle:
+        handle.write(raw.getvalue())
+    return out.getvalue()
+
+
+def ar_archive(members):
+    out = b"!<arch>\n"
+    for name, data in members:
+        out += f"{name + '/':<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(data):<10}`\n".encode() + data + (b"\n" if len(data) % 2 else b"")
+    return out
+
+
+def client_version():
+    return (ROOT / "VERSION").read_text().strip()
+
+
+def deb_payload():
+    files = {LIBDIR + n: ((ROOT / "client" / n).read_bytes(), 0o755) for n in CLIENT_SCRIPTS}
+    for unit in sorted((ROOT / "client" / "units").iterdir()):
+        files[LIBDIR + "units/" + unit.name] = (unit.read_bytes(), 0o644)
+    for pub in sorted(TRUST.glob("*.pub")):
+        files[LIBDIR + "trust/" + pub.name] = (pub.read_bytes(), 0o644)
+    files["usr/sbin/schullinux-client-setup"] = ((ROOT / "client" / "schullinux-client-setup").read_bytes(), 0o755)
+    return files
+
+
+def build_deb(version):
+    files = deb_payload()
+    dirs = sorted({"/".join(n.split("/")[:i]) for n in files for i in range(1, len(n.split("/")))})
+    data_entries = [(d, b"", 0o755, True) for d in dirs] + [(n, d, m, False) for n, (d, m) in sorted(files.items())]
+    md5 = "".join(f"{hashlib.md5(d).hexdigest()}  {n}\n" for n, (d, _) in sorted(files.items())).encode()
+    size = sum(len(d) for d, _ in files.values()) // 1024 + 1
+    control = (f"Package: schullinux-client\nVersion: {version}\nSection: admin\nPriority: optional\nArchitecture: all\nInstalled-Size: {size}\n"
+               f"Depends: {DEB_DEPENDS}\nMaintainer: SchulLinux <noreply@schullinux.invalid>\n"
+               "Description: SchulLinux Client-Einrichtung\n Installiert den SchulLinux-Agenten samt Wartungs-, Update- und Dateiuebertragungskomponenten.\n"
+               " Einrichtung: sudo schullinux-client-setup\n").encode()
+    control_entries = [("./", b"", 0o755, True), ("./control", control, 0o644, False), ("./md5sums", md5, 0o644, False)]
+    data = [("./" + n if not n.startswith("./") else n, d, m, dr) for n, d, m, dr in data_entries]
+    return ar_archive([("debian-binary", b"2.0\n"), ("control.tar.gz", gz_tar(control_entries)), ("data.tar.gz", gz_tar(data))])
+
+
+def cmd_deb(args):
+    key = Path(args.key).expanduser()
+    public = subprocess.run(["openssl", "ec", "-in", str(key), "-pubout"], check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+    if not (TRUST / f"{updater.key_id(public)}.pub").is_file():
+        sys.exit("Der öffentliche Schlüssel dieses Signaturschlüssels fehlt in deployment/trust/.")
+    version = client_version()
+    out = Path(args.out) / "client"
+    out.mkdir(parents=True, exist_ok=True)
+    deb = out / f"schullinux-client_{version}_all.deb"
+    raw = build_deb(version)
+    deb.write_bytes(raw)
+    Path(str(deb) + ".sig").write_bytes(sign(key, raw))
+    Path(str(deb) + ".sha256").write_text(f"{hashlib.sha256(raw).hexdigest()}  {deb.name}\n")
+    print(f"Installationspaket gebaut und signiert: {deb}")
+
+
+def verify_detached(path, signature):
+    for pub in sorted(TRUST.glob("*.pub")):
+        done = subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(pub), "-signature", str(signature), str(path)], capture_output=True)
+        if done.returncode == 0:
+            return pub.stem
+    return None
+
+
+def cmd_debcheck(args):
+    debs = sorted((Path(args.out) / "client").glob("schullinux-client_*_all.deb"))
+    if not debs:
+        print("Kein Installationspaket vorhanden")
+        return 1
+    problems = 0
+    for deb in debs:
+        sig = Path(str(deb) + ".sig")
+        identifier = verify_detached(deb, sig) if sig.is_file() else None
+        stale = deb.read_bytes() != build_deb(deb.name.split("_")[1]) if deb.name.split("_")[1] == client_version() else False
+        if not identifier or stale:
+            problems += 1
+        print(("OK  " if identifier and not stale else "FEHLER ") + deb.name + (f" (Schlüssel {identifier})" if identifier else " Signatur ungültig") + (" weicht von client/ ab: neu bauen" if stale else ""))
+    return 1 if problems else 0
+
+
 def package_dirs(out):
     return sorted(path for path in Path(out).glob("*.*.*") if path.is_dir())
 
@@ -140,8 +244,13 @@ def main():
     b.add_argument("--out", default=str(ROOT / "agent-packages"))
     c = sub.add_parser("check")
     c.add_argument("--out", default=str(ROOT / "agent-packages"))
+    d = sub.add_parser("deb")
+    d.add_argument("--key", default="~/.schullinux-signing/update-signing.key")
+    d.add_argument("--out", default=str(ROOT / "agent-packages"))
+    e = sub.add_parser("debcheck")
+    e.add_argument("--out", default=str(ROOT / "agent-packages"))
     args = parser.parse_args()
-    return {"keygen": cmd_keygen, "build": cmd_build, "check": cmd_check}[args.cmd](args) or 0
+    return {"keygen": cmd_keygen, "build": cmd_build, "check": cmd_check, "deb": cmd_deb, "debcheck": cmd_debcheck}[args.cmd](args) or 0
 
 
 if __name__ == "__main__":

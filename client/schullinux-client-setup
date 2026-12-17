@@ -1,0 +1,258 @@
+#!/usr/bin/python3 -I
+"""SchulLinux Client-Einrichtung: ein Befehl für Ersteinrichtung, Übernahme bestehender Clients und Image-Vorbereitung.
+
+  sudo schullinux-client-setup                       Ersteinrichtung (fragt Server, Fingerabdruck und Code ab)
+  sudo schullinux-client-setup --migrate             bestehenden Client auf die neue Agent-Generation bringen (keine neue Registrierung)
+  sudo schullinux-client-setup --prepare-image       Registrierung und Schlüssel vor dem Klonen eines Basisimages entfernen
+
+Jeder Schritt wertet sein tatsächliches Ergebnis aus: Ein Fehler wird als FEHLER angezeigt und nie als Erfolg gezählt.
+Der private Geräteschlüssel entsteht auf diesem Gerät und verlässt es nie. Der Registrierungscode wird erst gesendet, nachdem
+das Serverzertifikat dem angegebenen Fingerabdruck entspricht. Vertrauensmodell: docs/CLIENT_REGISTRATION.md.
+"""
+import argparse, getpass, hashlib, hmac, json, os, pwd, re, shutil, socket, ssl, subprocess, sys, tempfile, time
+from pathlib import Path
+
+LIB = Path(os.getenv("SCHULLINUX_CLIENT_LIB", "/usr/lib/schullinux-client"))
+STATE = Path("/var/lib/schullinux-agent")
+AGENT_USER = "slmc-agent"
+SUPPORTED = {"ubuntu": (22, 4), "debian": (12, 0), "linuxmint": (21, 0), "zorin": (16, 0)}
+TOOLS = ("openssl", "systemctl", "systemd-run", "loginctl", "runuser", "python3", "sshd", "useradd")
+results = []
+
+
+def say(name, ok, detail=""):
+    results.append((name, ok))
+    mark = "OK" if ok else "FEHLER"
+    print(f"{name:<44}{mark}" + (f"   {detail}" if detail else ""), flush=True)
+    return ok
+
+
+def fail(name, detail):
+    say(name, False, detail)
+    print("\nEinrichtung abgebrochen. Es wurde nichts als Erfolg gemeldet.", file=sys.stderr)
+    sys.exit(1)
+
+
+def run(args, **kw):
+    return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=kw.pop("timeout", 300), **kw)
+
+
+def normalize(value):
+    cleaned = re.sub(r"[^0-9a-fA-F]", "", str(value).removeprefix("SHA256:").removeprefix("sha256:")).lower()
+    if len(cleaned) != 64:
+        raise ValueError("Der Fingerabdruck muss 64 Hexadezimalzeichen haben (SHA-256)")
+    return cleaned
+
+
+def server_certificate(host, port):
+    """(DER, PEM) des vom Server vorgewiesenen Zertifikats. Geprüft wird später nur der Fingerabdruck."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    with socket.create_connection((host, port), timeout=10) as sock, context.wrap_socket(sock, server_hostname=host) as tls:
+        der = tls.getpeercert(binary_form=True)
+    return der, ssl.DER_cert_to_PEM_cert(der)
+
+
+def os_ok():
+    values = {}
+    try:
+        for line in Path("/etc/os-release").read_text(errors="replace").splitlines():
+            key, _, value = line.partition("=")
+            values[key] = value.strip().strip('"')
+    except OSError:
+        return False, "os-release nicht lesbar"
+    ident = values.get("ID", "")
+    base = ident if ident in SUPPORTED else next((x for x in values.get("ID_LIKE", "").split() if x in SUPPORTED), None)
+    if not base:
+        return False, "Betriebssystem wird nicht unterstützt: " + ident
+    try:
+        major, _, minor = values.get("VERSION_ID", "0").partition(".")
+        if ident in SUPPORTED and (int(major), int(minor or 0)) < SUPPORTED[base]:
+            return False, "Systemversion zu alt: " + values.get("VERSION_ID", "")
+    except ValueError:
+        return False, "Systemversion unbekannt"
+    return True, values.get("PRETTY_NAME", ident)
+
+
+def prerequisites():
+    missing = [t for t in TOOLS if not shutil.which(t, path="/usr/sbin:/usr/bin:/sbin:/bin")]
+    if missing:
+        return False, "fehlen: " + ", ".join(missing) + " (apt-get install openssl systemd util-linux openssh-server python3)"
+    probe = run(["python3", "-I", "-c", """import gi
+for n in ("Gst","GstWebRTC","GstSdp","Gtk"): gi.require_version(n,"3.0" if n=="Gtk" else "1.0")
+from gi.repository import Gst
+Gst.init(None)
+raise SystemExit(0 if all(Gst.ElementFactory.find(e) for e in ("ximagesrc","x264enc","webrtcbin","nicesrc","dtlsenc","srtpenc","h264parse","rtph264pay")) else 1)"""])
+    if probe.returncode != 0:
+        return False, "Pakete für die Live-Ansicht fehlen (python3-gi, gstreamer1.0-plugins-*, gstreamer1.0-nice, gstreamer1.0-x)"
+    if shutil.disk_usage("/var").free < 200 * 1024 * 1024:
+        return False, "weniger als 200 MB frei unter /var"
+    return True, ""
+
+
+def registered():
+    return all((STATE / name).is_file() and (STATE / name).stat().st_size for name in ("agent.json", "client.crt", "client.key", "ca.crt"))
+
+
+def enroll(url, fingerprint, code):
+    """Registrierung über den Agenten (erzeugt Schlüssel und Antrag im Konto slmc-agent, prüft den Fingerabdruck vor dem Senden)."""
+    if not run(["id", AGENT_USER]).returncode == 0:
+        done = run(["useradd", "--system", "--home-dir", "/nonexistent", "--no-create-home", "--shell", "/usr/sbin/nologin", AGENT_USER])
+        if done.returncode != 0:
+            return False, done.stdout[-200:]
+    STATE.mkdir(parents=True, exist_ok=True)
+    pw = pwd.getpwnam(AGENT_USER)
+    os.chown(STATE, pw.pw_uid, pw.pw_gid)
+    os.chmod(STATE, 0o700)
+    done = run(["runuser", "-u", AGENT_USER, "--", "/usr/bin/python3", "-I", str(LIB / "schullinux-agent"), "enroll", "--server", url, "--fingerprint", fingerprint],
+               input=code + "\n")
+    return done.returncode == 0, (done.stdout.strip().splitlines() or [""])[-1][:200]
+
+
+def extras():
+    try:
+        value = json.loads((STATE / "enrollment.json").read_text())
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def wait_for_agent(since, seconds=90):
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        try:
+            health = json.loads((STATE / "health.json").read_text())
+            if health.get("ok") is True and int(health.get("at", 0)) >= since:
+                return True
+        except (OSError, ValueError):
+            pass
+        time.sleep(2)
+    return False
+
+
+def install_feature_scripts(features, data, server_url, cert_file, migrate):
+    """Die bestehenden, einzeln getesteten Installationsskripte; sie werden nur mit geprüften Eingaben gestartet."""
+    env = {**os.environ, "LC_ALL": "C.UTF-8", "SCHULLINUX_NO_UPDATER": "0" if features.get("auto_update", True) else "1",
+           "FERNSTEUERUNG": "1" if features.get("control") else "0" if not migrate else ""}
+    env = {k: v for k, v in env.items() if v != ""}
+    done = run(["bash", str(LIB / "install-agent-client.sh"), server_url, cert_file], env=env)
+    if not say("SchulLinux-Agent und Sitzungs-Agent installieren", done.returncode == 0, "" if done.returncode == 0 else done.stdout.strip()[-300:]):
+        return False
+    ssh = data.get("ssh") or {}
+    with tempfile.TemporaryDirectory() as work:
+        if features.get("files", True):
+            key = ssh.get("transfer_public_key", "")
+            if not key:
+                say("Dateiübertragung einrichten", False, "Der Server hat keinen Transferschlüssel (deployment/server/transfer-key.sh)")
+            else:
+                Path(work, "transfer.pub").write_text(key + "\n")
+                done = run(["bash", str(LIB / "install-transfer-client.sh"), str(Path(work, "transfer.pub"))])
+                say("Dateiübertragung einrichten", done.returncode == 0, "" if done.returncode == 0 else done.stdout.strip()[-300:])
+        if features.get("maintenance", True) or features.get("internet", True):
+            key = ssh.get("maintenance_public_key", "")
+            networks = [n for n in data.get("school_networks") or [] if isinstance(n, str)] if features.get("internet", True) else []
+            if not key:
+                say("Wartung einrichten", False, "Der Server hat keinen Wartungsschlüssel (deployment/server/maintenance-key.sh)")
+            else:
+                Path(work, "maint.pub").write_text(key + "\n")
+                done = run(["bash", str(LIB / "install-maintenance-client.sh"), str(Path(work, "maint.pub")), *networks])
+                say("Wartung" + (" und Internetsperre" if networks else "") + " einrichten", done.returncode == 0, "" if done.returncode == 0 else done.stdout.strip()[-300:])
+            if features.get("internet", True) and not networks:
+                say("Internetsperre einrichten", False, "Der Server kennt kein Schulnetz (Administration: Internet, Schulnetze)")
+    return True
+
+
+def prepare_image(assume_yes):
+    print("Dieser Befehl entfernt die Registrierung und alle Schlüssel dieses Geräts, damit das Image geklont werden kann.")
+    if not assume_yes and input("Fortfahren? [ja/nein] ").strip().lower() != "ja":
+        return 1
+    systemctl = shutil.which("systemctl")
+    run([systemctl, "stop", "schullinux-agent.service"])
+    for name in ("client.key", "client.crt", "ca.crt", "agent.json", "health.json", "enrollment.json", "client.key.pending", "client.csr"):
+        try:
+            (STATE / name).unlink()
+        except FileNotFoundError:
+            pass
+    shutil.rmtree(STATE / "update", ignore_errors=True)
+    for path in Path("/etc/ssh").glob("ssh_host_*"):
+        path.unlink()
+    say("Registrierung und Geräteschlüssel entfernt", not registered())
+    print("SSH-Hostschlüssel wurden entfernt; sie entstehen beim ersten Start neu (Ubuntu: sudo dpkg-reconfigure openssh-server).")
+    print("Zusätzlich vor dem Klonen: sudo truncate -s0 /etc/machine-id. Danach das Gerät herunterfahren und das Image erstellen.")
+    return 0 if all(ok for _, ok in results) else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--server", help="Adresse des Managementservers (IP oder Name)")
+    parser.add_argument("--port", type=int, default=8443)
+    parser.add_argument("--fingerprint", help="SHA-256-Fingerabdruck des Serverzertifikats (im Dashboard unter Geräte angezeigt)")
+    parser.add_argument("--code", help="Registrierungscode (besser leer lassen: er wird dann verdeckt abgefragt)")
+    parser.add_argument("--migrate", action="store_true", help="vorhandene Registrierung behalten und nur die neue Agent-Generation installieren")
+    parser.add_argument("--prepare-image", action="store_true")
+    parser.add_argument("--yes", action="store_true", help="keine Rückfragen bei --prepare-image")
+    args = parser.parse_args()
+    if os.geteuid() != 0:
+        print("Bitte als root ausführen: sudo schullinux-client-setup", file=sys.stderr)
+        return 1
+    print("SchulLinux Client-Einrichtung\n")
+    if args.prepare_image:
+        return prepare_image(args.yes)
+    ok, detail = os_ok()
+    if not say("Betriebssystem prüfen", ok, detail):
+        return 1
+    ok, detail = prerequisites()
+    if not say("Systemvoraussetzungen prüfen", ok, detail):
+        return 1
+    if not (LIB / "install-agent-client.sh").is_file():
+        fail("Installationsdateien prüfen", f"{LIB} ist unvollständig: Paket neu installieren")
+    already = registered()
+    if args.migrate and not already:
+        fail("Vorhandene Registrierung prüfen", "Dieses Gerät ist nicht registriert; --migrate gilt nur für bereits registrierte Clients")
+    server = args.server or input("Managementserver (IP oder Name): ").strip()
+    if not server or not re.fullmatch(r"[A-Za-z0-9.:-]{1,253}", server):
+        fail("Serveradresse prüfen", "ungültig")
+    fingerprint = args.fingerprint or input("Fingerabdruck des Servers (aus dem Dashboard): ").strip()
+    try:
+        expected = normalize(fingerprint)
+    except ValueError as error:
+        fail("Fingerabdruck prüfen", str(error))
+    try:
+        der, pem = server_certificate(server, args.port)
+    except (OSError, ssl.SSLError) as error:
+        fail("Serveridentität überprüfen", f"keine TLS-Verbindung zu {server}:{args.port}: {error}")
+    if not hmac.compare_digest(hashlib.sha256(der).hexdigest(), expected):
+        fail("Serveridentität überprüfen", "Das Serverzertifikat entspricht nicht dem angegebenen Fingerabdruck. Es wurde nichts gesendet.")
+    say("Serveridentität überprüfen", True)
+    url = f"https://{server if ':' not in server else '[' + server + ']'}:{args.port}"
+    since = int(time.time())
+    if already:
+        say("Registrierung", True, "vorhanden, Gerätezertifikat bleibt unverändert")
+        data = extras()
+    else:
+        code = args.code or getpass.getpass("Registrierungscode: ").strip()
+        ok, detail = enroll(url, expected, code)
+        if not say("Geräteschlüssel erzeugen, Gerätezertifikat beziehen", ok, detail):
+            return 1
+        data = extras()
+    with tempfile.NamedTemporaryFile("w", suffix=".crt") as handle:
+        handle.write(pem)
+        handle.flush()
+        features = data.get("features") if isinstance(data.get("features"), dict) else {}
+        if args.migrate or already:
+            features = {**{k: True for k in ("screen", "files", "internet", "maintenance", "auto_update")}, **features, "control": None}
+        if not install_feature_scripts(features, data, url, handle.name, args.migrate or already):
+            return 1
+    alive = wait_for_agent(since)
+    say("Agent meldet sich beim Server", alive, "" if alive else "Keine erfolgreiche Meldung innerhalb von 90 Sekunden: journalctl -u schullinux-agent")
+    print()
+    if all(ok for _, ok in results):
+        print("Registrierung erfolgreich." if not (args.migrate or already) else "Übernahme erfolgreich.")
+        return 0
+    print("Einrichtung unvollständig: siehe die mit FEHLER markierten Schritte.", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

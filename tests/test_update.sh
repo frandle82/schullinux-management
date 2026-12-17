@@ -17,12 +17,13 @@ PY
 [[ "$(cat "$root/nginx.conf")" == 'nginx und tls bleiben extern' ]]
 grep -q -- '-rc\\.' "$launcher"
 for f in install-transfer-client.sh schullinux-transfer-sync install-maintenance-client.sh schullinux-maint schullinux-maint-gate schullinux-internet install-agent-client.sh schullinux-agent schullinux-helper; do [[ -x "$app/client/$f" ]]; done
-[[ -f "$app/agent_server.py" ]]
+[[ -f "$app/agent_server.py" && -f "$app/agent_update.py" && -f "$app/client/schullinux-updater" && -f "$app/client/schullinux-client-setup" && -f "$app/client/units/schullinux-agent.service" ]]
+ls "$app"/deployment/trust/*.pub >/dev/null
 target=$(cat VERSION)
 [[ "$(cat "$app/VERSION")" == "$target" ]]
 # Updatepfade: jede ältere Veröffentlichung (und dieselbe Version erneut) führt auf die Zielversion; Daten bleiben erhalten, Rückstufung wird verweigert.
 run_update(){ SCHULLINUX_TEST_MODE=1 SCHULLINUX_APP_DIR="$app" SCHULLINUX_DATA_DIR="$data" SCHULLINUX_DB="$data/db.sqlite" SCHULLINUX_UNIT_FILE="$unit" SCHULLINUX_UPDATER_BIN="$launcher" SCHULLINUX_BACKUP_BASE="$backup" bash scripts/update.sh; }
-for from in 0.11.0 0.11.1 "$target"; do
+for from in 0.11.0 0.12.0 "$target"; do
  printf '%s\n' "$from" > "$app/VERSION"; run_update >/dev/null
  [[ "$(cat "$app/VERSION")" == "$target" ]]
  python3 - "$data/db.sqlite" <<'PY'

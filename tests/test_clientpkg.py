@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""Client-Installationspaket (.deb): Aufbau, Inhalt, Prüfsummen, Wiederholbarkeit; Einrichtungsprogramm: Fingerabdruck, Eingaben."""
+import hashlib, io, tarfile, unittest, unittest.mock
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
+import agentpkg
+setup = SourceFileLoader('slmc_setup', str(ROOT / 'client/schullinux-client-setup')).load_module()
+
+
+def ar_members(raw):
+    assert raw[:8] == b'!<arch>\n'
+    pos, out = 8, {}
+    while pos < len(raw):
+        header = raw[pos:pos + 60]
+        assert header[58:60] == b'`\n'
+        name, size = header[:16].decode().strip().rstrip('/'), int(header[48:58])
+        out[name] = raw[pos + 60:pos + 60 + size]
+        pos += 60 + size + size % 2
+    return out
+
+
+class DebTest(unittest.TestCase):
+    def setUp(self):
+        self.raw = agentpkg.build_deb('0.13.0')
+        self.members = ar_members(self.raw)
+
+    def test_member_order_and_names(self):
+        self.assertEqual(list(self.members), ['debian-binary', 'control.tar.gz', 'data.tar.gz'])
+        self.assertEqual(self.members['debian-binary'], b'2.0\n')
+
+    def test_control(self):
+        with tarfile.open(fileobj=io.BytesIO(self.members['control.tar.gz'])) as t:
+            control = t.extractfile('./control').read().decode()
+        for line in ('Package: schullinux-client', 'Version: 0.13.0', 'Architecture: all'):
+            self.assertIn(line, control)
+        self.assertTrue(control.endswith('\n'))
+
+    def test_data_files_and_checksums(self):
+        with tarfile.open(fileobj=io.BytesIO(self.members['data.tar.gz'])) as t:
+            names = {m.name: m for m in t.getmembers()}
+            self.assertEqual({m.type for m in names.values()} - {tarfile.REGTYPE, tarfile.DIRTYPE}, set())
+            self.assertTrue(all(not n.startswith('/') and '..' not in n for n in names))
+            self.assertEqual(names['./usr/sbin/schullinux-client-setup'].mode, 0o755)
+            self.assertIn('./usr/lib/schullinux-client/schullinux-updater', names)
+            self.assertIn('./usr/lib/schullinux-client/units/schullinux-agent.service', names)
+            self.assertTrue(any(n.startswith('./usr/lib/schullinux-client/trust/') and n.endswith('.pub') for n in names))
+            self.assertFalse(any('.key' in n or 'private' in n for n in names))
+            data = {n[2:]: t.extractfile(m).read() for n, m in names.items() if m.isfile()}
+        with tarfile.open(fileobj=io.BytesIO(self.members['control.tar.gz'])) as t:
+            md5 = t.extractfile('./md5sums').read().decode().splitlines()
+        self.assertEqual(len(md5), len(data))
+        for line in md5:
+            digest, name = line.split('  ', 1)
+            self.assertEqual(hashlib.md5(data[name]).hexdigest(), digest)
+
+    def test_reproducible(self):
+        self.assertEqual(self.raw, agentpkg.build_deb('0.13.0'))
+
+
+class SetupTest(unittest.TestCase):
+    def test_fingerprint_normalisation(self):
+        digest = hashlib.sha256(b'x').hexdigest()
+        colon = ':'.join(digest[i:i + 2] for i in range(0, 64, 2)).upper()
+        self.assertEqual(setup.normalize(colon), digest)
+        self.assertEqual(setup.normalize('SHA256:' + digest), digest)
+        for bad in ('', 'abc', digest[:-1], digest + '00'):
+            with self.assertRaises(ValueError):
+                setup.normalize(bad)
+
+    def test_fails_without_root(self):
+        import os
+        if os.geteuid() != 0:
+            with unittest.mock.patch.object(sys, 'argv', ['x']):
+                self.assertEqual(setup.main(), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()

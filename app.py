@@ -851,6 +851,49 @@ def run_action(u,d):
   with ThreadPoolExecutor(max_workers=16) as pool:items.update({r["id"]:r for r in pool.map(lambda x:veyon_item(x,act,d),fallback)})
  results=[items[x["id"]] for x in devices]
  audit(u,act,ids,results);return "200 OK",{"batch":batch,"results":results}
+def public_key_of(cfg_path):
+ """Öffentlicher Schlüssel (eine Zeile) zum privaten Schlüssel einer Kanal-Konfiguration; leer, wenn nicht eingerichtet."""
+ try:
+  cfg=json.loads(Path(cfg_path).read_text());line=Path(str(cfg["identity_file"])+".pub").read_text().strip().splitlines()[0]
+  return line if re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]{20,100}( [ -~]{0,60})?",line) else ""
+ except (OSError,ValueError,KeyError,IndexError,TypeError):return ""
+def enrollment_extras(device_id):
+ """Was das Gerät zur Einrichtung braucht und nicht geheim ist: Name, gewählte Funktionen, öffentliche SSH-Schlüssel des Servers, Schulnetze."""
+ with con() as c:
+  dev=c.execute("SELECT name FROM devices WHERE id=?",(device_id,)).fetchone();agent=c.execute("SELECT features FROM agents WHERE device_id=?",(device_id,)).fetchone()
+ return {"device_name":dev["name"] if dev else "","features":json.loads(agent["features"] if agent else "{}"),"server_version":VERSION,
+  "ssh":{"transfer_public_key":public_key_of(TRANSFER_CFG),"maintenance_public_key":public_key_of(MAINT_CFG)},"school_networks":internet_networks()}
+def tls_fingerprint():
+ """SHA-256 des Webzertifikats (DER) als Hex; leer, wenn die Datei nicht lesbar ist. Nur das Zertifikat, nie der Schlüssel."""
+ try:
+  match=re.search(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----",Path(os.getenv("SCHULLINUX_TLS_CERT","/etc/schullinux/tls.crt")).read_text(),re.S)
+  return hashlib.sha256(ssl.PEM_cert_to_DER_cert(match.group(0))).hexdigest() if match else ""
+ except (OSError,ValueError):return ""
+KNOWN_HOSTS_LOCK=threading.Lock()
+def ensure_known_hosts(host_name,keys):
+ """Hostschlüssel, die das Gerät bei der Registrierung gemeldet hat, für Wartung und Dateiübertragung eintragen (je Datei nur einmal)."""
+ for cfg_path in (MAINT_CFG,TRANSFER_CFG):
+  try:path=Path(json.loads(cfg_path.read_text())["known_hosts"])
+  except (OSError,ValueError,KeyError,TypeError):continue
+  with KNOWN_HOSTS_LOCK:
+   try:have=path.read_text().splitlines() if path.exists() else []
+   except OSError:continue
+   add=[f"{host_name} {k}" for k in keys if f"{host_name} {k}" not in have]
+   if add:
+    try:
+     with open(path,"a") as handle:handle.write(("" if not have or path.read_text().endswith("\n") else "\n")+"\n".join(add)+"\n")
+    except OSError:LOG.warning("known_hosts %s nicht beschreibbar",path)
+def adopt_address(c,device_id,peer):
+ """Erster Kontakt eines frisch registrierten Geräts: Die vom mTLS-Kanal beobachtete Adresse wird zur Geräteadresse (nie eine vom Gerät behauptete)."""
+ row=c.execute("SELECT host FROM devices WHERE id=?",(device_id,)).fetchone()
+ if not row:return
+ if row["host"].startswith("pending-"):
+  try:c.execute("UPDATE devices SET host=? WHERE id=?",(peer,device_id))
+  except sqlite3.IntegrityError:LOG.warning("Adresse %s gehört bereits zu einem anderen Gerät",peer);return
+ elif row["host"]!=peer:return
+ keys=[r[0] for r in c.execute("SELECT key FROM device_hostkeys WHERE device_id=?",(device_id,))]
+ if keys:ensure_known_hosts(peer,keys)
+agent_server.ADDRESS_HOOK=adopt_address
 def update_api(env,start,path,method):
  """Verwaltung der zentralen Agent-Updates; ausschließlich Administratoren (docs/AGENT_UPDATE.md)."""
  def names():
@@ -970,15 +1013,26 @@ def api(env,start):
   r=update_api(env,start,path,method)
   if r is not None:return r
  if path=="/api/agents/enroll" and method=="POST":
-  # Ohne Sitzung: der Einmal-Token ist die Berechtigung.
+  # Ohne Sitzung: der Einmal-Code ist die Berechtigung.
   settings=agent_server.config()
   if not settings:raise PermissionError("Die Agent-Registrierung ist nicht eingerichtet")
   d=body(env)
   if not isinstance(d,dict):raise ValueError("Anfrage ungültig")
-  device_id,certificate,ca=agent_server.enroll(con,DATA,settings["server_names"],d.get("token"),d.get("csr"))
+  try:device_id,certificate,ca=agent_server.enroll(con,DATA,settings["server_names"],d.get("token") if d.get("token") is not None else d.get("code"),d.get("csr"),d.get("hostname"),d.get("ssh_host_keys"))
+  except agent_server.EnrollLocked as e:return respond(start,"429 Too Many Requests",{"error":str(e)+f"; bitte {e.wait} Sekunden warten"},[("Retry-After",str(e.wait))])
+  except PermissionError:
+   audit({"username":"agent"},"agent_registrierung_fehlgeschlagen",[],{"devices":0,"errors":1});raise
   audit({"username":"agent"},"agent_registriert",[device_id],{})
   server=settings["server_names"][0];server=f"[{server}]" if ":" in server else server
-  return respond(start,"201 Created",{"device_id":device_id,"certificate":certificate,"ca_certificate":ca,"agent_url":f"https://{server}:{settings['port']}"})
+  return respond(start,"201 Created",{"device_id":device_id,"certificate":certificate,"ca_certificate":ca,"agent_url":f"https://{server}:{settings['port']}",**enrollment_extras(device_id)})
+ if path=="/api/server-info" and method=="GET":
+  protect_read(env,True);settings=agent_server.config() or {}
+  return respond(start,"200 OK",{"version":VERSION,"agent_enabled":bool(settings),"server_names":settings.get("server_names",[]),"agent_port":settings.get("port",8444),"tls_sha256":tls_fingerprint(),
+   "client_package":client_package_info()})
+ if path=="/api/enrollments" and method=="GET":
+  protect_read(env,True);now_=int(time.time())
+  with con() as c:rows=[dict(x) for x in c.execute("SELECT e.device_id,e.created_by,e.created_at,e.expires_at,e.used_at,d.name FROM enrollment_tokens e JOIN devices d ON d.id=e.device_id WHERE e.used_at IS NULL AND e.expires_at>? ORDER BY e.expires_at",(now_,))]
+  return respond(start,"200 OK",{"enrollments":rows})
  if path=="/api/agents" and method=="GET":
   u=protect_read(env)
   with con() as c:agents=agent_server.list_agents(c,u["role"]=="administrator")
@@ -1143,6 +1197,27 @@ def api(env,start):
   if outcome is None:return respond(start,"404 Not Found",{"error":"Auftrag nicht gefunden"})
   if not outcome:raise ValueError("Nur wartende Aufträge können verworfen werden")
   audit(u,"auftrag_abbrechen",[row["device_id"]],{"job":m.group(1)});return respond(start,"200 OK",{"ok":True,"status":"cancelled"})
+ if path=="/api/enrollments" and method=="POST":
+  u=protect(env,True);settings=agent_server.config()
+  if not settings:raise ValueError("Die Agent-Registrierung ist nicht eingerichtet (siehe deployment/README.md)")
+  device_name=name(d.get("name",""));room=d.get("room_id") or None;addr=d.get("host") or None
+  if addr:addr=host(addr)
+  features=agent_server.clean_features(d.get("features"))
+  with con() as c:
+   c.execute("BEGIN IMMEDIATE")
+   if room is not None and not c.execute("SELECT 1 FROM rooms WHERE id=?",(room,)).fetchone():raise ValueError("Raum nicht gefunden")
+   try:cur=c.execute("INSERT INTO devices(name,host,room_id,created_at) VALUES(?,?,?,?)",(device_name,addr or "pending-"+secrets.token_hex(6),room,now()))
+   except sqlite3.IntegrityError:raise ValueError("Diese Adresse gehört bereits zu einem Gerät")
+   code,expires=agent_server.create_token(c,cur.lastrowid,u["username"],features)
+  audit(u,"agent_token",[cur.lastrowid],{"devices":1,"errors":0})
+  return respond(start,"201 Created",{"device_id":cur.lastrowid,"code":code,"token":code,"expires_at":expires,"server":settings["server_names"][0],"tls_sha256":tls_fingerprint(),"features":features})
+ if path=="/api/enrollments/revoke" and method=="POST":
+  u=protect(env,True);ids=device_ids([d.get("device_id")])
+  with con() as c:
+   n=c.execute("DELETE FROM enrollment_tokens WHERE device_id=? AND used_at IS NULL",(ids[0],)).rowcount
+   # Ein nie registriertes Gerät ohne Adresse bleibt nicht als Karteileiche zurück.
+   c.execute("DELETE FROM devices WHERE id=? AND host LIKE 'pending-%' AND NOT EXISTS (SELECT 1 FROM agents WHERE device_id=?)",(ids[0],ids[0]))
+  audit(u,"agent_code_widerrufen",ids,{"devices":n,"errors":0});return respond(start,"200 OK",{"revoked":n})
  if path in ("/api/agents/tokens","/api/agents/revoke") and method=="POST":
   u=protect(env,True);ids=device_ids([d.get("device_id")])
   if path.endswith("revoke"):
@@ -1153,7 +1228,7 @@ def api(env,start):
   if not selected_devices(ids):raise ValueError("Gerät nicht gefunden oder deaktiviert")
   with con() as c:token,expires=agent_server.create_token(c,ids[0],u["username"])
   audit(u,"agent_token",ids,{})
-  return respond(start,"201 Created",{"token":token,"expires_at":expires})
+  return respond(start,"201 Created",{"token":token,"code":token,"expires_at":expires,"tls_sha256":tls_fingerprint()})
  if path=="/api/rooms" and method=="POST":
   protect(env,True)
   with con() as c:c.execute("INSERT INTO rooms(name,created_at) VALUES(?,?)",(name(d.get("name","")),now()))
@@ -1382,6 +1457,22 @@ def api(env,start):
   except RuntimeError as e:return respond(start,"502 Bad Gateway",{"error":str(e)})
   start("200 OK",[("Content-Type","image/png" if fmt=="png" else "image/jpeg"),("Content-Length",str(len(raw))),("Cache-Control","no-store")]);return [raw]
  return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
+CLIENT_FILE=re.compile(r"schullinux-client_[0-9]+\.[0-9]+\.[0-9]+_all\.deb(\.sig|\.sha256)?")
+def client_dir():return agent_update.PACKAGES/"client"
+def client_package_info():
+ """Das signierte Client-Installationspaket (.deb), sofern auf dem Server abgelegt."""
+ try:files=sorted((x for x in client_dir().iterdir() if CLIENT_FILE.fullmatch(x.name) and x.is_file()),key=lambda x:x.name)
+ except OSError:return None
+ debs=[x for x in files if x.name.endswith(".deb")]
+ if not debs:return None
+ deb=debs[-1];return {"file":deb.name,"url":"/client/"+deb.name,"size":deb.stat().st_size,"sha256":hashlib.sha256(deb.read_bytes()).hexdigest(),"signature":"/client/"+deb.name+".sig" if (deb.parent/(deb.name+".sig")).is_file() else None}
+def client_download(path,start):
+ name=path.removeprefix("/client/")
+ if not CLIENT_FILE.fullmatch(name):return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
+ target=client_dir()/name
+ if target.is_symlink() or not target.is_file():return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
+ raw=target.read_bytes()
+ start("200 OK",[("Content-Type","application/octet-stream"),("Content-Length",str(len(raw))),("X-Content-Type-Options","nosniff"),("Content-Disposition",f'attachment; filename="{name}"'),("Cache-Control","no-store")]);return [raw]
 STATIC_TYPES={".css":"text/css; charset=utf-8",".js":"application/javascript; charset=utf-8",".html":"text/html; charset=utf-8",".svg":"image/svg+xml",".png":"image/png",".jpg":"image/jpeg",".jpeg":"image/jpeg"}
 def static_file(path,start):
  root=(Path(__file__).parent/"static").resolve(); target=(root/path.removeprefix("/static/")).resolve()
@@ -1392,6 +1483,7 @@ def application(env,start):
  try:
   if env["PATH_INFO"].startswith("/api/"):return api(env,start)
   if env["PATH_INFO"].startswith("/static/"): return static_file(env["PATH_INFO"],start)
+  if env["PATH_INFO"].startswith("/client/") and env["REQUEST_METHOD"] in ("GET","HEAD"):return client_download(env["PATH_INFO"],start)
   if env["PATH_INFO"] in ("/","/index.html"):
    raw=(Path(__file__).parent/"static/index.html").read_bytes();start("200 OK",[("Content-Type","text/html; charset=utf-8"),("Content-Length",str(len(raw))),("Content-Security-Policy","default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'")]);return [raw]
   return respond(start,"404 Not Found",{"error":"Nicht gefunden"})

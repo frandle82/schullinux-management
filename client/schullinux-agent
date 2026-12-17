@@ -3,7 +3,7 @@
 
 Aufträge und Rückmeldungen: docs/AGENT_JOBS.md. Der Agent setzt keine weitere Verwaltungssoftware auf dem Client voraus.
 
-  enroll --server https://SERVER:8443 --server-cert DATEI   (Token auf stdin)
+  enroll --server https://SERVER:8443 (--server-cert DATEI | --fingerprint SHA256)   (Registrierungscode auf stdin)
   run                                                        (Dienst)
 """
 import argparse, collections, hashlib, hmac, http.client, importlib.machinery, importlib.util, json, math, os, pwd, re, select, socket, ssl, struct, subprocess, sys, threading, time, unicodedata
@@ -103,12 +103,40 @@ def write(name, content):
     os.replace(temporary, path)
 
 
-def enroll(server, server_cert, token):
-    # Nginx weist das erste Zertifikat der Datei vor; eine Kette oder Begleittext darf folgen oder vorangehen.
-    first = re.search(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", Path(server_cert).read_text(), re.S)
-    if not first:
-        raise ValueError("Keine Zertifikatsdatei im PEM-Format")
-    pin = fingerprint(ssl.PEM_cert_to_DER_cert(first.group(0)))
+def normalize_fingerprint(value):
+    """SHA-256 als Hex, auch aus der Schreibweise "SHA256:AB:CD:..." oder mit Doppelpunkten."""
+    cleaned = re.sub(r"[^0-9a-fA-F]", "", str(value).removeprefix("SHA256:").removeprefix("sha256:")).lower()
+    if len(cleaned) != 64:
+        raise ValueError("Der Fingerabdruck des Servers muss 64 Hexadezimalzeichen haben")
+    return cleaned
+
+
+def ssh_host_keys():
+    """Öffentliche SSH-Hostschlüssel dieses Geräts (nur ed25519 und ecdsa), damit der Server Wartung und Dateiübertragung ohne
+    Handarbeit vertrauen kann. Fehlt etwas, bleibt die Liste kurz."""
+    keys = []
+    for name in ("ssh_host_ed25519_key.pub", "ssh_host_ecdsa_key.pub"):
+        try:
+            parts = Path("/etc/ssh", name).read_text().split()
+            keys.append(" ".join(parts[:2]))
+        except (OSError, IndexError):
+            pass
+    return keys
+
+
+def enroll(server, server_cert, token, expected=None):
+    """Registriert diesen Client. Vor dem Senden des Codes muss das Serverzertifikat genau dem erwarteten entsprechen:
+    entweder der Datei server_cert oder dem Fingerabdruck (SHA-256) - ohne beides wird nichts gesendet."""
+    if expected:
+        pin = normalize_fingerprint(expected)
+    elif server_cert:
+        # Nginx weist das erste Zertifikat der Datei vor; eine Kette oder Begleittext darf folgen oder vorangehen.
+        first = re.search(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", Path(server_cert).read_text(), re.S)
+        if not first:
+            raise ValueError("Keine Zertifikatsdatei im PEM-Format")
+        pin = fingerprint(ssl.PEM_cert_to_DER_cert(first.group(0)))
+    else:
+        raise ValueError("Ohne Zertifikatsdatei oder Fingerabdruck des Servers wird kein Code gesendet")
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     # Neuer Schlüssel erst nach Erfolg an die Stelle des alten: ein Fehlversuch lässt den Agenten lauffähig.
     key, request = STATE / "client.key.pending", STATE / "client.csr"
@@ -120,12 +148,15 @@ def enroll(server, server_cert, token):
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
-    status, answer = post(server, "/api/agents/enroll", {"token": token, "csr": request.read_text()}, context, pin)
+    body = {"token": token, "csr": request.read_text(), "hostname": socket.gethostname()[:63], "ssh_host_keys": ssh_host_keys()}
+    status, answer = post(server, "/api/agents/enroll", body, context, pin)
     if status != 201:
         raise ValueError(answer.get("error") or f"Registrierung abgelehnt (HTTP {status})")
     write("client.crt", answer["certificate"])
     write("ca.crt", answer["ca_certificate"])
     write("agent.json", json.dumps({"agent_url": answer["agent_url"], "device_id": answer["device_id"]}))
+    # Angaben für die Einrichtung (öffentliche Schlüssel des Servers, gewählte Funktionen); nichts Geheimes.
+    write("enrollment.json", json.dumps({k: answer.get(k) for k in ("device_id", "device_name", "features", "ssh", "school_networks", "server_version")}))
     os.replace(key, STATE / "client.key")
     request.unlink()
     return answer["device_id"]
@@ -700,12 +731,13 @@ def main(argv):
     commands = parser.add_subparsers(dest="command", required=True)
     register = commands.add_parser("enroll")
     register.add_argument("--server", required=True)
-    register.add_argument("--server-cert", required=True)
+    register.add_argument("--server-cert")
+    register.add_argument("--fingerprint")
     commands.add_parser("run")
     args = parser.parse_args(argv)
     try:
         if args.command == "enroll":
-            device_id = enroll(args.server, args.server_cert, sys.stdin.readline().strip())
+            device_id = enroll(args.server, args.server_cert, sys.stdin.readline().strip(), args.fingerprint)
             print(f"Registriert als Gerät {device_id}.")
         else:
             run()
