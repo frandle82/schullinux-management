@@ -981,15 +981,22 @@ def api(env,start):
    archive.close();raise
  if path=="/api/devices/status" and method=="GET":
   if not current(env):raise PermissionError("Anmeldung erforderlich")
-  with con() as c: devices=[dict(x) for x in c.execute("SELECT id,host FROM devices WHERE enabled=1")]
+  # Online heißt: Der Agent hat sich gemeldet (0.13.0). Nur außerhalb von agent-only prüft der Server zusätzlich den Veyon-Port.
+  with con() as c:
+   devices=[dict(x) for x in c.execute("SELECT id,host FROM devices WHERE enabled=1")];mode=agent_server.control_mode(c)
+   agents={a["device_id"]:a for a in agent_server.list_agents(c)}
+  results={d["id"]:{"online":True,"via":"agent"} for d in devices if agents.get(d["id"],{}).get("state")=="verbunden"}
+  rest=[d for d in devices if d["id"] not in results]
+  if mode=="agent-only":
+   for d in rest:results[d["id"]]={"online":False,"via":None,"agent":agents[d["id"]]["state"] if d["id"] in agents else "nicht registriert"}
+   return respond(start,"200 OK",{"devices":results})
   port=int(config().get("service_port",11100))
   def check(d):
    try:
-    with socket.create_connection((d["host"],port),timeout=1.5):return d["id"],{"online":True}
-   except OSError as e:return d["id"],{"online":False,"error":e.__class__.__name__}
-  results={}
+    with socket.create_connection((d["host"],port),timeout=1.5):return d["id"],{"online":True,"via":"veyon"}
+   except OSError as e:return d["id"],{"online":False,"via":None,"error":e.__class__.__name__}
   with ThreadPoolExecutor(max_workers=16) as pool:
-   for future in as_completed([pool.submit(check,d) for d in devices]):
+   for future in as_completed([pool.submit(check,d) for d in rest]):
     key,value=future.result();results[key]=value
   return respond(start,"200 OK",{"devices":results})
  if path=="/api/files/upload" and method=="POST":
@@ -1280,18 +1287,12 @@ def api(env,start):
    except RuntimeError as e:result.append({"id":x["id"],"ok":False,"error":str(e)})
   audit(u,"einschalten",ids,result);return respond(start,"200 OK",{"results":result})
  if path=="/api/devices/users" and method=="POST":
+  # Seit 0.13.0 aus der Meldung des Agenten; kein Gerät wird dafür angesprochen.
   u=protect(env);ids=device_ids(d.get("device_ids"))
   if len(ids)>50:raise ValueError("Höchstens 50 Geräte je Abfrage")
-  with con() as c:devices=[dict(x) for x in c.execute("SELECT id,host FROM devices WHERE enabled=1 AND id IN (%s)"%",".join("?"*len(ids)),ids)]
-  def who(x):
-   # Bewusst eine frische Verbindung: eine gehaltene könnte einen früheren Benutzer melden.
-   with COMMANDS.slot(connection_limits()[0]):
-    v=Veyon(x["host"])
-    try:
-     v.login();r=v.request("GET","user");return {"id":x["id"],"ok":True,"login":str(r.get("login",""))[:80],"full_name":str(r.get("fullName",""))[:120]}
-    except RuntimeError as e:return {"id":x["id"],"ok":False,"error":str(e)}
-    finally:v.close()
-  with ThreadPoolExecutor(max_workers=8) as pool:results=list(pool.map(who,devices))
+  with con() as c:
+   devices=[dict(x) for x in c.execute("SELECT id FROM devices WHERE enabled=1 AND id IN (%s)"%",".join("?"*len(ids)),ids)];agents={a["device_id"]:a for a in agent_server.list_agents(c)}
+  results=[{"id":x["id"],**agent_server.user_state(agents.get(x["id"]))} for x in devices]
   audit(u,"benutzer_abfrage",ids,{"devices":len(results),"errors":sum(1 for x in results if not x["ok"])})
   return respond(start,"200 OK",{"results":results})
  if path=="/api/action" and method=="POST":

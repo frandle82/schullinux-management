@@ -31,7 +31,7 @@ try {
  const result=await evaluate(`(async()=>{const f=document.querySelector('#login-form');f.elements.username.value='admin';f.elements.password.value='SicheresTestpasswort!';f.requestSubmit();for(let i=0;i<40&&(document.querySelector('#dashboard-view').classList.contains('hidden')||!document.querySelector('.device-check'));i++)await new Promise(r=>setTimeout(r,100));document.querySelector('#select-all').click();document.querySelector('[data-view="files"]').click();const bar=document.querySelector('#selection-bar').textContent;return {bar:bar.includes('1 Gerät ausgewählt · Raum 1')&&!document.querySelector('#transfer-devices'),dashboard:!document.querySelector('#dashboard-view').classList.contains('hidden'),selected:document.querySelectorAll('.device-check:checked').length,view:!document.querySelector('#files').classList.contains('hidden'),upload:!!document.querySelector('#upload-files'),collect:!!document.querySelector('#collect-files'),css:[...document.styleSheets].some(x=>x.href.endsWith('/static/style.css')),script:!!document.querySelector('script[src="/static/app.js"]'),logout:!!document.querySelector('#logout'),error:document.querySelector('#login-error').textContent};})()`);
  const value=result.result?.result?.value;if(!value?.dashboard||!value.bar||value.selected!==1||!value.view||!value.upload||!value.collect||!value.css||!value.script||!value.logout)throw Error("Browser-Prüfung fehlgeschlagen: "+JSON.stringify(value??result.result?.exceptionDetails??result.error));
  const more=await evaluate(`(async()=>{const q=s=>document.querySelector(s),wait=async(f)=>{for(let i=0;i<40&&!f();i++)await new Promise(r=>setTimeout(r,100));};
-  const buttons=['wake-selected','user-info','change-password'].every(i=>q('#'+i))&&['eingaben_sperren','eingaben_entsperren','abmelden'].every(a=>q('[data-action='+a+']'));
+  const buttons=['wake-selected','change-password'].every(i=>q('#'+i))&&['eingaben_sperren','eingaben_entsperren','abmelden'].every(a=>q('[data-action='+a+']'));
   q('[data-view=audit]').click();await wait(()=>q('#audit-table .state.loading')===null&&q('#audit-table').children.length>0);
   const auditView=!q('#audit').classList.contains('hidden')&&q('#page-title').textContent==='Protokoll'&&!q('#audit-table .state.error')&&!!(q('#audit-table table')||q('#audit-table .state.empty'));
   q('[data-view=devices]').click();const macColumn=[...document.querySelectorAll('#devices-table th')].some(h=>h.textContent==='MAC-Adresse');
@@ -135,9 +135,9 @@ try {
  const facts=await evaluate(`(async()=>{const q=s=>document.querySelector(s),id=Number(devices[0].id);q('[data-view=dashboard]').click();render();
   const labels=[...q('.device-card .facts').querySelectorAll('dt')].map(x=>x.textContent).join()==='Raum,IP,Benutzer,Agent,Internet,Steuerung,Sperre,Sitzung,Bildstand';
   const value=(dl,k)=>{const i=[...dl.querySelectorAll('dt')].findIndex(x=>x.textContent===k);return dl.querySelectorAll('dd')[i].textContent};
-  agents.clear();internetStates.clear();userInfo.clear();previewCache.delete(id);let dl=deviceFacts(devices[0]);
-  const unknown=['Benutzer','Internet','Steuerung','Sperre','Sitzung','Bildstand'].every(k=>value(dl,k)==='unbekannt');
-  agents.set(id,{state:'verbunden',capabilities:['live']});internetStates.set(id,{blocked:true});userInfo.set(id,'schueler');previewCache.set(id,{url:'data:,',at:Date.now()-4000});
+  agents.clear();internetStates.clear();previewCache.delete(id);let dl=deviceFacts(devices[0]);
+  const unknown=value(dl,'Benutzer')==='Nicht registriert'&&['Internet','Steuerung','Sperre','Sitzung','Bildstand'].every(k=>value(dl,k)==='unbekannt');
+  agentsEnabled=true;agents.set(id,{state:'verbunden',capabilities:['live'],report:{user:'schueler',graphical:true}});internetStates.set(id,{blocked:true});previewCache.set(id,{url:'data:,',at:Date.now()-4000});
   dl=deviceFacts(devices[0]);const known=value(dl,'Benutzer')==='schueler'&&value(dl,'Internet')==='gesperrt'&&value(dl,'Steuerung')==='deaktiviert'&&/^vor [45] Sekunden$/.test(value(dl,'Bildstand'));
   agents.set(id,{state:'getrennt',capabilities:['control']});const detached=value(deviceFacts(devices[0]),'Steuerung')==='unbekannt';
   agents.set(id,{state:'verbunden',capabilities:['control']});const allowed=value(deviceFacts(devices[0]),'Steuerung')==='freigegeben';
@@ -146,8 +146,11 @@ try {
    &&rep('verbunden',{screen_lock:false,input_lock:true})==='Eingaben gesperrt|unbekannt'&&rep('verbunden',{screen_lock:false,input_lock:false,graphical:true})==='keine|grafische Sitzung vorhanden'
    &&rep('verbunden',{user:null})==='unbekannt|unbekannt'&&rep('verbunden',null)==='unbekannt|unbekannt'&&rep('getrennt',{screen_lock:true,graphical:true})==='unbekannt|unbekannt';
   const marked=q('.device-card .facts').querySelectorAll('dd.unknown').length>=3;
-  agents.clear();internetStates.clear();userInfo.clear();previewCache.delete(id);render();
-  return {labels,unknown,known,detached,allowed,reports,marked,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
+  const user=(state,report,seen)=>{agents.set(id,{state,capabilities:[],report,last_seen_at:seen});return value(deviceFacts(devices[0]),'Benutzer');};
+  const now=Date.now()/1000,users=user('verbunden',{user:'schueler',graphical:true})==='schueler'&&user('verbunden',{user:null,graphical:false})==='Niemand angemeldet'&&user('verbunden',{user:'schueler',graphical:false})==='Niemand angemeldet'
+   &&user('verbunden',{})==='Agent-Update erforderlich'&&user('getrennt',{user:'schueler',graphical:true},now-60)==='Status unbekannt'&&user('getrennt',{user:'schueler',graphical:true},now-3600)==='Offline'&&user('gesperrt',null,now)==='Nicht registriert';
+  agents.clear();internetStates.clear();agentsEnabled=false;previewCache.delete(id);render();
+  return {labels,unknown,known,detached,allowed,reports,users,marked,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
  const fv=facts.result?.result?.value;if(!fv||Object.values(fv).some(v=>v!==true))throw Error("Geräteinformationen fehlgeschlagen: "+JSON.stringify(fv??facts));
  // 0.12: Agent-Aufträge im Dashboard. Server und Zeit sind nachgestellt (api, JOBS), die Statusabfrage wird von Hand beantwortet,
  // damit jeder Zwischenzustand sichtbar geprüft werden kann. Die Standardwerte (1,5 s und 60 s) werden vor dem Verkürzen geprüft.

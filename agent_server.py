@@ -12,6 +12,7 @@ from pathlib import Path
 LOG = logging.getLogger("schullinux.agent")
 CFG = Path(os.getenv("SCHULLINUX_AGENT_CONFIG", "/etc/schullinux/agent.json"))
 PROTOCOL, INTERVAL, ONLINE_AFTER, TOKEN_TTL = 1, 30, 90, 24 * 3600
+OFFLINE_AFTER = 600  # Sekunden ohne Meldung, ab denen ein Gerät als offline gilt (Benutzeranzeige)
 LONG_POLL, COMMAND_TTL = 25, 120  # Sekunden: Warten auf Aufträge, Gültigkeit eines Auftrags
 CHANGED = threading.Condition()  # neuer Auftrag oder neue Rückmeldung
 MAX_BODY, MAX_CONNECTIONS, DAYS_CA, DAYS_LEAF = 32768, 256, 3650, 825
@@ -382,6 +383,25 @@ def list_agents(c, admin=False):
             item["certificate_fingerprint"] = row["certificate_fingerprint"]
         result.append(item)
     return result
+
+
+def user_state(agent):
+    """Anzeige des angemeldeten Benutzers aus der letzten Meldung (docs/AGENT_MANAGEMENT.md). Keine Raten: ohne frische Meldung "unknown"."""
+    if not agent:
+        return {"ok": False, "state": "unregistered", "login": "", "error": "Nicht registriert"}
+    if agent["state"] == "gesperrt":
+        return {"ok": False, "state": "unregistered", "login": "", "error": "Nicht registriert"}
+    if agent["state"] != "verbunden":
+        # Kurz getrennt: Der Zustand ist offen. Länger nichts gehört: das Gerät gilt als ausgeschaltet oder nicht im Netz.
+        gone = not agent.get("last_seen_at") or clock() - agent["last_seen_at"] > OFFLINE_AFTER
+        return {"ok": False, "state": "offline" if gone else "unknown", "login": "", "error": "Offline" if gone else "Status unbekannt"}
+    report = agent.get("report") or {}
+    if type(report.get("graphical")) is not bool:
+        return {"ok": False, "state": "update-required", "login": "", "error": "Agent-Update erforderlich"}
+    user = report.get("user")
+    if report["graphical"] and isinstance(user, str) and user:
+        return {"ok": True, "state": "user", "login": user}
+    return {"ok": True, "state": "nobody", "login": ""}
 
 
 def notify():

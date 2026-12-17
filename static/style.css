@@ -44,7 +44,7 @@ button.danger.small{padding:.35rem .6rem}#exam-note-dialog .quiet,#exam-end-dial
 .device-card .who{color:#17233b;font-size:.85rem;margin:.25rem 0}
 #audit .controls input{border:1px solid #c9d4e4;border-radius:.45rem;padding:.6rem}
 #audit-count{align-self:center;margin:0}
-#user-info,#capture-selected{margin:0 .4rem .6rem 0}
+#capture-selected{margin:0 .4rem .6rem 0}
 .account #change-password{font-size:.85rem}
 
 /* Vorschaubilder: Ladezustand und Fehlergrund liegen über der Bildfläche */

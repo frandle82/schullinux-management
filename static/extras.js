@@ -1,6 +1,6 @@
 "use strict";
 // Einschalten (Wake-on-LAN), angemeldete Benutzer, Protokoll (nur Administratoren) und eigenes Passwort.
-let userInfo = new Map(), auditState = "idle", auditEntries = [], auditSeq = 0;
+let auditState = "idle", auditEntries = [], auditSeq = 0;
 const auditLabels = {
   sperren: "Bildschirm sperren", entsperren: "Bildschirm entsperren", eingaben_sperren: "Eingaben sperren", eingaben_entsperren: "Eingaben freigeben",
   nachricht: "Nachricht", programm: "Programm starten", webseite: "Webseite öffnen", abmelden: "Benutzer abmelden", neustarten: "Neustart", herunterfahren: "Herunterfahren",
@@ -46,7 +46,7 @@ async function loadAudit() {
   renderAudit();
 }
 function showAudit(view, entering) { if (view === "audit" && entering) loadAudit(); }
-function resetAudit() { auditSeq++; auditEntries = []; auditState = "idle"; userInfo.clear(); $("#audit-table").replaceChildren(); $("#audit-count").textContent = ""; }
+function resetAudit() { auditSeq++; auditEntries = []; auditState = "idle"; $("#audit-table").replaceChildren(); $("#audit-count").textContent = ""; }
 
 async function wakeSelected() {
   const ids = selected();
@@ -59,19 +59,6 @@ async function wakeSelected() {
     setTimeout(loadStatus, 20000);
   } catch (e) { message(e.message, true); } finally { button.disabled = false; }
 }
-async function loadUserInfo() {
-  const ids = selected();
-  if (!ids.length) return message("Bitte mindestens ein Gerät auswählen.", true);
-  const button = $("#user-info"); button.disabled = true; message("Angemeldete Benutzer werden abgefragt …");
-  try {
-    const r = await api("/api/devices/users", { method: "POST", body: JSON.stringify({ device_ids: ids }) });
-    for (const x of r.results) userInfo.set(Number(x.id), x.ok ? (x.login ? (x.full_name ? x.full_name + " (" + x.login + ")" : x.login) : "Niemand angemeldet") : "Abfrage fehlgeschlagen");
-    render();
-    const bad = r.results.filter(x => !x.ok);
-    message(r.results.length - bad.length + " Abfrage(n) erfolgreich" + (bad.length ? ", " + bad.length + " fehlgeschlagen: " + text(bad[0].error) : ""), bad.length > 0);
-  } catch (e) { message(e.message, true); } finally { button.disabled = false; }
-}
-
 const passwordDialog = $("#password-dialog");
 $("#change-password").addEventListener("click", () => { $("#password-form").reset(); $("#password-error").textContent = ""; passwordDialog.showModal(); $("#pw-current").focus(); });
 $("#password-cancel").addEventListener("click", () => passwordDialog.close());
@@ -86,7 +73,6 @@ $("#password-form").addEventListener("submit", async e => {
   } catch (x) { err.textContent = x.message; } finally { submit.disabled = false; $("#password-form").reset(); }
 });
 $("#wake-selected").addEventListener("click", wakeSelected);
-$("#user-info").addEventListener("click", loadUserInfo);
 $("#audit-reload").addEventListener("click", loadAudit);
 $("#audit-limit").addEventListener("change", loadAudit);
 $("#audit-filter").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); loadAudit(); } });
