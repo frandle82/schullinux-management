@@ -241,7 +241,7 @@ try {
  const tap=async(key,code,options)=>{await down(key,code,options);await up(key,code,options);};
  const touch=(type,points=[])=>send("Input.dispatchTouchEvent",{type,touchPoints:points.map((p,i)=>({x:p.x,y:p.y,id:p.id??i}))});
  const sent=async(all=false)=>{await wait(120);const list=await run(`return C.sent.splice(0);`);return all?list:list.filter(m=>m.t!=='ping');};
- const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ const same=(a,b)=>{const ok=JSON.stringify(a)===JSON.stringify(b);if(!ok)console.error('Erwartet',JSON.stringify(b),'erhalten',JSON.stringify(a));return ok;};
  const key=(k,d=true)=>({t:'k',k,d});
 
  await viewport(1280,900);
@@ -283,10 +283,12 @@ try {
  await run(`q('#control-confirm').returnValue='ok';`);await click('#control-start');await tap('Escape','Escape');await wait(150);
  expect("Esc in der Bestätigung",await run(`return {noPost:C.posts.length===0,idle:control===null,live:q('#live-dialog').open,confirmClosed:!q('#control-confirm').open};`));
  expect("Aufbau",await run(`
+  // Headless-Chrome unter Linux meldet keinen feinen Zeiger; der Desktop-Pfad (Fokus auf das Eingabefeld) braucht ihn.
+  const media=window.matchMedia;window.matchMedia=s=>s==='(pointer:fine)'?{matches:true,media:s}:media.call(window,s);
   await C.confirm();const ready=await until(()=>control?.ready),peer=C.peers.at(-1);
   const order=peer.order.join()==='video recvonly,channel input true false,offer',body=C.body.mode==='steuern'&&C.body.device_id===1000&&C.body.offer==='v=0';
   const bar=!q('#control-bar').classList.contains('hidden')&&q('#control-who').textContent==='● Du steuerst T0'&&/^(5:00|4:5\\d)$/.test(q('#control-time').textContent)&&q('#control-stop').textContent==='Steuerung beenden';
-  const focus=document.activeElement===q('#control-input'),hiddenStart=q('#control-start').classList.contains('hidden');
+  const focus=document.activeElement===q('#control-input'),restored=(window.matchMedia=media,true),hiddenStart=q('#control-start').classList.contains('hidden');
   const ping=C.sent.some(m=>JSON.stringify(m)==='{"t":"ping","h":[],"m":[]}');const before=C.posts.length;await pause(1200);
   previewState.clear();pumpPreviews();await pause(300);const noPreviews=C.posts.length===before&&!C.posts.includes('vorschau');
   const counts=q('#control-time').textContent!=='5:00';C.sent.length=0;

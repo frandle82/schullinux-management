@@ -286,7 +286,8 @@ function controlKeyDown(e) {
   }
   for (const [source, keysym] of [...c.held]) if (TEXT_BLOCKING.has(keysym)) controlLift(source);
   // Im Textfeld folgt ein input-Ereignis; auf der Bildfläche nicht.
-  if (e.target !== controlArea) { e.preventDefault(); controlType(e.key); }
+  // AltGr-Zeichen kommen vom Tastenereignis: Ob das Textfeld sie bei gehaltenem Strg und Alt einfügt, hängt vom System ab.
+  if (e.target !== controlArea || altGr) { e.preventDefault(); controlType(e.key); }
 }
 
 function controlKeyUp(e) {
