@@ -417,8 +417,10 @@ def wake():
 
 def watch(connect, server_version, interval=5):
     """Planungsschleife im Hintergrund. Ein Fehler beendet sie nicht."""
+    stop = threading.Event()
+
     def loop():
-        while True:
+        while not stop.is_set():
             try:
                 with connect() as c:
                     c.execute("BEGIN IMMEDIATE")
@@ -430,3 +432,4 @@ def watch(connect, server_version, interval=5):
             WAKE.wait(interval)
             WAKE.clear()
     threading.Thread(target=loop, daemon=True, name="agent-update").start()
+    return stop

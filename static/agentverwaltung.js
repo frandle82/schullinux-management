@@ -131,7 +131,7 @@ async function loadEnrollments(quiet) {
 function renderServerInfo() {
   const p = serverInfo && serverInfo.client_package, f = $("#enroll-fingerprint");
   f.textContent = serverInfo && serverInfo.tls_sha256 ? serverInfo.tls_sha256.match(/.{2}/g).join(":") : "nicht lesbar";
-  $("#enroll-package").textContent = p ? "Installationspaket " + p.file + " (SHA-256 " + p.sha256.slice(0, 16) + " …)" : "Auf dem Server liegt noch kein Installationspaket (agent-packages/client/).";
+  $("#enroll-package").textContent = p ? "Installationspaket " + p.file + ", Download " + location.origin + p.url + ", SHA-256: " + p.sha256 : "Auf dem Server liegt noch kein Installationspaket (agent-packages/client/).";
 }
 function showEnrollments(view, fresh) { if (view === "registrierungen" && fresh) loadEnrollments(false); }
 async function revokeEnrollment(x) {

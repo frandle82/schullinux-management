@@ -61,6 +61,14 @@ class DebTest(unittest.TestCase):
         self.assertEqual(self.raw, agentpkg.build_deb('0.13.0'))
 
 
+class SignedPackagesTest(unittest.TestCase):
+    """Die im Repository liegenden, signierten Pakete sind echt gültig und entsprechen client/."""
+
+    def test_committed_agent_package_and_deb_verify(self):
+        self.assertEqual(agentpkg.cmd_check(unittest.mock.Mock(out=str(ROOT / 'agent-packages'))), 0)
+        self.assertEqual(agentpkg.cmd_debcheck(unittest.mock.Mock(out=str(ROOT / 'agent-packages'))), 0)
+
+
 class SetupTest(unittest.TestCase):
     def test_fingerprint_normalisation(self):
         digest = hashlib.sha256(b'x').hexdigest()
