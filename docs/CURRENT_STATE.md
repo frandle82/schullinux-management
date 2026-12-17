@@ -19,6 +19,8 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 | Fernsteuerung (0.11.0, je Client standardmäßig aus) | ja | ja | nein | 0.11.0 |
 | Gerätekarte mit einheitlichen Angaben, Vollbild-Ersatz, Wiederaufnahme der Live-Ansicht (0.11.1) | ja | ja (Browser) | nein (iPad) | 0.11.1 |
 | Steuerungsfunktionen über den eigenen Agenten statt Veyon (0.12.0: Sperren, Eingabesperre, Nachricht, Programm, Webseite, Benutzer, Abmelden, Neustart, Herunterfahren; Auftragsverwaltung; Betriebsarten) | ja | ja (Attrappen; simulierter Lasttest) | nein | 0.12.0 (Testversion) |
+| Zentrale Agent-Updates, Agent-Verwaltung, Registrierung per Code, Client-Setup, .deb (0.13.0) | ja | ja (Attrappen) | nein | 0.13.0 |
+| Benutzeranzeige, Online-Status, Screenshots, Prüfungsnachrichten ohne Veyon (0.13.0) | ja | ja | nein | 0.13.0 |
 
 ## Praktisch bestätigt
 - Wartungskanal an einem Testclient (Ubuntu 26.04.1), 2026-12-15 durch Andreas: Status, Updates prüfen und installieren, Neustart, Doppelstart, Kanalsperre.
@@ -42,6 +44,7 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 - Niedrige Restrisiken aus der Sicherheitsprüfung 0.9.2/0.11.0: zurückgeholte Abgaben erscheinen beim aktuellen Gerät (Präfix `frueher-`); polkit-Sperre gegen linger erst ab polkit 0.106; Sub-UID-Prozesse nur über das Beenden der Benutzer-Slice erfasst; Tastaturbelegung bei mehreren Layout-Gruppen; ein hängender Start blockiert die Meldeschleife des Agenten bis 15 s.
 
 ## Offen
+- Praxisabnahme 0.13.0 (PRAXISABNAHME_0.13.0.md): Serverupdate, Übernahme eines Testclients, zentrales Update, Erstregistrierung, Betrieb ohne Veyon, iPad. Eigener Präsentationsmodus ohne Veyon fehlt (VEYON_MIGRATION.md).
 - Praxisabnahme 0.11.1 (TESTPROZEDUR.md, Update über v0.12.0, da es keinen Tag v0.11.1 gibt) auf dem Testserver, anschließend Entscheidung über die Produktivfreigabe.
 - Praxisabnahme 0.12.0 mit einem Testclient ohne Veyon (PRAXISABNAHME_0.12.0.md), Last auf echter Hardware (LASTTEST_0.12.0.md).
 - Verbleibende Veyon-Abhängigkeiten: VEYON_DEPENDENCIES.md.

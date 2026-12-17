@@ -1,0 +1,565 @@
+#!/usr/bin/python3 -I
+"""Privilegierter Updatehelfer des SchulLinux-Agenten (läuft als root, gestartet nur vom Root-Helfer).
+
+Darf ausschließlich: ein signiertes Agent-Paket prüfen, feste SchulLinux-Dateien ersetzen, sichern, Dienste neu
+starten, bei Fehlern die gesicherte Version wiederherstellen und den Zustand melden. Keine freie Kommandoausführung,
+keine Paketinstallation, keine Pfade oder Befehle aus dem Paket: Ziele stehen in COMPONENTS (dieser Datei).
+
+  schullinux-updater apply JOB VERSION SERVER_VERSION   Paket aus dem Bereitstellungsordner des Agenten einspielen
+  schullinux-updater restore JOB                        letzte Sicherung wiederherstellen
+  schullinux-updater verify MANIFEST SIGNATUR PAKET     nur prüfen (Server und Werkzeuge)
+
+Vertrag und Ablauf: docs/AGENT_UPDATE.md und docs/UPDATE_SECURITY.md. Die Signatur ist ECDSA P-256 mit SHA-256 (openssl).
+"""
+import hashlib, json, os, re, shutil, subprocess, sys, tarfile, tempfile, time
+from pathlib import Path
+
+ROOT = Path(os.getenv("SCHULLINUX_UPDATER_ROOT", "/")) if os.getenv("SCHULLINUX_UPDATER_TEST") == "1" else Path("/")
+TEST = os.getenv("SCHULLINUX_UPDATER_TEST") == "1"
+FORMAT, PRODUCT = 1, "schullinux-agent"
+MAX_MANIFEST, MAX_PACKAGE, MAX_FILE, MAX_FILES = 65536, 8 * 1024 * 1024, 4 * 1024 * 1024, 32
+VERSION_RE = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
+JOB_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+KEY_RE = re.compile(r"[0-9a-f]{16}")
+NAME_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,63}")  # "@" nur für Vorlageneinheiten; erlaubt wird nur, was COMPONENTS/UNITS kennt
+HEALTH_WAIT, KEEP_BACKUPS = 120, 3
+ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
+
+# Paketdatei -> (Ziel, Modus, Neustart). Nur diese Dateien kann ein Paket ersetzen; mehr gibt es nicht.
+# Die Reihenfolge ist die der Installation: der Updater ersetzt sich zuletzt selbst.
+COMPONENTS = {
+    "schullinux-helper": ("/usr/local/libexec/schullinux-helper", 0o755, "helper"),
+    "schullinux-session-agent": ("/usr/local/libexec/schullinux-session-agent", 0o755, "agent"),
+    "schullinux-internet": ("/usr/local/libexec/schullinux-internet", 0o755, None),
+    "schullinux-unlock": ("/usr/local/sbin/schullinux-unlock", 0o750, None),
+    "schullinux-agent": ("/usr/local/libexec/schullinux-agent", 0o755, "agent"),
+    "schullinux-updater": ("/usr/local/libexec/schullinux-updater", 0o755, None),
+}
+UNITS = {  # systemd-Dateien des Agenten (unverändert, wenn das Paket sie nicht enthält)
+    "schullinux-agent.service": ("/etc/systemd/system/schullinux-agent.service", 0o644, "agent"),
+    "schullinux-helper.socket": ("/etc/systemd/system/schullinux-helper.socket", 0o644, "helper"),
+    "schullinux-helper@.service": ("/etc/systemd/system/schullinux-helper@.service", 0o644, "helper"),
+}
+ORDER = ["schullinux-helper", "schullinux-session-agent", "schullinux-internet", "schullinux-unlock", *UNITS, "schullinux-agent", "schullinux-updater"]
+SUPPORTED = {"ubuntu": (22, 4), "debian": (12, 0), "linuxmint": (21, 0), "zorin": (16, 0)}
+
+
+class UpdateError(Exception):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def p(path):
+    """Pfad unterhalb der Wurzel (nur im Test verschoben)."""
+    return ROOT / str(path).lstrip("/")
+
+
+PATHS = {
+    "state": "/var/lib/schullinux-update", "trust": "/etc/schullinux-update/trust", "stage": "/var/lib/schullinux-agent/update",
+    "agent_state": "/var/lib/schullinux-agent", "os_release": "/etc/os-release", "control": "/etc/schullinux-remote-control",
+}
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(65536), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def version_tuple(value):
+    match = VERSION_RE.fullmatch(value) if isinstance(value, str) else None
+    if not match:
+        raise UpdateError("invalid", "Versionsangabe ungültig")
+    return tuple(int(x) for x in match.groups())
+
+
+def openssl(*args, data=None):
+    done = subprocess.run(["openssl", *args], input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30, env=ENV)
+    if done.returncode != 0:
+        raise UpdateError("signature", "openssl: " + done.stderr.decode(errors="replace")[-120:])
+    return done.stdout
+
+
+def key_id(public_pem):
+    """Kennung eines Prüfschlüssels: Anfang des SHA-256 seines DER-Formats (SubjectPublicKeyInfo)."""
+    der = openssl("pkey", "-pubin", "-outform", "DER", data=public_pem)
+    return hashlib.sha256(der).hexdigest()[:16]
+
+
+def trusted_keys(directories):
+    """{key_id: pem-Datei}. Dateien, die nicht lesbar oder kein EC-P-256-Schlüssel sind, zählen nicht."""
+    keys = {}
+    for directory in directories:
+        try:
+            files = sorted(Path(directory).glob("*.pub"))
+        except OSError:
+            continue
+        for path in files:
+            try:
+                pem = path.read_bytes()
+                if len(pem) > 1024 or b"BEGIN PUBLIC KEY" not in pem:
+                    continue
+                keys[key_id(pem)] = path
+            except (OSError, UpdateError):
+                continue
+    return keys
+
+
+def read_limited(path, limit):
+    """Datei lesen, ohne Verknüpfungen zu folgen; zu große Dateien werden abgelehnt."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if not (info.st_mode & 0o170000) == 0o100000 or info.st_size > limit:
+            raise UpdateError("invalid", "Datei ist nicht regulär oder zu groß")
+        return handle.read(limit + 1)
+
+
+def verify_signature(manifest_bytes, signature_bytes, key_dirs):
+    """Gibt die Kennung des Schlüssels zurück, der die Signatur bestätigt; sonst UpdateError."""
+    if not signature_bytes or len(signature_bytes) > 512:
+        raise UpdateError("signature", "Signatur fehlt oder ist ungültig")
+    with tempfile.TemporaryDirectory() as work:
+        message, signature = Path(work, "m"), Path(work, "s")
+        message.write_bytes(manifest_bytes)
+        signature.write_bytes(signature_bytes)
+        for identifier, key in trusted_keys(key_dirs).items():
+            done = subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(key), "-signature", str(signature), str(message)],
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, env=ENV)
+            if done.returncode == 0:
+                return identifier
+    raise UpdateError("signature", "Signatur stimmt mit keinem vertrauenswürdigen Schlüssel überein")
+
+
+def parse_manifest(raw):
+    try:
+        manifest = json.loads(raw)
+    except (ValueError, RecursionError):
+        raise UpdateError("invalid", "Manifest ist kein JSON") from None
+    if not isinstance(manifest, dict) or manifest.get("format") != FORMAT or manifest.get("product") != PRODUCT:
+        raise UpdateError("invalid", "Manifest gehört nicht zu diesem Produkt")
+    version_tuple(manifest.get("version"))
+    files = manifest.get("files")
+    if not (isinstance(files, list) and 0 < len(files) <= MAX_FILES):
+        raise UpdateError("invalid", "Dateiliste ungültig")
+    seen = set()
+    for item in files:
+        if not (isinstance(item, dict) and isinstance(item.get("path"), str) and NAME_RE.fullmatch(item["path"])
+                and isinstance(item.get("sha256"), str) and re.fullmatch(r"[0-9a-f]{64}", item["sha256"])
+                and type(item.get("size")) is int and 0 <= item["size"] <= MAX_FILE and item["path"] not in seen):
+            raise UpdateError("invalid", "Dateieintrag ungültig")
+        if item["path"] not in COMPONENTS and item["path"] not in UNITS and not re.fullmatch(r"trust-[0-9a-f]{16}\.pub", item["path"]):
+            raise UpdateError("invalid", "Datei ist keine zugelassene Komponente: " + item["path"])
+        seen.add(item["path"])
+    if total_hash(files) != manifest.get("total_sha256"):
+        raise UpdateError("invalid", "Gesamtprüfsumme stimmt nicht")
+    for field in ("min_server", "max_server", "min_agent"):
+        version_tuple(manifest.get(field))
+    for field in ("architectures", "requires"):
+        if not (isinstance(manifest.get(field), list) and all(isinstance(x, str) and len(x) < 40 for x in manifest[field])):
+            raise UpdateError("invalid", field + " ungültig")
+    revoke = manifest.get("revoke_keys", [])
+    if not (isinstance(revoke, list) and all(isinstance(x, str) and KEY_RE.fullmatch(x) for x in revoke)):
+        raise UpdateError("invalid", "revoke_keys ungültig")
+    return manifest
+
+
+def total_hash(files):
+    digest = hashlib.sha256()
+    for item in sorted(files, key=lambda x: x["path"]):
+        digest.update(f"{item['path']}\0{item['sha256']}\0{item['size']}\n".encode())
+    return digest.hexdigest()
+
+
+def read_members(package_path, manifest, destination):
+    """Entpackt nur reguläre, im Manifest genannte Dateien nach destination und prüft Größe und Prüfsumme.
+
+    Verknüpfungen, Geräte, Verzeichnisse, absolute oder verschachtelte Namen, doppelte und fremde Einträge sind Fehler."""
+    wanted = {x["path"]: x for x in manifest["files"]}
+    got = set()
+    with tarfile.open(package_path, "r:gz") as archive:
+        for member in archive:
+            name = member.name[2:] if member.name.startswith("./") else member.name
+            if not member.isreg() or name not in wanted or name in got or member.size != wanted[name]["size"]:
+                raise UpdateError("archive", "Unzulässiger Archiveintrag: " + name[:60].encode("ascii", "replace").decode())
+            target = Path(destination, name)
+            digest = hashlib.sha256()
+            source = archive.extractfile(member)
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(fd, "wb") as out:
+                left = member.size
+                while left:
+                    block = source.read(min(65536, left))
+                    if not block:
+                        raise UpdateError("archive", "Archiv unvollständig")
+                    digest.update(block)
+                    out.write(block)
+                    left -= len(block)
+            if digest.hexdigest() != wanted[name]["sha256"]:
+                raise UpdateError("checksum", "Prüfsumme stimmt nicht: " + name)
+            got.add(name)
+    if got != set(wanted):
+        raise UpdateError("archive", "Archiv enthält nicht alle Dateien des Manifests")
+
+
+def os_info():
+    values = {}
+    try:
+        for line in p(PATHS["os_release"]).read_text(errors="replace").splitlines():
+            key, _, value = line.partition("=")
+            values[key] = value.strip().strip('"')
+    except OSError:
+        pass
+    return values
+
+
+def check_os(manifest):
+    info = os_info()
+    ident = info.get("ID", "")
+    if ident not in SUPPORTED and not any(x in SUPPORTED for x in info.get("ID_LIKE", "").split()):
+        raise UpdateError("unsupported-os", "Betriebssystem wird nicht unterstützt")
+    base = ident if ident in SUPPORTED else next(x for x in info.get("ID_LIKE", "").split() if x in SUPPORTED)
+    try:
+        major, _, minor = info.get("VERSION_ID", "0").partition(".")
+        have = (int(major), int(minor or 0))
+    except ValueError:
+        raise UpdateError("unsupported-os", "Systemversion unbekannt") from None
+    if ident in SUPPORTED and have < SUPPORTED[base]:
+        raise UpdateError("unsupported-os", "Systemversion zu alt")
+
+
+def check_compatibility(manifest, installed, server_version, machine=None):
+    """installed: Version des laufenden Agenten. Gibt nichts zurück, wirft UpdateError."""
+    version = version_tuple(manifest["version"])
+    if version <= version_tuple(installed):
+        raise UpdateError("not-newer", "Die Version ist nicht neuer als die installierte")
+    if version_tuple(installed) < version_tuple(manifest["min_agent"]):
+        raise UpdateError("agent-too-old", "Der installierte Agent ist für dieses Paket zu alt")
+    server = version_tuple(server_version)
+    if not version_tuple(manifest["min_server"]) <= server <= version_tuple(manifest["max_server"]):
+        raise UpdateError("server-incompatible", "Das Paket passt nicht zur Serverversion")
+    machine = machine or os.uname().machine
+    arch = {"x86_64": "amd64", "amd64": "amd64", "aarch64": "arm64", "arm64": "arm64"}.get(machine, machine)
+    if "all" not in manifest["architectures"] and arch not in manifest["architectures"]:
+        raise UpdateError("architecture", "Architektur wird nicht unterstützt")
+    check_os(manifest)
+    for tool in manifest["requires"]:
+        if tool not in ("python3", "openssl", "systemd"):
+            raise UpdateError("requirements", "Unbekannte Abhängigkeit: " + tool)
+        if not TEST and not shutil.which({"systemd": "systemctl"}.get(tool, tool), path=ENV["PATH"]):
+            raise UpdateError("requirements", "Abhängigkeit fehlt: " + tool)
+
+
+def verify_package(manifest_bytes, signature_bytes, key_dirs):
+    """Signatur, Manifest; gibt (Manifest, Schlüsselkennung) zurück."""
+    if len(manifest_bytes) > MAX_MANIFEST:
+        raise UpdateError("invalid", "Manifest zu groß")
+    identifier = verify_signature(manifest_bytes, signature_bytes, key_dirs)
+    manifest = parse_manifest(manifest_bytes)
+    if manifest.get("key_id") != identifier:
+        raise UpdateError("signature", "Schlüsselkennung im Manifest passt nicht zur Signatur")
+    return manifest, identifier
+
+
+# Zustand und Ablauf auf dem Client
+
+class State:
+    def __init__(self):
+        self.dir = p(PATHS["state"])
+        self.dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+        os.chmod(self.dir, 0o755)
+        self.status_file = self.dir / "status.json"
+        self.floor_file = self.dir / "floor"
+
+    def write(self, **fields):
+        current = self.read()
+        current.update(fields, at=int(time.time()))
+        tmp = self.dir / "status.new"
+        tmp.write_text(json.dumps(current))
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, self.status_file)
+
+    def read(self):
+        try:
+            value = json.loads(self.status_file.read_text())
+            return value if isinstance(value, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def floor(self):
+        try:
+            return self.floor_file.read_text().strip()
+        except OSError:
+            return "0.0.0"
+
+    def raise_floor(self, version):
+        if version_tuple(version) > version_tuple(self.floor()):
+            self.floor_file.write_text(version)
+
+
+def run(args, timeout=60):
+    return subprocess.run(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout, env=ENV)
+
+
+def systemctl(*args):
+    if TEST and os.getenv("SCHULLINUX_UPDATER_SYSTEMCTL"):
+        return subprocess.run([os.getenv("SCHULLINUX_UPDATER_SYSTEMCTL"), *args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=60)
+    return run(["/usr/bin/systemctl", *args])
+
+
+def installed_agent_version():
+    """Version, die der installierte Agent in seiner Datei trägt (der laufende Prozess ist hier nicht maßgeblich)."""
+    target = p(COMPONENTS["schullinux-agent"][0])
+    try:
+        match = re.search(rb'^VERSION, PROTOCOL = "([0-9.]+)"', read_limited(target, MAX_FILE), re.M)
+        return match.group(1).decode() if match else "0.0.0"
+    except (OSError, UpdateError):
+        return "0.0.0"
+
+
+def free_space_ok(needed):
+    for path in (p(PATHS["state"]), p("/usr/local/libexec"), p("/etc/systemd/system")):
+        try:
+            if shutil.disk_usage(path).free < needed:
+                return False
+        except OSError:
+            return False
+    return True
+
+
+def install_file(source, target, mode):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    new = target.with_name(target.name + ".new")
+    shutil.copyfile(source, new)
+    os.chmod(new, mode)
+    if os.geteuid() == 0:
+        os.chown(new, 0, 0)
+    with open(new, "rb") as handle:
+        os.fsync(handle.fileno())
+    os.replace(new, target)
+
+
+def targets_of(names):
+    result = {}
+    for name in names:
+        if name in COMPONENTS:
+            result[name] = COMPONENTS[name]
+        elif name in UNITS:
+            result[name] = UNITS[name]
+    return result
+
+
+def make_backup(state, names, old_version):
+    base = state.dir / "backups"
+    base.mkdir(mode=0o700, exist_ok=True)
+    backup = base / f"{int(time.time()):012d}-{old_version}"  # Zeitstempel zuerst: die Textordnung entspricht der zeitlichen
+    backup.mkdir(mode=0o700)
+    meta = {"version": old_version, "files": {}}
+    for name, (target, mode, _) in targets_of(names).items():
+        source = p(target)
+        if source.is_file() and not source.is_symlink():
+            shutil.copyfile(source, backup / name)
+            meta["files"][name] = {"sha256": sha256_file(backup / name), "mode": mode, "existed": True}
+        else:
+            meta["files"][name] = {"existed": False, "mode": mode}
+    (backup / "backup.json").write_text(json.dumps(meta))
+    old = sorted(path for path in base.iterdir() if path.is_dir())
+    for path in old[:-KEEP_BACKUPS]:
+        shutil.rmtree(path, ignore_errors=True)
+    return backup
+
+
+def latest_backup(state):
+    base = state.dir / "backups"
+    try:
+        candidates = sorted(path for path in base.iterdir() if (path / "backup.json").is_file())
+    except OSError:
+        return None
+    return candidates[-1] if candidates else None
+
+
+def restore_backup(backup):
+    meta = json.loads((backup / "backup.json").read_text())
+    for name, info in meta["files"].items():
+        if name not in COMPONENTS and name not in UNITS:
+            raise UpdateError("backup", "Sicherung enthält Unbekanntes")
+        target, mode, _ = {**COMPONENTS, **UNITS}[name]
+        if info.get("existed"):
+            if sha256_file(backup / name) != info["sha256"]:
+                raise UpdateError("backup", "Sicherung ist beschädigt: " + name)
+            install_file(backup / name, p(target), mode)
+        else:
+            try:
+                p(target).unlink()
+            except FileNotFoundError:
+                pass
+    return meta["version"]
+
+
+def restart(groups):
+    systemctl("daemon-reload")
+    if "helper" in groups:
+        systemctl("restart", "schullinux-helper.socket")
+    if "agent" in groups:
+        done = systemctl("restart", "schullinux-agent.service")
+        if done.returncode != 0:
+            raise UpdateError("restart", "Agent-Dienst startet nicht")
+
+
+HEALTH_MIN = (0, 7, 0)  # ab dieser Agent-Version schreibt der Agent health.json
+
+
+def healthy(version, since):
+    """Der Agent hat sich nach dem Neustart mit der erwarteten Version erfolgreich beim Server gemeldet.
+
+    Eine wiederhergestellte ältere Version kennt health.json nicht: Dann zählt, dass der Dienst 10 Sekunden lang läuft."""
+    legacy = version_tuple(version) < HEALTH_MIN
+    calm = None
+    deadline = time.monotonic() + (float(os.getenv("SCHULLINUX_UPDATER_HEALTH_WAIT", HEALTH_WAIT)) if TEST else HEALTH_WAIT)
+    health = p(PATHS["agent_state"]) / "health.json"
+    while time.monotonic() < deadline:
+        active = systemctl("is-active", "schullinux-agent.service")
+        if active.returncode == 0 and legacy:
+            calm = calm or time.monotonic()
+            if time.monotonic() - calm >= (1 if TEST else 10):
+                return True
+        elif active.returncode != 0:
+            calm = None
+        if active.returncode == 0 and not legacy:
+            try:
+                value = json.loads(read_limited(health, 4096))
+                if value.get("version") == version and isinstance(value.get("at"), int) and value["at"] >= since and value.get("ok") is True:
+                    return True
+            except (OSError, ValueError, UpdateError, AttributeError):
+                pass
+        time.sleep(0.2 if TEST else 2)
+    return False
+
+
+def apply(job, version, server_version, key_dirs=None):
+    if not (JOB_RE.fullmatch(job) and VERSION_RE.fullmatch(version) and VERSION_RE.fullmatch(server_version)):
+        raise UpdateError("invalid", "Parameter ungültig")
+    state = State()
+    state.write(job=job, state="verifying", version=version, error="", code="")
+    key_dirs = key_dirs or [p(PATHS["trust"])]
+    stage = p(PATHS["stage"]) / job
+    work = Path(tempfile.mkdtemp(dir=state.dir, prefix="work-"))
+    os.chmod(work, 0o700)
+    backup = None
+    try:
+        # Zuerst in ein Verzeichnis kopieren, das nur root gehört: Der Agent darf die Dateien danach nicht mehr ändern.
+        manifest_bytes = read_limited(stage / "manifest.json", MAX_MANIFEST)
+        signature_bytes = read_limited(stage / "manifest.sig", 512)
+        package = work / "package.tar.gz"
+        package.write_bytes(read_limited(stage / "package.tar.gz", MAX_PACKAGE))
+        manifest, identifier = verify_package(manifest_bytes, signature_bytes, key_dirs)
+        if manifest["version"] != version:
+            raise UpdateError("invalid", "Paketversion entspricht nicht dem Auftrag")
+        installed = installed_agent_version()
+        check_compatibility(manifest, installed, server_version)
+        if version_tuple(version) <= version_tuple(state.floor()):
+            raise UpdateError("downgrade", "Die Version liegt nicht über der zuletzt installierten (Rückstufungsschutz)")
+        if not free_space_ok(max(package.stat().st_size * 4, 32 * 1024 * 1024)):
+            raise UpdateError("space", "Nicht genug freier Speicherplatz")
+        files = work / "files"
+        files.mkdir(mode=0o700)
+        read_members(package, manifest, files)
+        names = [n for n in ORDER if n in {x["path"] for x in manifest["files"]}]
+        trust_files = [x["path"] for x in manifest["files"] if x["path"].startswith("trust-")]
+        state.write(state="backing_up")
+        backup = make_backup(state, names, installed)
+        state.write(state="installing", from_version=installed)
+        groups = set()
+        for name in names:
+            target, mode, group = {**COMPONENTS, **UNITS}[name]
+            install_file(files / name, p(target), mode)
+            groups.add(group)
+        trust_dir = p(PATHS["trust"])
+        for name in trust_files:
+            trust_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+            install_file(files / name, trust_dir / (name[len("trust-"):]), 0o644)
+        for revoked in manifest.get("revoke_keys", []):
+            if revoked != identifier:  # Der Schlüssel dieses Pakets bleibt, sonst wäre das Paket selbst nicht mehr prüfbar.
+                for key in trust_dir.glob("*.pub"):
+                    if key_id(key.read_bytes()) == revoked:
+                        key.unlink()
+        started = int(time.time())
+        state.write(state="restarting")
+        restart({g for g in groups if g})
+        state.write(state="checking")
+        if not healthy(version, started):
+            raise UpdateError("health", "Der neue Agent hat sich nicht rechtzeitig und fehlerfrei gemeldet")
+        state.raise_floor(version)
+        state.write(state="success", error="", code="", from_version=installed)
+    except (UpdateError, OSError, tarfile.TarError, ValueError, KeyError, EOFError) as error:
+        code = error.code if isinstance(error, UpdateError) else "failed"
+        message = str(error)[:200]
+        if backup is not None:
+            state.write(state="rollback", error=message, code=code)
+            try:
+                restore_backup(backup)
+                restart({"helper", "agent"})
+                started = int(time.time())
+                restored = healthy(installed_agent_version(), started - 5)
+            except (UpdateError, OSError, ValueError, KeyError):
+                restored = False
+            state.write(state="restored" if restored else "failed", error=message, code=code)
+        else:
+            state.write(state="failed", error=message, code=code)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+        shutil.rmtree(stage, ignore_errors=True)
+    return State().read()
+
+
+def restore(job):
+    """Stellt den Stand der letzten Sicherung wieder her (Administrator-Wunsch, keine neue Paketprüfung nötig)."""
+    if not JOB_RE.fullmatch(job):
+        raise UpdateError("invalid", "Parameter ungültig")
+    state = State()
+    backup = latest_backup(state)
+    if backup is None:
+        state.write(job=job, state="failed", error="Keine Sicherung vorhanden", code="no-backup")
+        return state.read()
+    state.write(job=job, state="rollback", error="", code="", version=json.loads((backup / "backup.json").read_text())["version"])
+    try:
+        version = restore_backup(backup)
+        started = int(time.time())
+        restart({"helper", "agent"})
+        ok = healthy(version, started - 5)
+        state.write(state="restored" if ok else "failed", error="" if ok else "Der wiederhergestellte Agent meldet sich nicht", code="" if ok else "health")
+        if ok:
+            # Nur ein Schritt zurück: Die übrigen Sicherungen (ältere Stände) werden verworfen, die Untergrenze sinkt auf den wiederhergestellten Stand,
+            # damit derselbe Stand später wieder eingespielt werden kann. Eine zweite Wiederherstellung gibt es erst nach einem neuen Update.
+            for path in (state.dir / "backups").iterdir():
+                shutil.rmtree(path, ignore_errors=True)
+            state.floor_file.write_text(version)
+    except (UpdateError, OSError, ValueError, KeyError) as error:
+        state.write(state="failed", error=str(error)[:200], code="backup")
+    return state.read()
+
+
+def main(argv):
+    try:
+        if len(argv) == 5 and argv[1] == "apply":
+            result = apply(argv[2], argv[3], argv[4])
+        elif len(argv) == 3 and argv[1] == "restore":
+            result = restore(argv[2])
+        elif len(argv) == 5 and argv[1] == "verify":
+            manifest, identifier = verify_package(Path(argv[2]).read_bytes(), Path(argv[3]).read_bytes(), [p(PATHS["trust"])])
+            result = {"state": "verified", "version": manifest["version"], "key_id": identifier}
+        else:
+            print("Verwendung: schullinux-updater apply|restore|verify …", file=sys.stderr)
+            return 2
+    except (UpdateError, OSError) as error:
+        print(json.dumps({"state": "failed", "error": str(error)[:200]}))
+        return 1
+    print(json.dumps(result))
+    return 0 if result.get("state") in ("success", "restored", "verified") else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

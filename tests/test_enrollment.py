@@ -1,0 +1,181 @@
+#!/usr/bin/env python3
+"""Geräteregistrierung per Code: Lebenszyklus, Drosselung, Gerätebindung, Funktionsauswahl, Adressübernahme, Doppelte Identität, Client-Paket."""
+import gc, io, json, os, re, tempfile, time, unittest
+from pathlib import Path
+from unittest.mock import patch
+
+TMP = tempfile.TemporaryDirectory()
+os.environ.setdefault('SCHULLINUX_DATA_DIR', TMP.name)
+os.environ.setdefault('SCHULLINUX_DB', str(Path(TMP.name) / 'db.sqlite'))
+os.environ['SCHULLINUX_INITIAL_PASSWORD'] = 'SicheresTestpasswort!'
+import agent_server, agent_update
+import app
+
+HOSTKEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHrQ8hQp3wq8mZqZ0cZ3o8n0eVfWk1m3nU5qJp8s2Y1a'
+
+
+class EnrollmentTest(unittest.TestCase):
+    def setUp(self):
+        gc.collect()
+        self.tmp = tempfile.TemporaryDirectory()
+        base = Path(self.tmp.name)
+        cfg = base / 'agent.json'
+        cfg.write_text(json.dumps({'enabled': True, 'bind': '127.0.0.1', 'port': 8444, 'server_names': ['10.1.1.26']}))
+        for p in (patch.object(app, 'DATA', base), patch.object(app, 'DB', base / 'db.sqlite'), patch.object(agent_server, 'CFG', cfg),
+                  patch.object(agent_update, 'PACKAGES', base / 'pkg')):
+            p.start(); self.addCleanup(p.stop)
+        self.addCleanup(self.tmp.cleanup)
+        self.base = base
+        agent_server.ENROLL_FAILS.clear(); agent_server.ENROLL_LOCKED[0] = 0.0
+        app.init_db()
+        self.admin = self.login('admin', 'SicheresTestpasswort!')
+
+    def call(self, path, method='GET', data=None, headers={}):
+        raw = json.dumps(data if data is not None else {}).encode()
+        result = []
+        env = {'REQUEST_METHOD': method, 'PATH_INFO': path, 'QUERY_STRING': '', 'CONTENT_LENGTH': str(len(raw)), 'wsgi.input': io.BytesIO(raw),
+               'HTTP_COOKIE': headers.get('Cookie', ''), 'HTTP_X_CSRF_TOKEN': headers.get('X-CSRF-Token', '')}
+        out = b''.join(app.application(env, lambda s, h: result.extend([s, dict(h)])))
+        try:
+            return result[0], result[1], json.loads(out)
+        except ValueError:
+            return result[0], result[1], out
+
+    def login(self, user, password):
+        _, h, d = self.call('/api/login', 'POST', {'username': user, 'password': password})
+        return {'Cookie': h['Set-Cookie'], 'X-CSRF-Token': d['csrf']}
+
+    def csr(self):
+        key, out = self.base / 'k', self.base / 'r'
+        agent_server.openssl('ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', str(key))
+        agent_server.openssl('req', '-new', '-key', str(key), '-subj', '/CN=t', '-out', str(out))
+        return out.read_text()
+
+    def create(self, **kw):
+        status, _, d = self.call('/api/enrollments', 'POST', {'name': 'Terra-01', **kw}, self.admin)
+        self.assertEqual(status, '201 Created', d)
+        return d
+
+    def enroll(self, code, **kw):
+        return self.call('/api/agents/enroll', 'POST', {'code': code, 'csr': self.csr(), **kw})
+
+    def test_code_format_and_storage(self):
+        d = self.create()
+        self.assertRegex(d['code'], r'^[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}$')
+        self.assertTrue(0 < d['expires_at'] - time.time() <= 15 * 60 + 5)
+        with app.con() as c:
+            blob = str([tuple(r) for r in c.execute('SELECT * FROM enrollment_tokens')]) + str([tuple(r) for r in c.execute('SELECT * FROM audit')])
+        self.assertNotIn(d['code'], blob)
+        self.assertNotIn(d['code'].replace('-', ''), blob)
+
+    def test_codes_are_unique_and_random(self):
+        self.assertEqual(len({agent_server.new_code() for _ in range(500)}), 500)
+
+    def test_single_use_with_normalised_input(self):
+        d = self.create()
+        status, _, e = self.enroll(d['code'].lower().replace('-', ' '))
+        self.assertEqual(status, '201 Created', e)
+        self.assertEqual(e['device_id'], d['device_id'])
+        self.assertEqual(self.enroll(d['code'])[0], '403 Forbidden')
+
+    def test_expiry_and_revocation(self):
+        d = self.create()
+        with app.con() as c:
+            c.execute('UPDATE enrollment_tokens SET expires_at=?', (int(time.time()) - 1,))
+        self.assertEqual(self.enroll(d['code'])[0], '403 Forbidden')
+        d = self.create(name='Zwei')
+        self.assertEqual(self.call('/api/enrollments/revoke', 'POST', {'device_id': d['device_id']}, self.admin)[0], '200 OK')
+        self.assertEqual(self.enroll(d['code'])[0], '403 Forbidden')
+
+    def test_failed_attempts_are_throttled_and_a_valid_code_waits(self):
+        d = self.create()
+        for _ in range(agent_server.ENROLL_LIMIT):
+            self.assertEqual(self.enroll('AAAA-AAAA-AAAA')[0], '403 Forbidden')
+        status, headers, _ = self.enroll(d['code'])
+        self.assertEqual(status, '429 Too Many Requests')
+        self.assertIn('Retry-After', headers)
+        agent_server.ENROLL_LOCKED[0] = 0.0
+        self.assertEqual(self.enroll(d['code'])[0], '201 Created')
+
+    def test_features_are_stored_and_returned(self):
+        d = self.create(features={'screen': True, 'control': False, 'files': False, 'internet': True, 'maintenance': True, 'auto_update': False})
+        _, _, e = self.enroll(d['code'])
+        self.assertIs(e['features']['files'], False)
+        self.assertIs(e['features']['auto_update'], False)
+        self.assertEqual(e['device_name'], 'Terra-01')
+        self.assertIn('ssh', e)
+
+    def test_default_features_exclude_remote_control(self):
+        d = self.create()
+        _, _, e = self.enroll(d['code'])
+        self.assertIs(e['features']['control'], False)
+        self.assertIs(e['features']['screen'], True)
+
+    def test_pending_address_is_adopted_with_hostkeys(self):
+        d = self.create()
+        self.assertTrue(self.devices()[0]['host'].startswith('pending-'))
+        _, _, e = self.enroll(d['code'], hostname='terra01', ssh_host_keys=[HOSTKEY])
+        self.assertEqual(e['device_id'], d['device_id'])
+        with app.con() as c:
+            self.assertEqual(c.execute('SELECT count(*) FROM device_hostkeys').fetchone()[0], 1)
+            fp = c.execute('SELECT certificate_fingerprint FROM agents').fetchone()[0]
+        agent_server.heartbeat(app.con, fp, {'protocol': agent_server.PROTOCOL, 'version': '0.7.0', 'capabilities': ['heartbeat'], 'wait': 0}, peer='10.1.1.195')
+        self.assertEqual(self.devices()[0]['host'], '10.1.1.195')
+
+    def devices(self):
+        return self.call('/api/inventory', headers=self.admin)[2]['devices']
+
+    def test_invalid_hostkeys_are_dropped(self):
+        d = self.create()
+        self.enroll(d['code'], ssh_host_keys=['rm -rf /', 'ssh-rsa A\nB', HOSTKEY])
+        with app.con() as c:
+            self.assertEqual(c.execute('SELECT count(*) FROM device_hostkeys').fetchone()[0], 1)
+
+    def test_duplicate_identity_is_detected(self):
+        d = self.create()
+        self.enroll(d['code'])
+        with app.con() as c:
+            fp = c.execute('SELECT certificate_fingerprint FROM agents').fetchone()[0]
+        beat = lambda ip: agent_server.heartbeat(app.con, fp, {'protocol': agent_server.PROTOCOL, 'version': '0.7.0', 'capabilities': ['heartbeat'], 'wait': 0}, peer=ip)
+        for ip in ('10.1.1.5', '10.1.1.6', '10.1.1.5'):
+            beat(ip)
+        with app.con() as c:
+            self.assertTrue(c.execute('SELECT duplicate_at FROM agents').fetchone()[0])
+            self.assertEqual(c.execute("SELECT count(*) FROM audit WHERE action='agent_doppelte_identitaet'").fetchone()[0], 1)
+
+    def test_only_admins_create_and_list(self):
+        self.call('/api/users', 'POST', {'username': 'lehrer', 'password': 'LehrerPasswort123', 'role': 'lehrkraft'}, self.admin)
+        teacher = self.login('lehrer', 'LehrerPasswort123')
+        for path, method in (('/api/enrollments', 'POST'), ('/api/enrollments', 'GET'), ('/api/server-info', 'GET'), ('/api/enrollments/revoke', 'POST')):
+            self.assertEqual(self.call(path, method, {'name': 'x'}, teacher)[0], '403 Forbidden', path)
+        self.assertEqual(self.call('/api/enrollments', 'POST', {'name': 'x'}, {'Cookie': self.admin['Cookie']})[0], '403 Forbidden')
+
+    def test_pending_list_and_server_info(self):
+        d = self.create()
+        listed = self.call('/api/enrollments', headers=self.admin)[2]['enrollments']
+        self.assertEqual([x['device_id'] for x in listed], [d['device_id']])
+        self.assertNotIn('code', json.dumps(listed))
+        info = self.call('/api/server-info', headers=self.admin)[2]
+        self.assertEqual(info['version'], app.VERSION)
+        self.assertIsNone(info['client_package'])
+
+    def test_client_package_download_is_restricted(self):
+        folder = self.base / 'pkg' / 'client'
+        folder.mkdir(parents=True)
+        (folder / 'schullinux-client_0.13.0_all.deb').write_bytes(b'deb')
+        (folder / 'geheim.txt').write_text('x')
+        info = self.call('/api/server-info', headers=self.admin)[2]['client_package']
+        self.assertEqual(info['file'], 'schullinux-client_0.13.0_all.deb')
+        status, _, body = self.call('/client/schullinux-client_0.13.0_all.deb')
+        self.assertEqual((status, body), ('200 OK', b'deb'))
+        for name in ('geheim.txt', '..%2Fx', 'schullinux-client_0.13.0_all.deb/../geheim.txt'):
+            self.assertEqual(self.call('/client/' + name)[0], '404 Not Found', name)
+        (folder / 'schullinux-client_9.9.9_all.deb').symlink_to(folder / 'geheim.txt')
+        self.assertEqual(self.call('/client/schullinux-client_9.9.9_all.deb')[0], '404 Not Found')
+
+    def test_tls_fingerprint_shown_when_certificate_exists(self):
+        self.assertIn('tls_sha256', self.create())
+
+
+if __name__ == '__main__':
+    unittest.main()

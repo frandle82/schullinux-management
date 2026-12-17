@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Sitzungs-Agent: Grenzen, Vorrang, Qualitätsstufen, Fernsteuerung. GStreamer und X sind Attrappen."""
-import ctypes, json, os, subprocess, sys, tempfile, threading, time, types, unittest
+import ctypes, json, os, shutil, subprocess, sys, tempfile, threading, time, types, unittest
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -129,7 +129,7 @@ class StreamsTest(unittest.TestCase):
         with patch.object(session, 'current_user', lambda: 'schueler'):
             answer = session.handle({'op': 'sync', 'sessions': ['v']}, self.streams)
         # Ohne Unterrichtsaktionen (kein GTK): nur der Grundzustand, keine Fähigkeiten.
-        self.assertEqual(answer, {'ok': True, 'streams': ['v'], 'preview': True, 'control': False, 'capabilities': [], 'events': [],
+        self.assertEqual(answer, {'ok': True, 'streams': ['v'], 'preview': True, 'control': False, 'capabilities': ['screenshot'], 'events': [],
                                   'report': {'user': 'schueler', 'graphical': True, 'screen_lock': False, 'input_lock': False, 'apps': []}})
 
     def settings(self, sid):
@@ -951,6 +951,20 @@ def make_streams():
     return streams
 
 
+class SnapshotTest(unittest.TestCase):
+    def test_parameters_are_validated_before_any_capture(self):
+        streams = make_streams()
+        for request in ({'format': 'gif', 'width': 800}, {'format': 'png', 'width': 50}, {'format': 'png', 'width': 4000},
+                        {'format': 'png', 'width': '800'}, {'format': 'png', 'width': True}, {}):
+            answer = streams.snapshot(request)
+            self.assertEqual((answer['ok'], answer['code']), (False, 'invalid'), request)
+
+    def test_screenshot_operation_needs_a_valid_id(self):
+        streams = make_streams()
+        for job in (None, 5, 'a b', 'x' * 65):
+            self.assertEqual(session.handle({'op': 'screenshot', 'id': job, 'format': 'png', 'width': 800}, streams)['ok'], False)
+
+
 class FakeUI:
     """GTK-Schicht als Attrappe: merkt sich, was angezeigt, gegriffen und geschlossen wurde."""
 
@@ -1342,7 +1356,7 @@ class ClassroomWiringTest(ClassroomCase):
         streams.classroom = self.classroom
         self.classroom.add_event('j1', 'shown')
         answer = session.handle({'op': 'sync', 'sessions': []}, streams)
-        self.assertEqual(answer['capabilities'], ['screen-lock', 'input-lock', 'message', 'launch', 'open-url', 'user-info'])
+        self.assertEqual(answer['capabilities'], ['screen-lock', 'input-lock', 'message', 'launch', 'open-url', 'user-info', 'screenshot'])
         self.assertEqual(answer['events'], [{'id': 'j1', 'event': 'shown'}])
         self.assertEqual(set(answer['report']), {'user', 'graphical', 'screen_lock', 'input_lock', 'apps'})
         self.assertEqual(session.handle({'op': 'sync', 'sessions': []}, streams)['events'], [])  # nur einmal geliefert
@@ -1484,8 +1498,10 @@ class InstallerOptInTest(unittest.TestCase):
                          ('/var/lib/', f'{self.root}/var/lib/')):
             source = source.replace(old, new)
         (self.root / 'client/install.sh').write_text(source)
-        for name in ('schullinux-agent', 'schullinux-helper', 'schullinux-session-agent', 'schullinux-unlock', 'server.crt'):
+        for name in ('schullinux-agent', 'schullinux-helper', 'schullinux-session-agent', 'schullinux-unlock', 'schullinux-updater', 'server.crt'):
             (self.root / 'client' / name).write_text('x')
+        shutil.copytree(ROOT / 'client/units', self.root / 'client/units')
+        shutil.copytree(ROOT / 'deployment/trust', self.root / 'client/trust')
         # systemctl: BAD_START lässt den Dienst nie "active" werden; die Aufrufe landen in calls.log.
         stubs = {'python3': 'case "$3" in *sctpenc*) exit ${NO_SCTP:-0};; esac', 'openssl': '', 'id': '',
                  'systemctl': 'echo "$*" >>"' + str(self.root) + '/calls.log"\n[[ ! ${BAD_START:-0} == 1 || $1 != is-active ]]',

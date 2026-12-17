@@ -49,7 +49,7 @@ async function loadAgents() {
     internetStates = states;
     const next = new Map(r.agents.map(a => [a.device_id, a]));
     // Der Meldungsinhalt gehört zum Schlüssel, damit Sperr- und Sitzungsangaben der Karten nachgeführt werden.
-    const key = m => JSON.stringify([...m].map(([id, a]) => [id, a.state, a.report?.screen_lock, a.report?.input_lock, a.report?.graphical]));
+    const key = m => JSON.stringify([...m].map(([id, a]) => [id, a.state, a.report?.screen_lock, a.report?.input_lock, a.report?.graphical, a.report?.user, a.last_seen_at > 0 && Date.now() / 1000 - a.last_seen_at > 600]));
     const changed = internetChanged || agentsEnabled !== r.enabled || key(next) !== key(agents);
     agents = next; agentsEnabled = r.enabled;
     return changed;
@@ -101,9 +101,19 @@ function standText(id) {
   const s = Math.max(0, Math.round((Date.now() - shot.at) / 1000));
   return s < 90 ? "vor " + s + (s === 1 ? " Sekunde" : " Sekunden") : "vor " + Math.round(s / 60) + " Minuten";
 }
+// Benutzeranzeige nur aus der Meldung des Agenten (0.13.0). Zustände wie in docs/AGENT_MANAGEMENT.md.
+function userFact(d) {
+  if (!d.enabled) return "Deaktiviert";
+  const a = agents.get(Number(d.id));
+  if (!agentsEnabled || !a || a.state === "gesperrt") return "Nicht registriert";
+  if (a.state !== "verbunden") return !a.last_seen_at || Date.now() / 1000 - a.last_seen_at > 600 ? "Offline" : "Status unbekannt";
+  const r = a.report;
+  if (!r || typeof r.graphical !== "boolean") return "Agent-Update erforderlich";
+  return r.graphical && r.user ? r.user : "Niemand angemeldet";
+}
 function deviceFacts(d) {
   const dl = document.createElement("dl"); dl.className = "facts";
-  const rows = [["Raum", d.room || "Ohne Raum"], ["IP", d.host], ["Benutzer", userInfo.has(Number(d.id)) ? userInfo.get(Number(d.id)) : "unbekannt"],
+  const rows = [["Raum", d.room || "Ohne Raum"], ["IP", d.host], ["Benutzer", userFact(d)],
     ["Agent", agentsEnabled ? agentText(d.id) : "nicht eingerichtet"], ["Internet", internetFact(d.id)], ["Steuerung", controlFact(d.id)], ["Sperre", lockFact(d.id)], ["Sitzung", sessionFact(d.id)], ["Bildstand", standText(d.id)]];
   for (const [k, v] of rows) {
     const dt = document.createElement("dt"), dd = document.createElement("dd");

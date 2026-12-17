@@ -5,6 +5,7 @@
 # Fernsteuerung: FERNSTEUERUNG=1 schaltet sie frei, FERNSTEUERUNG=0 sperrt sie; ohne Angabe bleibt alles, wie es ist.
 # SERVER_TLS.crt ist eine Kopie von /etc/schullinux/tls.crt des Servers (nur das Zertifikat, nie der Schluessel).
 # Der Registrierungs-Token wird abgefragt (Geraete -> "Agent registrieren"), er steht nie auf der Befehlszeile.
+# Zentrale Agent-Updates: schullinux-updater, Pruefschluessel und Dienstdateien werden mitinstalliert (SCHULLINUX_NO_UPDATER=1 laesst sie weg).
 # Rueckrollen: Jede ersetzte Datei wird vorher als DATEI.bak gesichert. Startet der Dienst nicht, stellt das Skript die
 # vorherigen Dateien wieder her; neu angelegte Dateien werden entfernt.
 set -Eeuo pipefail
@@ -16,7 +17,7 @@ control=${FERNSTEUERUNG:-}; control_file=/etc/schullinux-remote-control
 [[ -z "$control" || "$control" == 0 || "$control" == 1 ]] || { echo 'FERNSTEUERUNG muss 0 oder 1 sein.' >&2; exit 1; }
 # Das Sperren haengt von nichts Weiterem ab: sofort, auch wenn spaeter etwas fehlschlaegt.
 if [[ "$control" == 0 ]]; then rm -f "$control_file"; echo 'Fernsteuerung gesperrt.'; fi
-for f in schullinux-agent schullinux-helper schullinux-session-agent schullinux-unlock; do [[ -f "$here/$f" ]] || { echo "Fehlt: $here/$f" >&2; exit 1; }; done
+for f in schullinux-agent schullinux-helper schullinux-session-agent schullinux-unlock units/schullinux-agent.service units/schullinux-helper.socket "units/schullinux-helper@.service"; do [[ -f "$here/$f" ]] || { echo "Fehlt: $here/$f" >&2; exit 1; }; done
 python3 -I -c 'import gi
 for n in ("Gst","GstWebRTC","GstSdp","Gtk"): gi.require_version(n,"3.0" if n=="Gtk" else "1.0")
 from gi.repository import Gst
@@ -77,6 +78,15 @@ put 755 "$here/schullinux-helper" /usr/local/libexec/schullinux-helper
 put 755 "$here/schullinux-session-agent" /usr/local/libexec/schullinux-session-agent
 # Notfallfreigabe der Sperren: nur fuer root (die Datei fuer die Sitzung legt der Befehl selbst an).
 put 750 "$here/schullinux-unlock" /usr/local/sbin/schullinux-unlock
+updater=${SCHULLINUX_NO_UPDATER:-0}
+if [[ "$updater" != 1 ]]; then
+ [[ -f "$here/schullinux-updater" ]] || { echo "Fehlt: $here/schullinux-updater" >&2; exit 1; }
+ trust="$here/trust"; [[ -d "$trust" ]] || trust="$here/../deployment/trust"
+ compgen -G "$trust/*.pub" >/dev/null || { echo "Keine Pruefschluessel (*.pub) in $trust" >&2; exit 1; }
+ put 755 "$here/schullinux-updater" /usr/local/libexec/schullinux-updater
+ install -d -m 755 -o root -g root /etc/schullinux-update /etc/schullinux-update/trust
+ for key in "$trust"/*.pub; do put 644 "$key" "/etc/schullinux-update/trust/$(basename "$key")"; done
+fi
 install -d -m 755 /etc/xdg/autostart
 cat >"$work/autostart" <<'EOF'
 [Desktop Entry]
@@ -86,32 +96,10 @@ Exec=/usr/local/libexec/schullinux-session-agent
 NoDisplay=true
 EOF
 put 644 "$work/autostart" /etc/xdg/autostart/schullinux-session-agent.desktop
-# Root-Helfer: nur der Agent darf den Socket oeffnen; der Agent selbst bleibt ohne Sonderrechte.
-cat >"$work/helper.socket" <<'EOF'
-[Unit]
-Description=SchulLinux Root-Helfer (Socket)
-[Socket]
-ListenStream=/run/schullinux-helper.sock
-SocketUser=slmc-agent
-SocketGroup=slmc-agent
-SocketMode=0600
-Accept=yes
-MaxConnections=4
-[Install]
-WantedBy=sockets.target
-EOF
-put 644 "$work/helper.socket" /etc/systemd/system/schullinux-helper.socket
-cat >"$work/helper.service" <<'EOF'
-[Unit]
-Description=SchulLinux Root-Helfer
-[Service]
-ExecStart=/usr/local/libexec/schullinux-helper
-StandardInput=socket
-StandardOutput=socket
-StandardError=journal
-RuntimeMaxSec=120
-EOF
-put 644 "$work/helper.service" /etc/systemd/system/schullinux-helper@.service
+# Root-Helfer: nur der Agent darf den Socket oeffnen; der Agent selbst bleibt ohne Sonderrechte. Die Dienstdateien sind dieselben
+# wie in den Update-Paketen (client/units), damit ein Update sie ohne Abweichung ersetzen kann.
+put 644 "$here/units/schullinux-helper.socket" /etc/systemd/system/schullinux-helper.socket
+put 644 "$here/units/schullinux-helper@.service" /etc/systemd/system/schullinux-helper@.service
 install -d -m 700 -o slmc-agent -g slmc-agent /var/lib/schullinux-agent
 put 644 "$cert" /etc/schullinux-agent-server.crt
 if [[ ${NEU:-0} != 1 && -s /var/lib/schullinux-agent/agent.json && -s /var/lib/schullinux-agent/client.crt ]]; then
@@ -120,26 +108,7 @@ else
  IFS= read -rsp 'Registrierungs-Token: ' token; echo
  printf '%s\n' "$token" | runuser -u slmc-agent -- /usr/local/libexec/schullinux-agent enroll --server "$server" --server-cert /etc/schullinux-agent-server.crt
 fi
-cat >"$work/agent.service" <<'EOF'
-[Unit]
-Description=SchulLinux Agent
-After=network-online.target
-Wants=network-online.target
-[Service]
-User=slmc-agent
-ExecStart=/usr/local/libexec/schullinux-agent run
-Restart=on-failure
-RestartSec=10
-NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=true
-PrivateTmp=true
-RuntimeDirectory=schullinux-agent
-RuntimeDirectoryMode=0755
-[Install]
-WantedBy=multi-user.target
-EOF
-put 644 "$work/agent.service" /etc/systemd/system/schullinux-agent.service
+put 644 "$here/units/schullinux-agent.service" /etc/systemd/system/schullinux-agent.service
 systemctl daemon-reload
 systemctl enable --now schullinux-helper.socket
 systemctl enable schullinux-agent.service

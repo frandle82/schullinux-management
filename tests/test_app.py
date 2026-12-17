@@ -16,7 +16,7 @@ class AppTest(unittest.TestCase):
   try: payload=json.loads(out)
   except (json.JSONDecodeError,UnicodeDecodeError): payload=out
   return result[0],dict(result[1]),payload
- def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.12.0')
+ def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.13.0')
  def test_static_mime_and_csp(self):
   status,h,_=self.call('/'); self.assertEqual(status,'200 OK'); self.assertIn("style-src 'self'",h['Content-Security-Policy'])
   status,h,_=self.call('/static/style.css'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'text/css; charset=utf-8');self.assertEqual(h['X-Content-Type-Options'],'nosniff')
@@ -195,7 +195,13 @@ class AppTest(unittest.TestCase):
    raise OSError('nope')
   try:
    app.socket.create_connection=fake
-   _,_,st=self.call('/api/devices/status',headers=head);self.assertTrue(st['devices'][str(did)]['online'])
+   _,_,st=self.call('/api/devices/status',headers=head);self.assertTrue(st['devices'][str(did)]['online']);self.assertEqual(st['devices'][str(did)]['via'],'veyon')
+   self.assertEqual(self.call('/api/control-mode','PUT',{'mode':'agent-only'},head)[0],'200 OK')
+   _,_,st=self.call('/api/devices/status',headers=head);self.assertFalse(st['devices'][str(did)]['online']);self.assertEqual(st['devices'][str(did)]['agent'],'nicht registriert')
+   with app.con() as c:c.execute("INSERT INTO agents(device_id,certificate_fingerprint,enrolled_at,last_seen_at,version,capabilities) VALUES(?,?,?,?,?,?)",(did,'fp-status',1,int(time.time()),'0.7.0','[]'))
+   _,_,st=self.call('/api/devices/status',headers=head);self.assertEqual(st['devices'][str(did)],{'online':True,'via':'agent'})
+   with app.con() as c:c.execute("DELETE FROM agents WHERE device_id=?",(did,))
+   self.assertEqual(self.call('/api/control-mode','PUT',{'mode':'agent-first'},head)[0],'200 OK')
   finally: app.socket.create_connection=original
   self.assertEqual(self.call(f'/api/rooms/{rid}','DELETE',None,head)[0],'200 OK')
   self.assertIsNone(app.con().execute('SELECT room_id FROM devices WHERE id=?',(did,)).fetchone()[0])
@@ -481,18 +487,14 @@ class AppTest(unittest.TestCase):
    for act in ('eingaben_sperren','eingaben_entsperren','abmelden'):self.assertEqual(self.call('/api/action','POST',{'action':act,'device_ids':[501],'confirm':True},head)[2]['results'][0]['ok'],True)
    self.assertEqual([c[1] for c in calls],['eingaben_sperren','eingaben_entsperren','abmelden'])
    self.assertEqual(app.FEATURES['eingaben_sperren'][0],app.FEATURES['eingaben_entsperren'][0]);self.assertNotEqual(app.FEATURES['abmelden'][0],app.FEATURES['sperren'][0])
-   class FakeVeyon:
-    def __init__(self,host):self.host=host
-    def login(self):pass
-    def close(self):pass
-    def request(self,method,path,body=None,binary=False):
-     if self.host=='wk2.local':raise RuntimeError('Veyon nicht erreichbar')
-     assert (method,path)==('GET','user');return {'login':'schueler1','fullName':'S. Eins'}
-   app.Veyon=FakeVeyon
+   with app.con() as c:
+    c.execute("INSERT OR REPLACE INTO agents(device_id,certificate_fingerprint,enrolled_at,last_seen_at,version,capabilities,report) VALUES(501,'fp501',1,?,'0.7.0','[]',?)",(int(time.time()),json.dumps({'user':'schueler1','graphical':True})))
+   def veyon_must_not_run(*a,**k):raise AssertionError('Veyon darf für die Benutzeranzeige nicht angesprochen werden')
+   app.Veyon=veyon_must_not_run
    status,_,payload=self.call('/api/devices/users','POST',{'device_ids':[501,502,503]},head)
-   res={x['id']:x for x in payload['results']};self.assertEqual(status,'200 OK');self.assertEqual(res[501]['login'],'schueler1');self.assertFalse(res[502]['ok']);self.assertNotIn(503,res)
+   res={x['id']:x for x in payload['results']};self.assertEqual(status,'200 OK');self.assertEqual((res[501]['state'],res[501]['login']),('user','schueler1'));self.assertFalse(res[502]['ok']);self.assertEqual(res[502]['state'],'unregistered');self.assertNotIn(503,res)
    self.assertEqual(self.call('/api/devices/users','POST',{'device_ids':[501]},{'Cookie':head['Cookie']})[0],'403 Forbidden')
-   audit=self.call('/api/audit?action=benutzer_abfrage',headers=head)[2]['entries'][0];self.assertEqual(audit['summary'],{'devices':2,'errors':1});self.assertNotIn('S. Eins',json.dumps(audit))
+   audit=self.call('/api/audit?action=benutzer_abfrage',headers=head)[2]['entries'][0];self.assertEqual(audit['summary'],{'devices':2,'errors':1});self.assertNotIn('schueler1',json.dumps(audit))
    self.assertEqual(self.call('/api/devices/users','POST',{'device_ids':list(range(1,52))},head)[0],'400 Bad Request')
    with app.con() as c:c.execute("INSERT OR IGNORE INTO users(username,password,role,created_at) VALUES(?,?,?,?)",('lehrer-mac',app.password_hash('LehrerPasswort123'),'lehrkraft',app.now()))
    _,th,tl=self.call('/api/login','POST',{'username':'lehrer-mac','password':'LehrerPasswort123'})

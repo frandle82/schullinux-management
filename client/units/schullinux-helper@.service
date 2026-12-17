@@ -1,0 +1,8 @@
+[Unit]
+Description=SchulLinux Root-Helfer
+[Service]
+ExecStart=/usr/local/libexec/schullinux-helper
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=120

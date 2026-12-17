@@ -4,14 +4,17 @@ Ohne agent.json mit "enabled": true ist alles abgeschaltet: kein Port, keine Reg
 Die Identität eines Clients ist allein der Fingerabdruck seines Zertifikats in der Tabelle agents;
 Angaben aus dem Zertifikatsantrag oder aus Meldungen ordnen nie ein Gerät zu.
 """
+import agent_update
 import hashlib, ipaddress, json, logging, os, re, secrets, socket, ssl, subprocess, tempfile, threading, time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 LOG = logging.getLogger("schullinux.agent")
+SERVER_VERSION = "0.0.0"  # setzt app.py; maßgeblich für die Kompatibilitätsprüfung der Agent-Pakete
 CFG = Path(os.getenv("SCHULLINUX_AGENT_CONFIG", "/etc/schullinux/agent.json"))
-PROTOCOL, INTERVAL, ONLINE_AFTER, TOKEN_TTL = 1, 30, 90, 24 * 3600
+PROTOCOL, INTERVAL, ONLINE_AFTER, TOKEN_TTL = 1, 30, 90, 15 * 60  # Registrierungscodes gelten 15 Minuten
+OFFLINE_AFTER = 600  # Sekunden ohne Meldung, ab denen ein Gerät als offline gilt (Benutzeranzeige)
 LONG_POLL, COMMAND_TTL = 25, 120  # Sekunden: Warten auf Aufträge, Gültigkeit eines Auftrags
 CHANGED = threading.Condition()  # neuer Auftrag oder neue Rückmeldung
 MAX_BODY, MAX_CONNECTIONS, DAYS_CA, DAYS_LEAF = 32768, 256, 3650, 825
@@ -38,7 +41,7 @@ JOB_ACTIONS = {"screen-lock": ("screen-lock", "screen"), "screen-unlock": ("scre
                "input-lock": ("input-lock", "input"), "input-unlock": ("input-lock", "input"),
                "message": ("message", None), "launch": ("launch", None), "open-url": ("open-url", None),
                "user-info": ("user-info", None), "logout": ("logout", "power"), "reboot": ("reboot", "power"),
-               "shutdown": ("shutdown", "power")}
+               "shutdown": ("shutdown", "power"), "screenshot": ("screenshot", None)}
 APP_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 CODE = re.compile(r"[a-z][a-z0-9-]{0,39}")
 USER_NAME = re.compile(r"[A-Za-z0-9_.-]{1,32}")
@@ -47,6 +50,57 @@ HOST_NAME = re.compile(r"[A-Za-z0-9.-]{1,63}")
 
 def clock():
     return time.time()
+
+
+# Registrierungscode: 12 Zeichen aus 31 (ohne 0, 1, I, L, O): rund 59 Bit, kryptografisch zufällig, nur als SHA-256 gespeichert.
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+CODE_FORMAT = re.compile(r"[A-HJKMNP-Z2-9]{4}-?[A-HJKMNP-Z2-9]{4}-?[A-HJKMNP-Z2-9]{4}")
+ENROLL_LIMIT, ENROLL_WINDOW, ENROLL_LOCK = 60, 600, 60  # Erraten bleibt aussichtslos (59 Bit); die kurze Sperre begrenzt nur Verfügbarkeitsangriffe
+ENROLL_FAILS, ENROLL_LOCKED = [], [0.0]
+ENROLL_GUARD = threading.Lock()
+FEATURES = ("screen", "control", "files", "internet", "maintenance", "auto_update")
+HOSTKEY = re.compile(r"(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/=]{20,800}")
+
+
+class EnrollLocked(Exception):
+    def __init__(self, wait):
+        super().__init__("Zu viele fehlgeschlagene Registrierungsversuche")
+        self.wait = wait
+
+
+def new_code():
+    return "".join(secrets.choice(CODE_ALPHABET) for _ in range(12))
+
+
+def display_code(code):
+    return f"{code[:4]}-{code[4:8]}-{code[8:]}"
+
+
+def normalize_token(value):
+    """Codes werden ohne Bindestriche und in Großbuchstaben verglichen; ältere Token (43 Zeichen) bleiben, wie sie sind."""
+    if not isinstance(value, str):
+        raise PermissionError("Registrierungscode ungültig")
+    compact = re.sub(r"\s+", "-", value.strip().upper())
+    if CODE_FORMAT.fullmatch(compact):
+        return compact.replace("-", "")
+    if not 20 <= len(value) <= 100:
+        raise PermissionError("Registrierungscode ungültig")
+    return value
+
+
+def enroll_failed():
+    with ENROLL_GUARD:
+        now = time.monotonic()
+        ENROLL_FAILS[:] = [x for x in ENROLL_FAILS if x > now - ENROLL_WINDOW] + [now]
+        if len(ENROLL_FAILS) >= ENROLL_LIMIT:
+            ENROLL_FAILS.clear()
+            ENROLL_LOCKED[0] = now + ENROLL_LOCK
+
+
+def enroll_wait():
+    with ENROLL_GUARD:
+        left = ENROLL_LOCKED[0] - time.monotonic()
+        return int(left) + 1 if left > 0 else 0
 
 
 class JobRefused(Exception):
@@ -176,6 +230,12 @@ def migrate(c):
         c.execute("ALTER TABLE agents ADD COLUMN report TEXT NOT NULL DEFAULT '{}'")
     c.execute("CREATE TABLE IF NOT EXISTS enrollment_tokens(token_hash TEXT PRIMARY KEY,device_id INTEGER NOT NULL,"
               "created_by TEXT NOT NULL,expires_at INTEGER NOT NULL,used_at INTEGER)")
+    for table, column, definition in (("enrollment_tokens", "features", "TEXT NOT NULL DEFAULT '{}'"), ("enrollment_tokens", "created_at", "INTEGER"),
+                                      ("agents", "features", "TEXT NOT NULL DEFAULT '{}'"), ("agents", "last_ip", "TEXT"), ("agents", "prev_ip", "TEXT"),
+                                      ("agents", "ip_changed_at", "INTEGER"), ("agents", "duplicate_at", "INTEGER"), ("agents", "hostname", "TEXT")):
+        if column not in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}:
+            c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    c.execute("CREATE TABLE IF NOT EXISTS device_hostkeys(device_id INTEGER NOT NULL,key TEXT NOT NULL,PRIMARY KEY(device_id,key))")
     # locked: zuletzt angeforderter Zustand, reported_*: vom Client gemeldet, command_*: noch offener Auftrag.
     c.execute("CREATE TABLE IF NOT EXISTS internet_lock_states(device_id INTEGER PRIMARY KEY,locked INTEGER,changed_at INTEGER,"
               "changed_by TEXT,reported_locked INTEGER,filter_running INTEGER,reported_at INTEGER,error TEXT NOT NULL DEFAULT '',"
@@ -191,6 +251,7 @@ def migrate(c):
     c.execute("CREATE INDEX IF NOT EXISTS agent_jobs_device ON agent_jobs(device_id,status)")
     c.execute("CREATE INDEX IF NOT EXISTS agent_jobs_batch ON agent_jobs(batch_id)")
     c.execute("CREATE INDEX IF NOT EXISTS agent_jobs_state ON agent_jobs(status,finished_at)")
+    agent_update.migrate(c)
     c.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at INTEGER,updated_by TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS app_catalog(id TEXT PRIMARY KEY,name TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1)")
     c.executemany("INSERT OR IGNORE INTO app_catalog(id,name,enabled) VALUES(?,?,1)", DEFAULT_APPS)
@@ -200,25 +261,43 @@ def token_hash(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def create_token(c, device_id, username):
-    """Ein neuer Token ersetzt alle älteren dieses Geräts."""
-    token, expires = secrets.token_urlsafe(32), int(time.time()) + TOKEN_TTL
-    c.execute("DELETE FROM enrollment_tokens WHERE device_id=? OR expires_at<?", (device_id, int(time.time())))
-    c.execute("INSERT INTO enrollment_tokens VALUES(?,?,?,?,NULL)", (token_hash(token), device_id, username, expires))
-    return token, expires
+def create_token(c, device_id, username, features=None):
+    """Neuer Registrierungscode für ein Gerät; er ersetzt alle älteren dieses Geräts. Rückgabe: (Anzeigeform, Ablauf)."""
+    code, now = new_code(), int(time.time())
+    c.execute("DELETE FROM enrollment_tokens WHERE device_id=? OR expires_at<?", (device_id, now))
+    c.execute("INSERT INTO enrollment_tokens(token_hash,device_id,created_by,expires_at,used_at,features,created_at) VALUES(?,?,?,?,NULL,?,?)",
+              (token_hash(code), device_id, username, now + TOKEN_TTL, json.dumps(clean_features(features)), now))
+    return display_code(code), now + TOKEN_TTL
 
 
-def enroll(connect, data_dir, names, token, csr):
-    """(device_id, Zertifikat, CA-Zertifikat). Der Token gilt genau einmal."""
-    if not isinstance(token, str) or not 20 <= len(token) <= 100:
-        raise PermissionError("Registrierungs-Token ungültig")
+def clean_features(value):
+    """Gewählte Funktionen des Geräts; unbekannte Schlüssel fallen weg, fehlende gelten als aktiviert (außer Fernsteuerung)."""
+    value = value if isinstance(value, dict) else {}
+    return {k: (value[k] if type(value.get(k)) is bool else k != "control") for k in FEATURES}
+
+
+def clean_hostkeys(value):
+    return [k for k in (value if isinstance(value, list) else [])[:4] if isinstance(k, str) and HOSTKEY.fullmatch(k)]
+
+
+def enroll(connect, data_dir, names, token, csr, hostname=None, hostkeys=None):
+    """(device_id, Zertifikat, CA-Zertifikat). Der Code gilt genau einmal, höchstens 15 Minuten und nur für das vorgesehene Gerät."""
+    wait = enroll_wait()
+    if wait:
+        raise EnrollLocked(wait)
+    try:
+        token = normalize_token(token)
+    except PermissionError:
+        enroll_failed()
+        raise
     digest, now = token_hash(token), int(time.time())
     with connect() as c:
         claimed = c.execute("UPDATE enrollment_tokens SET used_at=? WHERE token_hash=? AND used_at IS NULL AND expires_at>?",
                             (now, digest, now)).rowcount
-        row = c.execute("SELECT device_id FROM enrollment_tokens WHERE token_hash=?", (digest,)).fetchone()
+        row = c.execute("SELECT device_id,features FROM enrollment_tokens WHERE token_hash=?", (digest,)).fetchone()
     if not claimed:
-        raise PermissionError("Registrierungs-Token ungültig")
+        enroll_failed()
+        raise PermissionError("Registrierungscode ungültig, abgelaufen oder bereits verwendet")
     try:
         certificate, print_, ca = sign_client(data_dir, names, csr)
     except BaseException:
@@ -227,13 +306,15 @@ def enroll(connect, data_dir, names, token, csr):
         raise
     device_id = row["device_id"]
     with connect() as c:
-        # Während des Signierens kann das Gerät gelöscht oder der Token widerrufen worden sein.
+        # Während des Signierens kann das Gerät gelöscht oder der Code widerrufen worden sein.
         c.execute("BEGIN IMMEDIATE")
         if not c.execute("SELECT 1 FROM enrollment_tokens WHERE token_hash=?", (digest,)).fetchone() \
                 or not c.execute("SELECT 1 FROM devices WHERE id=? AND enabled=1", (device_id,)).fetchone():
-            raise PermissionError("Registrierungs-Token ungültig")
-        c.execute("INSERT OR REPLACE INTO agents(device_id,certificate_fingerprint,enrolled_at) VALUES(?,?,?)",
-                  (device_id, print_, now))
+            raise PermissionError("Registrierungscode ungültig, abgelaufen oder bereits verwendet")
+        c.execute("INSERT OR REPLACE INTO agents(device_id,certificate_fingerprint,enrolled_at,features,hostname) VALUES(?,?,?,?,?)",
+                  (device_id, print_, now, row["features"], hostname if isinstance(hostname, str) and HOST_NAME.fullmatch(hostname) else None))
+        c.execute("DELETE FROM device_hostkeys WHERE device_id=?", (device_id,))
+        c.executemany("INSERT OR IGNORE INTO device_hostkeys(device_id,key) VALUES(?,?)", [(device_id, k) for k in clean_hostkeys(hostkeys)])
     return device_id, certificate, ca
 
 
@@ -356,6 +437,7 @@ def revoke(c, device_id):
     cancel_device_jobs(c, device_id, "revoked")
     c.execute("DELETE FROM enrollment_tokens WHERE device_id=?", (device_id,))
     c.execute("UPDATE internet_lock_states SET command_id=NULL WHERE device_id=?", (device_id,))
+    c.execute("UPDATE agent_update_jobs SET state='cancelled',error_code='revoked',error='Agent gesperrt',finished_at=? WHERE device_id=? AND state IN ('scheduled','waiting')", (int(clock()), device_id))
     return c.execute("UPDATE agents SET status='revoked' WHERE device_id=?", (device_id,)).rowcount
 
 
@@ -365,6 +447,8 @@ def forget(c, device_id):
     cancel_device_jobs(c, device_id, "device-removed")
     c.execute("DELETE FROM agent_jobs WHERE device_id=? AND status<>'cancelled'", (device_id,))
     c.execute("DELETE FROM live_sessions WHERE device_id=?", (device_id,))
+    c.execute("DELETE FROM agent_update_jobs WHERE device_id=?", (device_id,))
+    c.execute("DELETE FROM device_hostkeys WHERE device_id=?", (device_id,))
     c.execute("DELETE FROM enrollment_tokens WHERE device_id=?", (device_id,))
     c.execute("DELETE FROM agents WHERE device_id=?", (device_id,))
     c.execute("DELETE FROM internet_lock_states WHERE device_id=?", (device_id,))
@@ -378,10 +462,32 @@ def list_agents(c, admin=False):
         item = {"device_id": row["device_id"], "state": state, "version": row["version"],
                 "capabilities": json.loads(row["capabilities"]), "enrolled_at": row["enrolled_at"],
                 "last_seen_at": row["last_seen_at"], "report": json.loads(row["report"] or "{}")}
+        item["features"] = json.loads(row["features"] or "{}")
         if admin:
             item["certificate_fingerprint"] = row["certificate_fingerprint"]
+            item["duplicate_suspected"] = bool(row["duplicate_at"])
+            item["hostname"] = row["hostname"]
         result.append(item)
     return result
+
+
+def user_state(agent):
+    """Anzeige des angemeldeten Benutzers aus der letzten Meldung (docs/AGENT_MANAGEMENT.md). Keine Raten: ohne frische Meldung "unknown"."""
+    if not agent:
+        return {"ok": False, "state": "unregistered", "login": "", "error": "Nicht registriert"}
+    if agent["state"] == "gesperrt":
+        return {"ok": False, "state": "unregistered", "login": "", "error": "Nicht registriert"}
+    if agent["state"] != "verbunden":
+        # Kurz getrennt: Der Zustand ist offen. Länger nichts gehört: das Gerät gilt als ausgeschaltet oder nicht im Netz.
+        gone = not agent.get("last_seen_at") or clock() - agent["last_seen_at"] > OFFLINE_AFTER
+        return {"ok": False, "state": "offline" if gone else "unknown", "login": "", "error": "Offline" if gone else "Status unbekannt"}
+    report = agent.get("report") or {}
+    if type(report.get("graphical")) is not bool:
+        return {"ok": False, "state": "update-required", "login": "", "error": "Agent-Update erforderlich"}
+    user = report.get("user")
+    if report["graphical"] and isinstance(user, str) and user:
+        return {"ok": True, "state": "user", "login": user}
+    return {"ok": True, "state": "nobody", "login": ""}
 
 
 def notify():
@@ -511,6 +617,7 @@ def valid_report(data):
             and isinstance(data.get("streams", []), list) and len(data.get("streams", [])) <= 8
             and all(isinstance(x, str) and len(x) <= 64 for x in data.get("streams", []))
             and isinstance(events, list) and len(events) <= 8
+            and (data.get("update") is None or agent_update.clean_update_report(data["update"]) is not None)
             and (result is None or valid_result(result)))
 
 
@@ -748,6 +855,9 @@ def pending_commands(c, device_id):
                      "AND created_at>=? ORDER BY mode='vorschau',created_at,rowid LIMIT 1", (device_id, int(time.time()) - LIVE_ANSWER)).fetchone()
     if live:
         return [{"id": live["id"], "action": "live-start", "offer": live["offer"], "mode": live["mode"]}]
+    update = agent_update.pending_command(c, device_id, SERVER_VERSION, int(clock()))
+    if update:
+        return update
     r = c.execute("SELECT * FROM internet_lock_states WHERE device_id=? AND command_id IS NOT NULL AND command_expires>?",
                   (device_id, int(time.time()))).fetchone()
     if not r:
@@ -758,7 +868,25 @@ def pending_commands(c, device_id):
     return [command]
 
 
-def heartbeat(connect, print_, data, authenticated=lambda: None):
+ADDRESS_HOOK = None  # setzt app.py: Gerät nimmt die beobachtete Adresse an (known_hosts)
+
+
+def note_address(c, device_id, peer, previous_seen, now):
+    """Beobachtete Adresse des Agenten. Wechselt sie hin und zurück (A, B, A), laufen zwei Geräte mit derselben Identität."""
+    row = c.execute("SELECT last_ip,prev_ip,ip_changed_at,duplicate_at FROM agents WHERE device_id=?", (device_id,)).fetchone()
+    if not peer or row["last_ip"] == peer:
+        return
+    duplicate = row["prev_ip"] == peer and row["ip_changed_at"] and now - row["ip_changed_at"] < 300
+    c.execute("UPDATE agents SET prev_ip=last_ip,last_ip=?,ip_changed_at=?,duplicate_at=COALESCE(?,duplicate_at) WHERE device_id=?",
+              (peer, now, now if duplicate else None, device_id))
+    if duplicate and not row["duplicate_at"]:
+        c.execute("INSERT INTO audit(at,username,action,targets,result) VALUES(?,?,?,?,?)",
+                  (datetime.fromtimestamp(now, timezone.utc).isoformat(), "agent", "agent_doppelte_identitaet", json.dumps([device_id]), json.dumps({"devices": 1, "errors": 1})))
+    if ADDRESS_HOOK:
+        ADDRESS_HOOK(c, device_id, peer)
+
+
+def heartbeat(connect, print_, data, authenticated=lambda: None, peer=None):
     """(HTTP-Status, Antwort). Hält die Anfrage bis zu "wait" Sekunden offen, solange kein Auftrag vorliegt."""
     if not isinstance(data, dict) or data.get("protocol") != PROTOCOL:
         return 400, {"error": "Protokollversion nicht unterstützt"}
@@ -776,9 +904,12 @@ def heartbeat(connect, print_, data, authenticated=lambda: None):
         c.execute("UPDATE agents SET last_seen_at=?,version=?,capabilities=?,report=COALESCE(?,report) WHERE device_id=?",
                   (int(clock()), data["version"], json.dumps(data["capabilities"]), None if report is None else json.dumps(report), device_id))
         note_return(c, device_id, previous, int(clock()))
+        note_address(c, device_id, peer, previous, int(clock()))
         sweep(c)
         if result:
             apply_result(c, device_id, result)
+        if data.get("update"):
+            agent_update.apply_report(c, device_id, agent_update.clean_update_report(data["update"]), data["version"], int(clock()))
         for event in clean_events(data.get("events", [])):
             apply_event(c, device_id, event)
         if internet:
@@ -823,6 +954,37 @@ def heartbeat(connect, print_, data, authenticated=lambda: None):
     return 200, {"protocol": PROTOCOL, "interval": 1 if data.get("wait") else INTERVAL, "commands": commands, "live": live}
 
 
+# Bilder, die Agenten auf Auftrag hochgeladen haben: Auftrag -> (Gerät, Bytes, Format, Zeit). Nur im Speicher, kurz, begrenzt.
+SHOTS, SHOTS_LOCK = {}, threading.Lock()
+SHOT_MAX, SHOT_KEEP, SHOT_TTL = 2 * 1024 * 1024, 64, 120
+SHOT_MAGIC = {"jpeg": b"\xff\xd8\xff", "png": b"\x89PNG\r\n\x1a\n"}
+
+
+def store_shot(connect, print_, job, raw, content_type):
+    """True, wenn das Bild zu einem offenen Bildauftrag genau dieses Geräts gehört und wirklich ein Bild ist."""
+    fmt = {"image/jpeg": "jpeg", "image/png": "png"}.get(content_type)
+    if not fmt or not raw or len(raw) > SHOT_MAX or not raw.startswith(SHOT_MAGIC[fmt]):
+        return False
+    with connect() as c:
+        row = c.execute("SELECT j.device_id FROM agent_jobs j JOIN agents a ON a.device_id=j.device_id WHERE j.id=? AND j.action='screenshot' "
+                        "AND j.status IN ('delivered','running') AND a.certificate_fingerprint=? AND a.status='active'", (job, print_)).fetchone()
+    if not row:
+        return False
+    now = time.monotonic()
+    with SHOTS_LOCK:
+        for key in [k for k, v in SHOTS.items() if now - v[3] > SHOT_TTL]:
+            del SHOTS[key]
+        while len(SHOTS) >= SHOT_KEEP:
+            del SHOTS[min(SHOTS, key=lambda k: SHOTS[k][3])]
+        SHOTS[job] = (row["device_id"], raw, fmt, now)
+    return True
+
+
+def take_shot(job):
+    with SHOTS_LOCK:
+        return SHOTS.pop(job, None)
+
+
 class Handler(BaseHTTPRequestHandler):
     def handle(self):
         # Das Socket-Timeout beginnt mit jedem Byte neu; die Frist begrenzt die ganze Verbindung.
@@ -845,6 +1007,24 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def do_POST(self):
+        shot = re.fullmatch(r"/v1/screenshot/([0-9a-f]{32})", self.path)
+        if shot:
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                return self.answer(400, {"error": "Anfrage ungültig"})
+            if not 0 < length <= SHOT_MAX:
+                return self.answer(413, {"error": "Bild zu groß"})
+            print_ = fingerprint(self.connection.getpeercert(binary_form=True))
+            with self.server.connect_db() as c:  # erst berechtigen, dann lesen
+                allowed = c.execute("SELECT 1 FROM agent_jobs j JOIN agents a ON a.device_id=j.device_id WHERE j.id=? AND j.action='screenshot' AND j.status IN ('delivered','running') "
+                                    "AND a.certificate_fingerprint=? AND a.status='active'", (shot.group(1), print_)).fetchone()
+            if not allowed:
+                return self.answer(403, {"ok": False})
+            raw = self.rfile.read(length)
+            ok = store_shot(self.server.connect_db, print_, shot.group(1), raw,
+                            (self.headers.get("Content-Type") or "").split(";")[0].strip())
+            return self.answer(200 if ok else 403, {"ok": ok})
         try:
             length = int(self.headers.get("Content-Length", ""))
             if self.path != "/v1/heartbeat" or not 0 < length <= MAX_BODY:
@@ -854,7 +1034,30 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(400, {"error": "Meldung ungültig"})
         print_ = fingerprint(self.connection.getpeercert(binary_form=True))
         # Die Frist gilt bis zur geprüften Meldung, nicht für das anschließende Warten auf Aufträge.
-        self.answer(*heartbeat(self.server.connect_db, print_, data, self.timer.cancel))
+        self.answer(*heartbeat(self.server.connect_db, print_, data, self.timer.cancel, self.client_address[0]))
+
+    def do_GET(self):
+        """Update-Paket für genau den Agenten, dem ein Auftrag für diese Version zugestellt wurde (mTLS, Port 8444)."""
+        match = re.fullmatch(r"/v1/update/([0-9.]{5,20})/(manifest\.json|manifest\.sig|package\.tar\.gz)", self.path)
+        if not match:
+            return self.answer(404, {"error": "Nicht gefunden"})
+        print_ = fingerprint(self.connection.getpeercert(binary_form=True))
+        version, name = match.groups()
+        with self.server.connect_db() as c:
+            row = c.execute("SELECT device_id FROM agents WHERE certificate_fingerprint=? AND status='active'", (print_,)).fetchone()
+            if not row:
+                return self.answer(403, {"error": "Zertifikat ist nicht (mehr) zugelassen"})
+            job = c.execute("SELECT 1 FROM agent_update_jobs WHERE device_id=? AND kind='update' AND target_version=? AND delivered_at IS NOT NULL "
+                            "AND state IN ('downloading','verifying')", (row["device_id"], version)).fetchone()
+            path = agent_update.package_file(c, version, name) if job else None
+        if not path:
+            return self.answer(404, {"error": "Nicht gefunden"})
+        raw = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/octet-stream")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
 
     def answer(self, status, value):
         raw = json.dumps(value, ensure_ascii=False).encode()

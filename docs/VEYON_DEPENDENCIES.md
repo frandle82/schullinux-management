@@ -13,3 +13,6 @@ Veyon wird weder automatisch deinstalliert noch umkonfiguriert. Das Ziel bleibt 
 | Wake-on-LAN | serverseitig (Magic Packet) | nein |
 
 Der Server arbeitet im Modus `agent-only` ohne erreichbare Veyon-WebAPI für die genannten Agent-Funktionen (automatisch getestet, `tests/test_jobs.py`).
+
+## Stand 0.13.0
+Ohne Veyon (`agent-only`): Online-Status, Benutzer, Einzel- und ZIP-Screenshots, Vorschaubild, Prüfungsnachricht und -sperre. Weiterhin Veyon-abhängig: Präsentationsmodus; in `agent-first` außerdem die Rückfälle bei Geräten ohne Agent. Details: VEYON_MIGRATION.md.

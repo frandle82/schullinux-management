@@ -12,11 +12,12 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
-import agent_server
+import agent_server, agent_update
 
-VERSION="0.12.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.13.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
+agent_server.SERVER_VERSION=VERSION
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None),
 # Aus dem Veyon-4.11.7-Quellcode belegt (ScreenLockFeaturePlugin.cpp:28, UserSessionControlPlugin.cpp:23); Wirkung von Eingabesperre und Abmelden über die WebAPI ist noch im Pilot zu bestätigen.
 "eingaben_sperren":("e4a77879-e544-4fec-bc18-e534f33b934c",True,{}),"eingaben_entsperren":("e4a77879-e544-4fec-bc18-e534f33b934c",False,{}),"abmelden":("7311d43d-ab53-439e-a03a-8cb25f7ed526",True,{})}
@@ -298,6 +299,55 @@ def screen_image(host,preview=False):
  if not kind:
   SESSIONS.drop(host); raise RuntimeError("Veyon lieferte kein unterstütztes Bildformat")
  return raw,kind
+def agent_images(u,devices,width,fmt,timeout=25):
+ """Bildschirmbilder über die Agenten (kein Veyon). Ergebnis: ({Geräte-ID: (Bytes,Format) oder Fehlertext}, Modus, Menge der Geräte mit Agent-Fähigkeit)."""
+ with con() as c:
+  mode=agent_server.control_mode(c);able=agent_server.reachable(c,"screenshot") if agent_server.config() and mode!="legacy" else set()
+ out={};jobs={}
+ targets=[x for x in devices if x["id"] in able]
+ if targets:
+  batch=uuid.uuid4().hex
+  with con() as c:
+   c.execute("BEGIN IMMEDIATE");agent_server.sweep(c)
+   for x in targets:
+    try:jobs[agent_server.create_job(c,u["username"],batch,x["id"],"screenshot",{"width":width,"format":fmt})]=x["id"]
+    except agent_server.JobRefused as e:out[x["id"]]=str(e)
+  agent_server.notify()
+ deadline=time.monotonic()+timeout;pending=dict(jobs)
+ while pending:
+  for job in list(pending):
+   shot=agent_server.take_shot(job)
+   if shot:out[pending.pop(job)]=(shot[1],shot[2])
+  if not pending or time.monotonic()>=deadline:break
+  with con() as c:
+   rows=c.execute("SELECT id,status,error FROM agent_jobs WHERE id IN (%s)"%",".join("?"*len(pending)),list(pending)).fetchall()
+  for r in rows:
+   if r["id"] in pending and r["status"] in ("failed","expired","cancelled","unknown"):
+    shot=agent_server.take_shot(r["id"]);out[pending.pop(r["id"])]=(shot[1],shot[2]) if shot else (r["error"] or "Bildschirm nicht verfügbar")
+  time.sleep(0.2)
+ if pending:
+  with con() as c:
+   for job in pending:c.execute("UPDATE agent_jobs SET status='cancelled',error_code='timeout',error='Zeitüberschreitung',finished_at=? WHERE id=? AND status='pending'",(int(time.time()),job))
+  for job,did in pending.items():
+   shot=agent_server.take_shot(job);out[did]=(shot[1],shot[2]) if shot else "Zeitüberschreitung: das Gerät hat kein Bild geliefert"
+ return out,mode,able
+def device_action(u,devices,act,d):
+ """Aktion (z. B. sperren, nachricht) für mehrere Geräte aus Prüfungsabläufen: Agent-Auftrag; Veyon nur als Rückfall und nie in agent-only."""
+ with con() as c:
+  mode=agent_server.control_mode(c);able=agent_server.reachable(c,agent_server.JOB_ACTIONS[JOB_MAP[act]][0]) if agent_server.config() and mode!="legacy" else set()
+ items={};targets=[x for x in devices if x["id"] in able];others=[x for x in devices if x["id"] not in able]
+ if targets:
+  params=job_params(act,d,u);batch=uuid.uuid4().hex
+  with con() as c:
+   c.execute("BEGIN IMMEDIATE");agent_server.sweep(c)
+   for x in targets:
+    try:items[x["id"]]={"id":x["id"],"ok":None,"via":"agent","job":agent_server.create_job(c,u["username"],batch,x["id"],JOB_MAP[act],params),"status":"pending"}
+    except agent_server.JobRefused as e:items[x["id"]]={"id":x["id"],"ok":False,"via":"agent","status":"rejected","code":e.code,"error":str(e)}
+  agent_server.notify()
+ if mode=="agent-only":items.update({x["id"]:rejected(x,"agent-unsupported","Der Agent dieses Geräts ist nicht verbunden oder unterstützt diese Aktion nicht") for x in others})
+ elif others:
+  items.update({r["id"]:{**r,"via":"veyon"} for r in run_parallel(others,lambda x:[(FEATURES[act][0],True,{"text":d["text"]} if act=="nachricht" else {})])})
+ return [items[x["id"]] for x in devices]
 def run_parallel(devices,calls_for):
  results=[]
  with ThreadPoolExecutor(max_workers=16) as pool:
@@ -660,10 +710,10 @@ def download(start,path,filename):
 def finish_exam(u,d,row,auto=False):
  ids=json.loads(row["devices"]);devices=selected_devices(ids);end={}
  if devices:
-  end["message_results"]=run_parallel(devices,lambda x:[(FEATURES["nachricht"][0],True,{"text":f"Die Prüfung „{row['title']}“ ist beendet."})])
+  end["message_results"]=device_action(u,devices,"nachricht",{"text":f"Die Prüfung „{row['title']}“ ist beendet."})
   if d.get("collect"):
    job,collected=collect_archive(u,devices);end["collection"]={"id":job,"download":f"/api/files/collections/{job}.zip","results":collected}
-  if d.get("lock"):end["lock_results"]=run_parallel(devices,lambda x:[(FEATURES["sperren"][0],True,{})])
+  if d.get("lock"):end["lock_results"]=device_action(u,devices,"sperren",{"text":f"Die Prüfung „{row['title']}“ ist beendet."})
  if auto:end["auto"]=True
  results=json.loads(row["results"]);results["end"]=end
  with con() as c:c.execute("UPDATE exams SET status='ended',ended_at=?,results=? WHERE id=? AND status='running'",(int(time.time()),json.dumps(results),row["id"]))
@@ -850,6 +900,120 @@ def run_action(u,d):
   with ThreadPoolExecutor(max_workers=16) as pool:items.update({r["id"]:r for r in pool.map(lambda x:veyon_item(x,act,d),fallback)})
  results=[items[x["id"]] for x in devices]
  audit(u,act,ids,results);return "200 OK",{"batch":batch,"results":results}
+def public_key_of(cfg_path):
+ """Öffentlicher Schlüssel (eine Zeile) zum privaten Schlüssel einer Kanal-Konfiguration; leer, wenn nicht eingerichtet."""
+ try:
+  cfg=json.loads(Path(cfg_path).read_text());line=Path(str(cfg["identity_file"])+".pub").read_text().strip().splitlines()[0]
+  return line if re.fullmatch(r"ssh-ed25519 [A-Za-z0-9+/=]{20,100}( [ -~]{0,60})?",line) else ""
+ except (OSError,ValueError,KeyError,IndexError,TypeError):return ""
+def enrollment_extras(device_id):
+ """Was das Gerät zur Einrichtung braucht und nicht geheim ist: Name, gewählte Funktionen, öffentliche SSH-Schlüssel des Servers, Schulnetze."""
+ with con() as c:
+  dev=c.execute("SELECT name FROM devices WHERE id=?",(device_id,)).fetchone();agent=c.execute("SELECT features FROM agents WHERE device_id=?",(device_id,)).fetchone()
+ return {"device_name":dev["name"] if dev else "","features":json.loads(agent["features"] if agent else "{}"),"server_version":VERSION,
+  "ssh":{"transfer_public_key":public_key_of(TRANSFER_CFG),"maintenance_public_key":public_key_of(MAINT_CFG)},"school_networks":internet_networks()}
+def tls_fingerprint():
+ """SHA-256 des Webzertifikats (DER) als Hex; leer, wenn die Datei nicht lesbar ist. Nur das Zertifikat, nie der Schlüssel."""
+ try:
+  match=re.search(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----",Path(os.getenv("SCHULLINUX_TLS_CERT","/etc/schullinux/tls.crt")).read_text(),re.S)
+  return hashlib.sha256(ssl.PEM_cert_to_DER_cert(match.group(0))).hexdigest() if match else ""
+ except (OSError,ValueError):return ""
+KNOWN_HOSTS_LOCK=threading.Lock()
+def ensure_known_hosts(host_name,keys):
+ """Hostschlüssel, die das Gerät bei der Registrierung gemeldet hat, für Wartung und Dateiübertragung eintragen (je Datei nur einmal)."""
+ for cfg_path in (MAINT_CFG,TRANSFER_CFG):
+  try:path=Path(json.loads(cfg_path.read_text())["known_hosts"])
+  except (OSError,ValueError,KeyError,TypeError):continue
+  with KNOWN_HOSTS_LOCK:
+   try:have=path.read_text().splitlines() if path.exists() else []
+   except OSError:continue
+   add=[f"{host_name} {k}" for k in keys if f"{host_name} {k}" not in have]
+   if add:
+    try:
+     with open(path,"a") as handle:handle.write(("" if not have or path.read_text().endswith("\n") else "\n")+"\n".join(add)+"\n")
+    except OSError:LOG.warning("known_hosts %s nicht beschreibbar",path)
+def adopt_address(c,device_id,peer):
+ """Erster Kontakt eines frisch registrierten Geräts: Die vom mTLS-Kanal beobachtete Adresse wird zur Geräteadresse (nie eine vom Gerät behauptete)."""
+ row=c.execute("SELECT host FROM devices WHERE id=?",(device_id,)).fetchone()
+ if not row:return
+ if row["host"].startswith("pending-"):
+  try:c.execute("UPDATE devices SET host=? WHERE id=?",(peer,device_id))
+  except sqlite3.IntegrityError:LOG.warning("Adresse %s gehört bereits zu einem anderen Gerät",peer);return
+ elif row["host"]!=peer:return
+ keys=[r[0] for r in c.execute("SELECT key FROM device_hostkeys WHERE device_id=?",(device_id,))]
+ if keys:ensure_known_hosts(peer,keys)
+agent_server.ADDRESS_HOOK=adopt_address
+def update_api(env,start,path,method):
+ """Verwaltung der zentralen Agent-Updates; ausschließlich Administratoren (docs/AGENT_UPDATE.md)."""
+ def names():
+  with con() as c:return {r["id"]:r["name"] for r in c.execute("SELECT id,name FROM devices")}
+ if path=="/api/agent-updates" and method=="GET":
+  protect_read(env,True)
+  with con() as c:
+   rooms={r["id"]:r["name"] for r in c.execute("SELECT id,name FROM rooms")};data=agent_update.overview(c,VERSION,{},rooms)
+  return respond(start,"200 OK",data)
+ if path=="/api/agent-updates/history" and method=="GET":
+  protect_read(env,True)
+  with con() as c:return respond(start,"200 OK",{"history":agent_update.history(c,{r["id"]:r["name"] for r in c.execute("SELECT id,name FROM devices")})})
+ if method!="POST":return None
+ u=protect(env,True);d=body(env)
+ if not isinstance(d,dict):raise ValueError("Anfrage ungültig")
+ if path=="/api/agent-updates/rescan":
+  with con() as c:result=agent_update.scan(c,VERSION,u["username"])
+  audit(u,"agent_paket_pruefen",[],{"devices":len(result["found"]),"errors":len(result["problems"])});return respond(start,"200 OK",result)
+ if path=="/api/agent-updates/approve":
+  version=d.get("version")
+  if not isinstance(version,str) or not agent_update.VERSION.fullmatch(version):raise ValueError("Version ungültig")
+  with con() as c:changed=agent_update.approve(c,version,u["username"])
+  audit(u,"agent_paket_freigeben",[],{"version":version,"devices":0});return respond(start,"200 OK",{"ok":True,"changed":changed})
+ if path=="/api/agent-updates/start":
+  with con() as c:
+   ids=resolve_update_targets(c,d)
+   latest=agent_update.latest_approved(c,VERSION);version=d.get("version") or (latest["version"] if latest else "")
+   if not isinstance(version,str) or not agent_update.VERSION.fullmatch(version):raise ValueError("Keine freigegebene Version vorhanden")
+   not_before=d.get("not_before")
+   if not_before is not None and (type(not_before) is not int):raise ValueError("Zeitpunkt ungültig")
+   c.execute("BEGIN IMMEDIATE")
+   run,created,skipped=agent_update.create_run(c,u["username"],version,"update",ids,not_before=not_before,pilot=d.get("pilot") is True,max_parallel=d.get("max_parallel") or agent_update.DEFAULT_PARALLEL)
+  agent_update.wake()
+  audit(u,"agent_update_start",created,{"version":version,"devices":len(created),"errors":len(skipped)});return respond(start,"200 OK",{"run":run,"created":created,"skipped":skipped,"version":version})
+ if path=="/api/agent-updates/restore":
+  with con() as c:
+   ids=device_ids(d.get("device_ids"));c.execute("BEGIN IMMEDIATE")
+   run,created,skipped=agent_update.create_run(c,u["username"],"","restore",ids,max_parallel=agent_update.DEFAULT_PARALLEL)
+  agent_update.wake();audit(u,"agent_wiederherstellen",created,{"devices":len(created),"errors":len(skipped)});return respond(start,"200 OK",{"run":run,"created":created,"skipped":skipped})
+ if path=="/api/agent-updates/retry":
+  ids=device_ids(d.get("device_ids"))
+  with con() as c:
+   c.execute("BEGIN IMMEDIATE");results=agent_update.retry(c,u["username"],ids)
+  agent_update.wake();created=[x for r in results for x in r[1]]
+  audit(u,"agent_update_wiederholen",created,{"devices":len(created),"errors":0});return respond(start,"200 OK",{"created":created})
+ if path=="/api/agent-updates/cancel":
+  job,run=d.get("job_id"),d.get("run_id")
+  if not (isinstance(job,str) and re.fullmatch(r"[0-9a-f]{32}",job)) and not (isinstance(run,str) and re.fullmatch(r"[0-9a-f]{32}",run)):raise ValueError("Auftrag oder Verteilung angeben")
+  with con() as c:n=agent_update.cancel(c,job if isinstance(job,str) else None,run if isinstance(run,str) and not isinstance(job,str) else None)
+  audit(u,"agent_update_verwerfen",[],{"devices":n,"errors":0});return respond(start,"200 OK",{"cancelled":n})
+ if path in ("/api/agent-updates/release","/api/agent-updates/resume"):
+  run=d.get("run_id")
+  if not isinstance(run,str) or not re.fullmatch(r"[0-9a-f]{32}",run):raise ValueError("Verteilung ungültig")
+  with con() as c:n=agent_update.release_run(c,run)
+  if not n:raise ValueError("Die Verteilung wartet auf keine Freigabe")
+  agent_update.wake();audit(u,"agent_update_freigabe",[],{"devices":0,"errors":0});return respond(start,"200 OK",{"ok":True})
+ return None
+def resolve_update_targets(c,d):
+ """Geräte aus device_ids, room_id oder all_outdated."""
+ if d.get("all_outdated") is True:
+  latest=agent_update.latest_approved(c,VERSION)
+  if not latest:raise ValueError("Keine freigegebene Version vorhanden")
+  ids=[r["device_id"] for r in c.execute("SELECT a.device_id,a.version FROM agents a JOIN devices dv ON dv.id=a.device_id WHERE dv.enabled=1 AND a.status='active'") if agent_update.vtuple(r["version"])<agent_update.vtuple(latest["version"])]
+  if not ids:raise ValueError("Es gibt keine veralteten Geräte")
+  return ids
+ if d.get("room_id") is not None:
+  if type(d["room_id"]) is not int:raise ValueError("Raum ungültig")
+  ids=[r["id"] for r in c.execute("SELECT id FROM devices WHERE room_id=? AND enabled=1",(d["room_id"],))]
+  if not ids:raise ValueError("Der Raum enthält keine aktiven Geräte")
+  return ids
+ return device_ids(d.get("device_ids"))
 def api(env,start):
  path=env["PATH_INFO"]; method=env["REQUEST_METHOD"]
  if path=="/api/health":return respond(start,"200 OK",{"status":"ok","version":VERSION})
@@ -894,16 +1058,30 @@ def api(env,start):
     c.execute("UPDATE users SET password=? WHERE id=?",(password_hash(new),u["id"]));c.execute("DELETE FROM sessions WHERE user_id=?",(u["id"],));c.execute("INSERT INTO sessions VALUES(?,?,?,?)",(token,u["id"],csrf,int(time.time())+TTL));agent_server.live_end(c,"username=?",(u["username"],))
   agent_server.notify()
   audit(u,"eigenes_passwort",[u["id"]],{"sessions_renewed":True});return respond(start,"200 OK",{"ok":True,"csrf":csrf},[("Set-Cookie",session_cookie(token))])
+ if path.startswith("/api/agent-updates"):
+  r=update_api(env,start,path,method)
+  if r is not None:return r
  if path=="/api/agents/enroll" and method=="POST":
-  # Ohne Sitzung: der Einmal-Token ist die Berechtigung.
+  # Ohne Sitzung: der Einmal-Code ist die Berechtigung.
   settings=agent_server.config()
   if not settings:raise PermissionError("Die Agent-Registrierung ist nicht eingerichtet")
   d=body(env)
   if not isinstance(d,dict):raise ValueError("Anfrage ungültig")
-  device_id,certificate,ca=agent_server.enroll(con,DATA,settings["server_names"],d.get("token"),d.get("csr"))
+  try:device_id,certificate,ca=agent_server.enroll(con,DATA,settings["server_names"],d.get("token") if d.get("token") is not None else d.get("code"),d.get("csr"),d.get("hostname"),d.get("ssh_host_keys"))
+  except agent_server.EnrollLocked as e:return respond(start,"429 Too Many Requests",{"error":str(e)+f"; bitte {e.wait} Sekunden warten"},[("Retry-After",str(e.wait))])
+  except PermissionError:
+   audit({"username":"agent"},"agent_registrierung_fehlgeschlagen",[],{"devices":0,"errors":1});raise
   audit({"username":"agent"},"agent_registriert",[device_id],{})
   server=settings["server_names"][0];server=f"[{server}]" if ":" in server else server
-  return respond(start,"201 Created",{"device_id":device_id,"certificate":certificate,"ca_certificate":ca,"agent_url":f"https://{server}:{settings['port']}"})
+  return respond(start,"201 Created",{"device_id":device_id,"certificate":certificate,"ca_certificate":ca,"agent_url":f"https://{server}:{settings['port']}",**enrollment_extras(device_id)})
+ if path=="/api/server-info" and method=="GET":
+  protect_read(env,True);settings=agent_server.config() or {}
+  return respond(start,"200 OK",{"version":VERSION,"agent_enabled":bool(settings),"server_names":settings.get("server_names",[]),"agent_port":settings.get("port",8444),"tls_sha256":tls_fingerprint(),
+   "client_package":client_package_info()})
+ if path=="/api/enrollments" and method=="GET":
+  protect_read(env,True);now_=int(time.time())
+  with con() as c:rows=[dict(x) for x in c.execute("SELECT e.device_id,e.created_by,e.created_at,e.expires_at,e.used_at,d.name FROM enrollment_tokens e JOIN devices d ON d.id=e.device_id WHERE e.used_at IS NULL AND e.expires_at>? ORDER BY e.expires_at",(now_,))]
+  return respond(start,"200 OK",{"enrollments":rows})
  if path=="/api/agents" and method=="GET":
   u=protect_read(env)
   with con() as c:agents=agent_server.list_agents(c,u["role"]=="administrator")
@@ -953,8 +1131,12 @@ def api(env,start):
   if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")
   archive=tempfile.TemporaryFile()
   errors=[]
+  images,mode_,able_=agent_images(user,devices,1280,"png")
   def capture(d):
-   raw,kind=screen_image(d["host"])
+   found=images.get(d["id"])
+   if isinstance(found,str):raise RuntimeError(found)
+   if found is None and mode_=="agent-only":raise RuntimeError("Der Agent dieses Geräts ist nicht verbunden")
+   raw,kind=found if found else screen_image(d["host"])
    if len(raw)>20*1024*1024:raise RuntimeError("Ungültiges Bildschirmformat")
    # Serverzeit mit UTC-Versatz, im Dateinamen ohne Doppelpunkte.
    return raw,kind,datetime.now().astimezone()
@@ -971,7 +1153,7 @@ def api(env,start):
         filename=f"{d['id']}-"+re.sub(r"[^a-zA-Z0-9_-]","_",d["name"])[:80]+f"-{at:%Y-%m-%dT%H-%M-%S%z}.{kind}"
         z.writestr(filename,raw);captured[filename]=at.isoformat(timespec="seconds")
        except Exception as e:
-        LOG.warning("Screenshot von %s fehlgeschlagen: %s",d["host"],e);errors.append({"id":d["id"],"name":d["name"],"error":"Bildschirm nicht verfügbar"})
+        LOG.warning("Screenshot von %s fehlgeschlagen: %s",d["host"],e);errors.append({"id":d["id"],"name":d["name"],"error":str(e)[:200] if isinstance(e,RuntimeError) else "Bildschirm nicht verfügbar"})
     z.writestr("Ergebnis.json",json.dumps({"captured":captured,"errors":errors},ensure_ascii=False))
    audit(user,"screenshots",ids,{"errors":errors})
    size=archive.tell();archive.seek(0)
@@ -981,15 +1163,22 @@ def api(env,start):
    archive.close();raise
  if path=="/api/devices/status" and method=="GET":
   if not current(env):raise PermissionError("Anmeldung erforderlich")
-  with con() as c: devices=[dict(x) for x in c.execute("SELECT id,host FROM devices WHERE enabled=1")]
+  # Online heißt: Der Agent hat sich gemeldet (0.13.0). Nur außerhalb von agent-only prüft der Server zusätzlich den Veyon-Port.
+  with con() as c:
+   devices=[dict(x) for x in c.execute("SELECT id,host FROM devices WHERE enabled=1")];mode=agent_server.control_mode(c)
+   agents={a["device_id"]:a for a in agent_server.list_agents(c)}
+  results={d["id"]:{"online":True,"via":"agent"} for d in devices if agents.get(d["id"],{}).get("state")=="verbunden"}
+  rest=[d for d in devices if d["id"] not in results]
+  if mode=="agent-only":
+   for d in rest:results[d["id"]]={"online":False,"via":None,"agent":agents[d["id"]]["state"] if d["id"] in agents else "nicht registriert"}
+   return respond(start,"200 OK",{"devices":results})
   port=int(config().get("service_port",11100))
   def check(d):
    try:
-    with socket.create_connection((d["host"],port),timeout=1.5):return d["id"],{"online":True}
-   except OSError as e:return d["id"],{"online":False,"error":e.__class__.__name__}
-  results={}
+    with socket.create_connection((d["host"],port),timeout=1.5):return d["id"],{"online":True,"via":"veyon"}
+   except OSError as e:return d["id"],{"online":False,"via":None,"error":e.__class__.__name__}
   with ThreadPoolExecutor(max_workers=16) as pool:
-   for future in as_completed([pool.submit(check,d) for d in devices]):
+   for future in as_completed([pool.submit(check,d) for d in rest]):
     key,value=future.result();results[key]=value
   return respond(start,"200 OK",{"devices":results})
  if path=="/api/files/upload" and method=="POST":
@@ -1061,6 +1250,27 @@ def api(env,start):
   if outcome is None:return respond(start,"404 Not Found",{"error":"Auftrag nicht gefunden"})
   if not outcome:raise ValueError("Nur wartende Aufträge können verworfen werden")
   audit(u,"auftrag_abbrechen",[row["device_id"]],{"job":m.group(1)});return respond(start,"200 OK",{"ok":True,"status":"cancelled"})
+ if path=="/api/enrollments" and method=="POST":
+  u=protect(env,True);settings=agent_server.config()
+  if not settings:raise ValueError("Die Agent-Registrierung ist nicht eingerichtet (siehe deployment/README.md)")
+  device_name=name(d.get("name",""));room=d.get("room_id") or None;addr=d.get("host") or None
+  if addr:addr=host(addr)
+  features=agent_server.clean_features(d.get("features"))
+  with con() as c:
+   c.execute("BEGIN IMMEDIATE")
+   if room is not None and not c.execute("SELECT 1 FROM rooms WHERE id=?",(room,)).fetchone():raise ValueError("Raum nicht gefunden")
+   try:cur=c.execute("INSERT INTO devices(name,host,room_id,created_at) VALUES(?,?,?,?)",(device_name,addr or "pending-"+secrets.token_hex(6),room,now()))
+   except sqlite3.IntegrityError:raise ValueError("Diese Adresse gehört bereits zu einem Gerät")
+   code,expires=agent_server.create_token(c,cur.lastrowid,u["username"],features)
+  audit(u,"agent_token",[cur.lastrowid],{"devices":1,"errors":0})
+  return respond(start,"201 Created",{"device_id":cur.lastrowid,"code":code,"token":code,"expires_at":expires,"server":settings["server_names"][0],"tls_sha256":tls_fingerprint(),"features":features})
+ if path=="/api/enrollments/revoke" and method=="POST":
+  u=protect(env,True);ids=device_ids([d.get("device_id")])
+  with con() as c:
+   n=c.execute("DELETE FROM enrollment_tokens WHERE device_id=? AND used_at IS NULL",(ids[0],)).rowcount
+   # Ein nie registriertes Gerät ohne Adresse bleibt nicht als Karteileiche zurück.
+   c.execute("DELETE FROM devices WHERE id=? AND host LIKE 'pending-%' AND NOT EXISTS (SELECT 1 FROM agents WHERE device_id=?)",(ids[0],ids[0]))
+  audit(u,"agent_code_widerrufen",ids,{"devices":n,"errors":0});return respond(start,"200 OK",{"revoked":n})
  if path in ("/api/agents/tokens","/api/agents/revoke") and method=="POST":
   u=protect(env,True);ids=device_ids([d.get("device_id")])
   if path.endswith("revoke"):
@@ -1071,7 +1281,7 @@ def api(env,start):
   if not selected_devices(ids):raise ValueError("Gerät nicht gefunden oder deaktiviert")
   with con() as c:token,expires=agent_server.create_token(c,ids[0],u["username"])
   audit(u,"agent_token",ids,{})
-  return respond(start,"201 Created",{"token":token,"expires_at":expires})
+  return respond(start,"201 Created",{"token":token,"code":token,"expires_at":expires,"tls_sha256":tls_fingerprint()})
  if path=="/api/rooms" and method=="POST":
   protect(env,True)
   with con() as c:c.execute("INSERT INTO rooms(name,created_at) VALUES(?,?)",(name(d.get("name","")),now()))
@@ -1130,6 +1340,8 @@ def api(env,start):
   audit(u,f"verwaltung_{kind}_{method.lower()}",[rid],detail);return respond(start,"200 OK",{"ok":True})
  if path=="/api/presentation" and method=="POST":
   u=protect(env);act=d.get("action");ids=device_ids(d.get("device_ids",[]));port=int(config().get("demo_server_port",11400))
+  with con() as c:
+   if agent_server.control_mode(c)=="agent-only":raise ValueError("Die Präsentation setzt Veyon voraus und ist in der Betriebsart agent-only noch nicht verfügbar (docs/VEYON_MIGRATION.md)")
   if act not in ("start","stop"):raise ValueError("Aktion ungültig")
   devices=selected_devices(ids)
   if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")
@@ -1185,13 +1397,13 @@ def api(env,start):
   try:
    file_results=distribute_files(devices,files) if files else []
    text=f"Die Prüfung „{title}“ beginnt. Dauer: {minutes} Minuten."
-   message_results=run_parallel(devices,lambda x:[(FEATURES["nachricht"][0],True,{"text":text})])
+   message_results=device_action(u,devices,"nachricht",{"text":text})
    exam=uuid.uuid4().hex;started=int(time.time());results={"start":{"files":[f.name.split("-",1)[1] for f in files],"file_results":file_results,"message_results":message_results}}
    if auto_end:results["start"]["auto_end"]=auto_end
    with con() as c:c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices,results) VALUES(?,?,?,?,?,?,?,?)",(exam,title,u["username"],"running",started,started+minutes*60,json.dumps(ids),json.dumps(results)))
   finally:
    with EXAM_LOCK:EXAM_STARTING.difference_update(ids)
-  audit(u,"pruefung_start",ids,{"exam":exam,"title":title,"minutes":minutes,"files":len(files),"file_errors":sum(1 for x in file_results if not x["ok"]),"message_errors":sum(1 for x in message_results if not x["ok"])})
+  audit(u,"pruefung_start",ids,{"exam":exam,"title":title,"minutes":minutes,"files":len(files),"file_errors":sum(1 for x in file_results if not x["ok"]),"message_errors":sum(1 for x in message_results if x["ok"] is False)})
   with con() as c:row=c.execute("SELECT * FROM exams WHERE id=?",(exam,)).fetchone()
   return respond(start,"201 Created",{"now":int(time.time()),"exam":exam_row(row,True)})
  m=re.fullmatch(r"/api/exams/([0-9a-f]{32})/end",path)
@@ -1280,18 +1492,12 @@ def api(env,start):
    except RuntimeError as e:result.append({"id":x["id"],"ok":False,"error":str(e)})
   audit(u,"einschalten",ids,result);return respond(start,"200 OK",{"results":result})
  if path=="/api/devices/users" and method=="POST":
+  # Seit 0.13.0 aus der Meldung des Agenten; kein Gerät wird dafür angesprochen.
   u=protect(env);ids=device_ids(d.get("device_ids"))
   if len(ids)>50:raise ValueError("Höchstens 50 Geräte je Abfrage")
-  with con() as c:devices=[dict(x) for x in c.execute("SELECT id,host FROM devices WHERE enabled=1 AND id IN (%s)"%",".join("?"*len(ids)),ids)]
-  def who(x):
-   # Bewusst eine frische Verbindung: eine gehaltene könnte einen früheren Benutzer melden.
-   with COMMANDS.slot(connection_limits()[0]):
-    v=Veyon(x["host"])
-    try:
-     v.login();r=v.request("GET","user");return {"id":x["id"],"ok":True,"login":str(r.get("login",""))[:80],"full_name":str(r.get("fullName",""))[:120]}
-    except RuntimeError as e:return {"id":x["id"],"ok":False,"error":str(e)}
-    finally:v.close()
-  with ThreadPoolExecutor(max_workers=8) as pool:results=list(pool.map(who,devices))
+  with con() as c:
+   devices=[dict(x) for x in c.execute("SELECT id FROM devices WHERE enabled=1 AND id IN (%s)"%",".join("?"*len(ids)),ids)];agents={a["device_id"]:a for a in agent_server.list_agents(c)}
+  results=[{"id":x["id"],**agent_server.user_state(agents.get(x["id"]))} for x in devices]
   audit(u,"benutzer_abfrage",ids,{"devices":len(results),"errors":sum(1 for x in results if not x["ok"])})
   return respond(start,"200 OK",{"results":results})
  if path=="/api/action" and method=="POST":
@@ -1302,10 +1508,32 @@ def api(env,start):
   with con() as c:x=c.execute("SELECT * FROM devices WHERE id=? AND enabled=1",(m.group(1),)).fetchone()
   if not x:return respond(start,"404 Not Found",{"error":"Gerät nicht gefunden"})
   preview=(parse_qs(env.get("QUERY_STRING","")).get("size") or [""])[0]=="preview"
-  try:raw,fmt=screen_image(x["host"],preview)
+  user=current(env);images,mode_,_=agent_images(user,[dict(x)],480 if preview else 1280,"jpeg" if preview else "png",timeout=12)
+  found=images.get(x["id"])
+  if isinstance(found,str):return respond(start,"502 Bad Gateway",{"error":found})
+  try:
+   if found:raw,fmt=found
+   elif mode_=="agent-only":return respond(start,"502 Bad Gateway",{"error":"Der Agent dieses Geräts ist nicht verbunden"})
+   else:raw,fmt=screen_image(x["host"],preview)
   except RuntimeError as e:return respond(start,"502 Bad Gateway",{"error":str(e)})
-  start("200 OK",[("Content-Type","image/png" if fmt=="png" else "image/jpeg"),("Content-Length",str(len(raw))),("Cache-Control","no-store")]);return [raw]
+  start("200 OK",[("Content-Type","image/png" if fmt=="png" else "image/jpeg"),("Content-Length",str(len(raw))),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),("Content-Security-Policy","sandbox")]);return [raw]
  return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
+CLIENT_FILE=re.compile(r"schullinux-client_[0-9]+\.[0-9]+\.[0-9]+_all\.deb(\.sig|\.sha256)?")
+def client_dir():return agent_update.PACKAGES/"client"
+def client_package_info():
+ """Das signierte Client-Installationspaket (.deb), sofern auf dem Server abgelegt."""
+ try:files=sorted((x for x in client_dir().iterdir() if CLIENT_FILE.fullmatch(x.name) and x.is_file()),key=lambda x:x.name)
+ except OSError:return None
+ debs=[x for x in files if x.name.endswith(".deb")]
+ if not debs:return None
+ deb=debs[-1];return {"file":deb.name,"url":"/client/"+deb.name,"size":deb.stat().st_size,"sha256":hashlib.sha256(deb.read_bytes()).hexdigest(),"signature":"/client/"+deb.name+".sig" if (deb.parent/(deb.name+".sig")).is_file() else None}
+def client_download(path,start):
+ name=path.removeprefix("/client/")
+ if not CLIENT_FILE.fullmatch(name):return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
+ target=client_dir()/name
+ if target.is_symlink() or not target.is_file():return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
+ raw=target.read_bytes()
+ start("200 OK",[("Content-Type","application/octet-stream"),("Content-Length",str(len(raw))),("X-Content-Type-Options","nosniff"),("Content-Disposition",f'attachment; filename="{name}"'),("Cache-Control","no-store")]);return [raw]
 STATIC_TYPES={".css":"text/css; charset=utf-8",".js":"application/javascript; charset=utf-8",".html":"text/html; charset=utf-8",".svg":"image/svg+xml",".png":"image/png",".jpg":"image/jpeg",".jpeg":"image/jpeg"}
 def static_file(path,start):
  root=(Path(__file__).parent/"static").resolve(); target=(root/path.removeprefix("/static/")).resolve()
@@ -1316,6 +1544,7 @@ def application(env,start):
  try:
   if env["PATH_INFO"].startswith("/api/"):return api(env,start)
   if env["PATH_INFO"].startswith("/static/"): return static_file(env["PATH_INFO"],start)
+  if env["PATH_INFO"].startswith("/client/") and env["REQUEST_METHOD"] in ("GET","HEAD"):return client_download(env["PATH_INFO"],start)
   if env["PATH_INFO"] in ("/","/index.html"):
    raw=(Path(__file__).parent/"static/index.html").read_bytes();start("200 OK",[("Content-Type","text/html; charset=utf-8"),("Content-Length",str(len(raw))),("Content-Security-Policy","default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'")]);return [raw]
   return respond(start,"404 Not Found",{"error":"Nicht gefunden"})

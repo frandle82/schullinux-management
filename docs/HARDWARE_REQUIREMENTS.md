@@ -49,3 +49,6 @@ Vorgeschlagene Freigabeschwellen: Server-CPU im Mittel unter 70 %, RAM unter 80 
 ## Nachweisstand
 
 Einzelansicht in älterer Testfassung mit 5–8 % CPU am Testclient dokumentiert; keine belastbare Messreihe für 20–50 physische Geräte. 30 Attrappen-Agenten/6 Lehrkräfte prüfen Protokollgrenzen, nicht Hardwareleistung. Alle Tabellenwerte sind technische Planungsentscheidungen, keine Benchmark-Ergebnisse.
+
+## 0.13.0
+Keine Hardwareänderung nötig. Der Updater braucht kurzzeitig rund das Dreifache der Paketgröße (Paket unter 1 MB, Grenze 8 MB) plus die Sicherung unter `/var/lib/schullinux-update` und mindestens 200 MB freien Platz unter `/var` für die Einrichtung. Screenshots: je Bild bis 2 MB über das Schulnetz; ein ZIP über 50 Geräte erzeugt kurzzeitig bis zu rund 50 × 0,3–1 MB (Messung am echten Client steht aus). Die Last der simulierten Verteilung (50 Clients) ist in LASTTEST_0.13.0.md, ausdrücklich nicht auf dem Raspberry Pi 5 gemessen.

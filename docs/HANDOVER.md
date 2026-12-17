@@ -5,6 +5,8 @@ Vor der ersten fachlichen Anfrage die Skill-Prüfung gemäß `docs/SKILL_PREFLIG
 Start: Repository und Branch prüfen, AGENTS.md lesen, docs/CURRENT_STATE.md und ROADMAP.md abgleichen. Keine Installation oder Veröffentlichung ohne Freigabe.
 
 ## Nächster Schritt
+0.13.0 (Testversion) abnehmen: PRAXISABNAHME_0.13.0.md. Signaturschlüssel: privat nur auf dem Entwicklungsgerät (`~/.schullinux-signing/update-signing.key`, Sicherung durch Andreas nötig; Verlust erzwingt die Neuinstallation der Clients, UPDATE_SECURITY.md). Neues Agent-Paket: Version in `client/schullinux-agent` erhöhen, `python3 tools/agentpkg.py build` und `deb`, committen. Die Aufgaben davor siehe unten.
+
 0.11.1 und 0.12.0 (Testversionen) auf dem Testserver abnehmen (PRAXISABNAHME_0.11.1.md, PRAXISABNAHME_0.12.0.md mit einem Testclient ohne Veyon); Updates sind eigene Freigaben (`sudo schullinux-update v0.12.0`, danach Clients nach CLIENT_UPDATE.md). Notfallfreigabe von Sperren am Client: `sudo schullinux-unlock`. Aufgabenstand: IMPLEMENTATION_PLAN.md, Zustandsmatrix: CURRENT_STATE.md.
 
 Entscheidungen (Andreas, 2026-12-16): gesicherte Abgaben werden nach 14 Tagen automatisch gelöscht. Entwicklungsauftrag 2026-12-17: 0.11.1 und 0.12.0 sind einschließlich Branches, Pull Requests, Tags und GitHub-Testreleases freigegeben; keine Installation auf Schulserver oder Schülerclients.

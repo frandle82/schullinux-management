@@ -1,0 +1,45 @@
+{
+ "hinweis": "SIMULIERT: Python-Threads gegen die echte Planung im selben Prozess, ohne TLS, Netz oder echte Clients.",
+ "szenarien": [
+  {
+   "scenario": "50 Clients, gestaffelt, mit Pilotgerät",
+   "clients": 50,
+   "install_seconds": 1.0,
+   "pilot": true,
+   "failing_clients": 0,
+   "run_state": "done",
+   "duration_seconds": 17.6,
+   "peak_simultaneous_installs": 4,
+   "updated": 50,
+   "summary": {
+    "total": 50,
+    "current": 50,
+    "outdated": 0,
+    "offline": 0,
+    "unsupported": 0,
+    "running": 0,
+    "failed": 0
+   }
+  },
+  {
+   "scenario": "50 Clients, die ersten 5 fehlerhaft (Fehlerstopp erwartet)",
+   "clients": 50,
+   "install_seconds": 1.0,
+   "pilot": false,
+   "failing_clients": 5,
+   "run_state": "stopped",
+   "duration_seconds": 1.3,
+   "peak_simultaneous_installs": 4,
+   "updated": 0,
+   "summary": {
+    "total": 50,
+    "current": 0,
+    "outdated": 50,
+    "offline": 0,
+    "unsupported": 0,
+    "running": 0,
+    "failed": 4
+   }
+  }
+ ]
+}
