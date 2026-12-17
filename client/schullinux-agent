@@ -6,7 +6,7 @@ Aufträge und Rückmeldungen: docs/AGENT_JOBS.md. Der Agent setzt keine weitere 
   enroll --server https://SERVER:8443 (--server-cert DATEI | --fingerprint SHA256)   (Registrierungscode auf stdin)
   run                                                        (Dienst)
 """
-import argparse, collections, hashlib, hmac, http.client, importlib.machinery, importlib.util, json, math, os, pwd, re, select, socket, ssl, struct, subprocess, sys, threading, time, unicodedata
+import argparse, base64, collections, hashlib, hmac, http.client, importlib.machinery, importlib.util, json, math, os, pwd, re, select, socket, ssl, struct, subprocess, sys, threading, time, unicodedata
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -27,8 +27,8 @@ SESSION_OPS = {"screen-lock": "lock", "screen-unlock": "unlock", "input-lock": "
 # Fähigkeit, die der Sitzungs-Agent bestätigen muss; die Gegenaktion gehört jeweils dazu.
 SESSION_NEEDS = {"screen-lock": "screen-lock", "screen-unlock": "screen-lock", "input-lock": "input-lock",
                  "input-unlock": "input-lock", "message": "message", "launch": "launch", "open-url": "open-url",
-                 "user-info": "user-info"}
-SESSION_CAPS = ("screen-lock", "input-lock", "message", "launch", "open-url", "user-info")
+                 "user-info": "user-info", "screenshot": "screenshot"}
+SESSION_CAPS = ("screen-lock", "input-lock", "message", "launch", "open-url", "user-info", "screenshot")
 POWER_ACTIONS = ("logout", "reboot", "shutdown")
 # Zentrale Agent-Updates (docs/AGENT_UPDATE.md): Der Agent lädt nur das vom Server benannte, signierte Paket und gibt es
 # an den Root-Helfer weiter; installiert und zurückgerollt wird ausschließlich dort (schullinux-updater).
@@ -217,7 +217,7 @@ class SessionLink:
                     self.drop()
             return self.connection is not None
 
-    def request(self, message, timeout=8):
+    def request(self, message, timeout=8, limit=65536):
         with self.lock:
             if not self.connection:
                 return None
@@ -228,10 +228,10 @@ class SessionLink:
                 self.connection.sendall(json.dumps(message).encode() + b"\n")
                 while not answer.endswith(b"\n"):
                     left = deadline - time.monotonic()
-                    if left <= 0 or len(answer) > 65536:
+                    if left <= 0 or len(answer) > limit:
                         raise OSError("keine Antwort")
                     self.connection.settimeout(left)
-                    part = self.connection.recv(65536)
+                    part = self.connection.recv(65536)  # Bild (Base64) bis limit
                     if not part:
                         raise OSError("Verbindung geschlossen")
                     answer += part
@@ -451,6 +451,11 @@ def clean_params(action, raw):
         return {"app": app}
     if action == "open-url":
         return {"url": clean_url(raw.get("url"))}
+    if action == "screenshot":
+        width, fmt = raw.get("width"), raw.get("format")
+        if type(width) is not int or not 160 <= width <= 1920 or fmt not in ("jpeg", "png"):
+            raise ValueError("Bildparameter ungültig")
+        return {"width": width, "format": fmt}
     return {}  # screen-unlock, input-unlock, user-info, logout, reboot, shutdown
 
 
@@ -478,13 +483,54 @@ def job_answer(job_id, answer):
                    answer.get("running") is True, answer.get("data"))
 
 
+IMAGE_MAGIC = {"jpeg": b"\xff\xd8\xff", "png": b"\x89PNG\r\n\x1a\n"}
+IMAGE_MAX = 2 * 1024 * 1024
+
+
+def upload(path, raw, content_type):
+    """Bild über den mTLS-Kanal zum Server; nur das Ergebnis des Auftrags, nie ein anderer Pfad."""
+    settings = json.loads((STATE / "agent.json").read_text())
+    context = ssl.create_default_context(cafile=str(STATE / "ca.crt"))
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.load_cert_chain(STATE / "client.crt", STATE / "client.key")
+    target = urlsplit(settings["agent_url"])
+    connection = http.client.HTTPSConnection(target.hostname, target.port or 443, context=context, timeout=30)
+    try:
+        connection.request("POST", path, raw, {"Content-Type": content_type, "Content-Length": str(len(raw))})
+        response = connection.getresponse()
+        response.read(4096)
+        return response.status == 200
+    finally:
+        connection.close()
+
+
+def screenshot(job_id, params):
+    """Bild vom Sitzungs-Agenten holen (läuft im Schülerkonto, ist keine Vertrauensgrenze: Größe und Dateikopf werden geprüft), hochladen."""
+    answer = LINK.request({"op": "screenshot", "id": job_id, **params}, 15, limit=2 * IMAGE_MAX)
+    if answer is None:
+        return outcome(job_id, False, "Sitzungs-Agent antwortet nicht", "failed")
+    if answer.get("ok") is not True:
+        return job_answer(job_id, answer)
+    try:
+        raw = base64.b64decode(str(answer.get("image", "")), validate=True)
+    except ValueError:
+        return outcome(job_id, False, "Bild ungültig", "failed", True)
+    if answer.get("format") != params["format"] or not 0 < len(raw) <= IMAGE_MAX or not raw.startswith(IMAGE_MAGIC[params["format"]]):
+        return outcome(job_id, False, "Bild ungültig", "failed", True)
+    try:
+        sent = upload(f"/v1/screenshot/{job_id}", raw, "image/" + params["format"])
+    except (OSError, ValueError, KeyError, http.client.HTTPException):
+        sent = False
+    return outcome(job_id, sent, "" if sent else "Bild konnte nicht zum Server übertragen werden", None if sent else "failed", True, data={"bytes": len(raw)} if sent else None)
+
+
 def job(command, received=None):
     """Aufträge der Auftragsverwaltung. Jede Prüfung steht vor der Ausführung; ausgeführt wird höchstens einmal."""
     action = command.get("action")
     job_id = command.get("id")
     if not isinstance(job_id, str) or not ID_PATTERN.fullmatch(job_id):
         return outcome(str(job_id)[:64], False, "Auftrags-ID ungültig", "invalid", False)
-    known = isinstance(action, str) and (action in SESSION_OPS or action == "user-info" or action in POWER_ACTIONS)
+    known = isinstance(action, str) and (action in SESSION_OPS or action in ("user-info", "screenshot") or action in POWER_ACTIONS)
     if not known:
         return outcome(job_id, False, "Aktion nicht erlaubt", "unsupported", False)
     if not remember(job_id):
@@ -509,6 +555,8 @@ def job(command, received=None):
     if action == "user-info":
         return outcome(job_id, True, data={"user": LINK.report["user"], "graphical": LINK.report["graphical"],
                                            "hostname": socket.gethostname()[:63]})
+    if action == "screenshot":
+        return screenshot(job_id, params)
     if action == "launch" and params["app"] not in LINK.apps:
         return outcome(job_id, False, "Programm nicht verfügbar", "not-available", False)
     answer = LINK.request({"op": SESSION_OPS[action], "id": job_id, **params}, JOB_TIMEOUT)

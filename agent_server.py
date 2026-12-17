@@ -41,7 +41,7 @@ JOB_ACTIONS = {"screen-lock": ("screen-lock", "screen"), "screen-unlock": ("scre
                "input-lock": ("input-lock", "input"), "input-unlock": ("input-lock", "input"),
                "message": ("message", None), "launch": ("launch", None), "open-url": ("open-url", None),
                "user-info": ("user-info", None), "logout": ("logout", "power"), "reboot": ("reboot", "power"),
-               "shutdown": ("shutdown", "power")}
+               "shutdown": ("shutdown", "power"), "screenshot": ("screenshot", None)}
 APP_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 CODE = re.compile(r"[a-z][a-z0-9-]{0,39}")
 USER_NAME = re.compile(r"[A-Za-z0-9_.-]{1,32}")
@@ -954,6 +954,37 @@ def heartbeat(connect, print_, data, authenticated=lambda: None, peer=None):
     return 200, {"protocol": PROTOCOL, "interval": 1 if data.get("wait") else INTERVAL, "commands": commands, "live": live}
 
 
+# Bilder, die Agenten auf Auftrag hochgeladen haben: Auftrag -> (Gerät, Bytes, Format, Zeit). Nur im Speicher, kurz, begrenzt.
+SHOTS, SHOTS_LOCK = {}, threading.Lock()
+SHOT_MAX, SHOT_KEEP, SHOT_TTL = 2 * 1024 * 1024, 64, 120
+SHOT_MAGIC = {"jpeg": b"\xff\xd8\xff", "png": b"\x89PNG\r\n\x1a\n"}
+
+
+def store_shot(connect, print_, job, raw, content_type):
+    """True, wenn das Bild zu einem offenen Bildauftrag genau dieses Geräts gehört und wirklich ein Bild ist."""
+    fmt = {"image/jpeg": "jpeg", "image/png": "png"}.get(content_type)
+    if not fmt or not raw or len(raw) > SHOT_MAX or not raw.startswith(SHOT_MAGIC[fmt]):
+        return False
+    with connect() as c:
+        row = c.execute("SELECT j.device_id FROM agent_jobs j JOIN agents a ON a.device_id=j.device_id WHERE j.id=? AND j.action='screenshot' "
+                        "AND j.status IN ('delivered','running') AND a.certificate_fingerprint=? AND a.status='active'", (job, print_)).fetchone()
+    if not row:
+        return False
+    now = time.monotonic()
+    with SHOTS_LOCK:
+        for key in [k for k, v in SHOTS.items() if now - v[3] > SHOT_TTL]:
+            del SHOTS[key]
+        while len(SHOTS) >= SHOT_KEEP:
+            del SHOTS[min(SHOTS, key=lambda k: SHOTS[k][3])]
+        SHOTS[job] = (row["device_id"], raw, fmt, now)
+    return True
+
+
+def take_shot(job):
+    with SHOTS_LOCK:
+        return SHOTS.pop(job, None)
+
+
 class Handler(BaseHTTPRequestHandler):
     def handle(self):
         # Das Socket-Timeout beginnt mit jedem Byte neu; die Frist begrenzt die ganze Verbindung.
@@ -976,6 +1007,18 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def do_POST(self):
+        shot = re.fullmatch(r"/v1/screenshot/([0-9a-f]{32})", self.path)
+        if shot:
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                return self.answer(400, {"error": "Anfrage ungültig"})
+            if not 0 < length <= SHOT_MAX:
+                return self.answer(413, {"error": "Bild zu groß"})
+            raw = self.rfile.read(length)
+            ok = store_shot(self.server.connect_db, fingerprint(self.connection.getpeercert(binary_form=True)), shot.group(1), raw,
+                            (self.headers.get("Content-Type") or "").split(";")[0].strip())
+            return self.answer(200 if ok else 403, {"ok": ok})
         try:
             length = int(self.headers.get("Content-Length", ""))
             if self.path != "/v1/heartbeat" or not 0 < length <= MAX_BODY:

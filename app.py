@@ -299,6 +299,55 @@ def screen_image(host,preview=False):
  if not kind:
   SESSIONS.drop(host); raise RuntimeError("Veyon lieferte kein unterstütztes Bildformat")
  return raw,kind
+def agent_images(u,devices,width,fmt,timeout=25):
+ """Bildschirmbilder über die Agenten (kein Veyon). Ergebnis: ({Geräte-ID: (Bytes,Format) oder Fehlertext}, Modus, Menge der Geräte mit Agent-Fähigkeit)."""
+ with con() as c:
+  mode=agent_server.control_mode(c);able=agent_server.reachable(c,"screenshot") if agent_server.config() and mode!="legacy" else set()
+ out={};jobs={}
+ targets=[x for x in devices if x["id"] in able]
+ if targets:
+  batch=uuid.uuid4().hex
+  with con() as c:
+   c.execute("BEGIN IMMEDIATE");agent_server.sweep(c)
+   for x in targets:
+    try:jobs[agent_server.create_job(c,u["username"],batch,x["id"],"screenshot",{"width":width,"format":fmt})]=x["id"]
+    except agent_server.JobRefused as e:out[x["id"]]=str(e)
+  agent_server.notify()
+ deadline=time.monotonic()+timeout;pending=dict(jobs)
+ while pending:
+  for job in list(pending):
+   shot=agent_server.take_shot(job)
+   if shot:out[pending.pop(job)]=(shot[1],shot[2])
+  if not pending or time.monotonic()>=deadline:break
+  with con() as c:
+   rows=c.execute("SELECT id,status,error FROM agent_jobs WHERE id IN (%s)"%",".join("?"*len(pending)),list(pending)).fetchall()
+  for r in rows:
+   if r["id"] in pending and r["status"] in ("failed","expired","cancelled","unknown"):
+    shot=agent_server.take_shot(r["id"]);out[pending.pop(r["id"])]=(shot[1],shot[2]) if shot else (r["error"] or "Bildschirm nicht verfügbar")
+  time.sleep(0.2)
+ if pending:
+  with con() as c:
+   for job in pending:c.execute("UPDATE agent_jobs SET status='cancelled',error_code='timeout',error='Zeitüberschreitung',finished_at=? WHERE id=? AND status='pending'",(int(time.time()),job))
+  for job,did in pending.items():
+   shot=agent_server.take_shot(job);out[did]=(shot[1],shot[2]) if shot else "Zeitüberschreitung: das Gerät hat kein Bild geliefert"
+ return out,mode,able
+def device_action(u,devices,act,d):
+ """Aktion (z. B. sperren, nachricht) für mehrere Geräte aus Prüfungsabläufen: Agent-Auftrag; Veyon nur als Rückfall und nie in agent-only."""
+ with con() as c:
+  mode=agent_server.control_mode(c);able=agent_server.reachable(c,agent_server.JOB_ACTIONS[JOB_MAP[act]][0]) if agent_server.config() and mode!="legacy" else set()
+ items={};targets=[x for x in devices if x["id"] in able];others=[x for x in devices if x["id"] not in able]
+ if targets:
+  params=job_params(act,d,u);batch=uuid.uuid4().hex
+  with con() as c:
+   c.execute("BEGIN IMMEDIATE");agent_server.sweep(c)
+   for x in targets:
+    try:items[x["id"]]={"id":x["id"],"ok":None,"via":"agent","job":agent_server.create_job(c,u["username"],batch,x["id"],JOB_MAP[act],params),"status":"pending"}
+    except agent_server.JobRefused as e:items[x["id"]]={"id":x["id"],"ok":False,"via":"agent","status":"rejected","code":e.code,"error":str(e)}
+  agent_server.notify()
+ if mode=="agent-only":items.update({x["id"]:rejected(x,"agent-unsupported","Der Agent dieses Geräts ist nicht verbunden oder unterstützt diese Aktion nicht") for x in others})
+ elif others:
+  items.update({r["id"]:{**r,"via":"veyon"} for r in run_parallel(others,lambda x:[(FEATURES[act][0],True,{"text":d["text"]} if act=="nachricht" else {})])})
+ return [items[x["id"]] for x in devices]
 def run_parallel(devices,calls_for):
  results=[]
  with ThreadPoolExecutor(max_workers=16) as pool:
@@ -661,10 +710,10 @@ def download(start,path,filename):
 def finish_exam(u,d,row,auto=False):
  ids=json.loads(row["devices"]);devices=selected_devices(ids);end={}
  if devices:
-  end["message_results"]=run_parallel(devices,lambda x:[(FEATURES["nachricht"][0],True,{"text":f"Die Prüfung „{row['title']}“ ist beendet."})])
+  end["message_results"]=device_action(u,devices,"nachricht",{"text":f"Die Prüfung „{row['title']}“ ist beendet."})
   if d.get("collect"):
    job,collected=collect_archive(u,devices);end["collection"]={"id":job,"download":f"/api/files/collections/{job}.zip","results":collected}
-  if d.get("lock"):end["lock_results"]=run_parallel(devices,lambda x:[(FEATURES["sperren"][0],True,{})])
+  if d.get("lock"):end["lock_results"]=device_action(u,devices,"sperren",{"text":f"Die Prüfung „{row['title']}“ ist beendet."})
  if auto:end["auto"]=True
  results=json.loads(row["results"]);results["end"]=end
  with con() as c:c.execute("UPDATE exams SET status='ended',ended_at=?,results=? WHERE id=? AND status='running'",(int(time.time()),json.dumps(results),row["id"]))
@@ -1082,8 +1131,12 @@ def api(env,start):
   if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")
   archive=tempfile.TemporaryFile()
   errors=[]
+  images,mode_,able_=agent_images(user,devices,1280,"png")
   def capture(d):
-   raw,kind=screen_image(d["host"])
+   found=images.get(d["id"])
+   if isinstance(found,str):raise RuntimeError(found)
+   if found is None and mode_=="agent-only":raise RuntimeError("Der Agent dieses Geräts ist nicht verbunden")
+   raw,kind=found if found else screen_image(d["host"])
    if len(raw)>20*1024*1024:raise RuntimeError("Ungültiges Bildschirmformat")
    # Serverzeit mit UTC-Versatz, im Dateinamen ohne Doppelpunkte.
    return raw,kind,datetime.now().astimezone()
@@ -1100,7 +1153,7 @@ def api(env,start):
         filename=f"{d['id']}-"+re.sub(r"[^a-zA-Z0-9_-]","_",d["name"])[:80]+f"-{at:%Y-%m-%dT%H-%M-%S%z}.{kind}"
         z.writestr(filename,raw);captured[filename]=at.isoformat(timespec="seconds")
        except Exception as e:
-        LOG.warning("Screenshot von %s fehlgeschlagen: %s",d["host"],e);errors.append({"id":d["id"],"name":d["name"],"error":"Bildschirm nicht verfügbar"})
+        LOG.warning("Screenshot von %s fehlgeschlagen: %s",d["host"],e);errors.append({"id":d["id"],"name":d["name"],"error":str(e)[:200] if isinstance(e,RuntimeError) else "Bildschirm nicht verfügbar"})
     z.writestr("Ergebnis.json",json.dumps({"captured":captured,"errors":errors},ensure_ascii=False))
    audit(user,"screenshots",ids,{"errors":errors})
    size=archive.tell();archive.seek(0)
@@ -1342,13 +1395,13 @@ def api(env,start):
   try:
    file_results=distribute_files(devices,files) if files else []
    text=f"Die Prüfung „{title}“ beginnt. Dauer: {minutes} Minuten."
-   message_results=run_parallel(devices,lambda x:[(FEATURES["nachricht"][0],True,{"text":text})])
+   message_results=device_action(u,devices,"nachricht",{"text":text})
    exam=uuid.uuid4().hex;started=int(time.time());results={"start":{"files":[f.name.split("-",1)[1] for f in files],"file_results":file_results,"message_results":message_results}}
    if auto_end:results["start"]["auto_end"]=auto_end
    with con() as c:c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices,results) VALUES(?,?,?,?,?,?,?,?)",(exam,title,u["username"],"running",started,started+minutes*60,json.dumps(ids),json.dumps(results)))
   finally:
    with EXAM_LOCK:EXAM_STARTING.difference_update(ids)
-  audit(u,"pruefung_start",ids,{"exam":exam,"title":title,"minutes":minutes,"files":len(files),"file_errors":sum(1 for x in file_results if not x["ok"]),"message_errors":sum(1 for x in message_results if not x["ok"])})
+  audit(u,"pruefung_start",ids,{"exam":exam,"title":title,"minutes":minutes,"files":len(files),"file_errors":sum(1 for x in file_results if not x["ok"]),"message_errors":sum(1 for x in message_results if x["ok"] is False)})
   with con() as c:row=c.execute("SELECT * FROM exams WHERE id=?",(exam,)).fetchone()
   return respond(start,"201 Created",{"now":int(time.time()),"exam":exam_row(row,True)})
  m=re.fullmatch(r"/api/exams/([0-9a-f]{32})/end",path)
@@ -1453,7 +1506,13 @@ def api(env,start):
   with con() as c:x=c.execute("SELECT * FROM devices WHERE id=? AND enabled=1",(m.group(1),)).fetchone()
   if not x:return respond(start,"404 Not Found",{"error":"Gerät nicht gefunden"})
   preview=(parse_qs(env.get("QUERY_STRING","")).get("size") or [""])[0]=="preview"
-  try:raw,fmt=screen_image(x["host"],preview)
+  user=current(env);images,mode_,_=agent_images(user,[dict(x)],480 if preview else 1280,"jpeg" if preview else "png",timeout=12)
+  found=images.get(x["id"])
+  if isinstance(found,str):return respond(start,"502 Bad Gateway",{"error":found})
+  try:
+   if found:raw,fmt=found
+   elif mode_=="agent-only":return respond(start,"502 Bad Gateway",{"error":"Der Agent dieses Geräts ist nicht verbunden"})
+   else:raw,fmt=screen_image(x["host"],preview)
   except RuntimeError as e:return respond(start,"502 Bad Gateway",{"error":str(e)})
   start("200 OK",[("Content-Type","image/png" if fmt=="png" else "image/jpeg"),("Content-Length",str(len(raw))),("Cache-Control","no-store")]);return [raw]
  return respond(start,"404 Not Found",{"error":"Nicht gefunden"})

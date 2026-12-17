@@ -659,6 +659,40 @@ class Streams:
     def attach(self, remote):
         self.remote, remote.stop = remote, self.stop
 
+    SNAPSHOT_FORMATS = {"jpeg": "jpegenc quality=70", "png": "pngenc"}
+
+    def snapshot(self, request):
+        """Ein Einzelbild des Bildschirms (Schulungsbetrieb: Screenshot, Vorschau). Ohne Eingabeabfang, ohne dauerhafte Pipeline."""
+        fmt, width = request.get("format"), request.get("width")
+        if fmt not in self.SNAPSHOT_FORMATS or type(width) is not int or not 160 <= width <= 1920:
+            return answer_of(False, "Parameter ungültig", "invalid", False)
+        if not all(self.Gst.ElementFactory.find(e) for e in ("jpegenc", "pngenc", "appsink")):
+            return answer_of(False, "Bildaufnahme nicht verfügbar", "unsupported", False)
+        Gst = self.Gst
+        pipeline = Gst.parse_launch(f"ximagesrc use-damage=0 num-buffers=1 ! videoconvert ! videoscale ! video/x-raw,width={width} ! "
+                                    f"{self.SNAPSHOT_FORMATS[fmt]} ! appsink name=out max-buffers=1 sync=false")
+        try:
+            pipeline.set_state(Gst.State.PLAYING)
+            sample = pipeline.get_by_name("out").try_pull_sample(5 * Gst.SECOND)
+            if sample is None:
+                return answer_of(False, "Kein Bild erhalten", "failed", True)
+            buffer = sample.get_buffer()
+            ok, info = buffer.map(Gst.MapFlags.READ)
+            if not ok:
+                return answer_of(False, "Bild nicht lesbar", "failed", True)
+            try:
+                raw = bytes(info.data)
+            finally:
+                buffer.unmap(info)
+        finally:
+            pipeline.set_state(Gst.State.NULL)
+        if not raw or len(raw) > SNAPSHOT_MAX:
+            return answer_of(False, "Bild zu groß", "failed", True)
+        import base64
+        answer = answer_of(True, executed=True)
+        answer.update({"format": fmt, "image": base64.b64encode(raw).decode()})
+        return answer
+
     def stop(self, session):
         # Erst unter der Sperre austragen: Danach fasst die Zeitschaltuhr die Pipeline nicht mehr an.
         with self.lock:
@@ -812,6 +846,7 @@ class Streams:
         channel.connect("on-error", lambda c, error: remote.lost(session, "Kanalfehler"))
 
 
+SNAPSHOT_MAX = 2 * 1024 * 1024
 CLASSROOM_OPS = ("lock", "unlock", "input-lock", "input-unlock", "message", "launch", "open-url")
 
 
@@ -1323,7 +1358,13 @@ def handle(request, streams):
                   "control": getattr(streams, "remote", None) is not None}
         # Zustand für die Meldung des Agenten und die Fähigkeiten, die dieser Prozess wirklich erfüllt.
         answer.update(classroom.sync() if classroom else {"report": minimal_report(), "events": [], "capabilities": []})
+        answer["capabilities"] = list(answer.get("capabilities") or []) + ["screenshot"]
         return answer
+    if request.get("op") == "screenshot":
+        job = request.get("id")
+        if not isinstance(job, str) or not ID_PATTERN.fullmatch(job):
+            return answer_of(False, "Aktion nicht erlaubt", "invalid", False)
+        return streams.snapshot(request)
     if request.get("op") in CLASSROOM_OPS:
         if not classroom:
             return answer_of(False, "Aktion nicht verfügbar", "unsupported", False)
