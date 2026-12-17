@@ -8,7 +8,7 @@ const auditLabels = {
   einschalten: "Einschalten", screenshots: "Screenshots", dateiverteilung: "Dateien verteilen", dateien_einsammeln: "Dateien einsammeln",
   praesentation_start: "Präsentation starten", praesentation_beenden: "Präsentation beenden", pruefung_start: "Prüfung starten", pruefung_ende: "Prüfung beenden",
   internet_sperren: "Internet sperren", internet_freigeben: "Internet freigeben", internet_whitelist: "Internet-Freigaben geändert", internet_netze: "Schulnetze geändert", live_start: "Live-Ansicht begonnen", live_ende: "Live-Ansicht beendet",
-  eigenes_passwort: "Eigenes Passwort geändert", benutzer_abfrage: "Angemeldete Benutzer abgefragt"
+  betriebsart: "Betriebsart geändert", programmkatalog: "Programmkatalog geändert", benutzerinfo: "Benutzerinfo (Agent)", eigenes_passwort: "Eigenes Passwort geändert", benutzer_abfrage: "Angemeldete Benutzer abgefragt"
 };
 function auditActionLabel(a) {
   if (auditLabels[a]) return auditLabels[a];

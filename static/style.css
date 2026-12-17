@@ -105,3 +105,54 @@ button.danger.small{padding:.35rem .6rem}#exam-note-dialog .quiet,#exam-end-dial
 .device-card .facts{display:grid;grid-template-columns:max-content 1fr;gap:.15rem .75rem;margin:.5rem 0;font-size:.85rem}
 .device-card .facts dt{color:#42526b}.device-card .facts dd{margin:0;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}.device-card .facts dd.unknown{color:#52627a;font-style:italic}
 #live-dialog.pseudo-fullscreen{width:100%;max-width:none;height:100%;max-height:none;margin:0;border-radius:0}#live-dialog.pseudo-fullscreen #live-image,#live-dialog.pseudo-fullscreen #live-video{max-height:85dvh}
+
+/* 0.12: Ergebnisansicht, Bestätigung kritischer Aktionen, Steuerung (Betriebsart, Programmkatalog). Ein Akzent (Blau), Rot nur für Fehler und Gefahr. */
+input[type=radio]{cursor:pointer}
+textarea:focus-visible,[tabindex]:focus-visible,input[type=radio]:focus-visible{outline:3px solid #f5a524;outline-offset:2px}
+button[aria-disabled=true]{background:#8da2bd;cursor:not-allowed}
+/* Schmale Ansicht: Beschriftung bleibt für Screenreader erhalten (display:none würde nur das Zeichen als Namen übrig lassen). */
+@media(max-width:500px){.actionbar button{position:relative}.actionbar button span{display:inline;position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}}
+.form-fields textarea{border:1px solid #c9d4e4;border-radius:.45rem;padding:.6rem;font:inherit;resize:vertical;width:100%}
+#action-dialog .quiet,#critical-dialog .quiet{color:#17233b;background:#e6ecf5}
+#action-dialog{max-width:min(30rem,94vw)}#critical-dialog{max-width:min(34rem,94vw)}
+.hint.blocked{color:#b42318}
+.notice{border:1px solid #8a5a00;background:#fff8e6;color:#4d3300;border-radius:.5rem;padding:.6rem .8rem;margin:.5rem 0;overflow-wrap:anywhere}
+#critical-dialog h2{margin-top:0;font-size:1.2rem}
+.critical-count{margin:.75rem 0 .25rem;font-weight:600}
+.critical-list{max-height:11rem;overflow:auto;margin:.25rem 0 .75rem;padding:.5rem .5rem .5rem 1.6rem;border:1px solid #e1e8f1;border-radius:.45rem;overflow-wrap:anywhere}
+#critical-force-row{display:flex;gap:.5rem;align-items:center;min-height:44px;cursor:pointer}
+/* Kompakt, damit die Gerätekarten bei 900 px Fensterhöhe sichtbar bleiben (Vorschauströme laufen nur für sichtbare Karten). */
+.lock-limits{margin:.5rem 0;padding:.5rem .75rem;gap:.4rem .9rem;align-items:center}.lock-limits label{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
+.lock-limits .wide{flex:1 1 20rem}.lock-limits .wide input{flex:1 1 10rem;min-width:0}
+.lock-limits input{border:1px solid #c9d4e4;border-radius:.45rem;padding:.5rem .6rem;font:inherit}.lock-limits select{padding:.5rem}
+.lock-limits .hint{flex:1 1 100%;margin:0;max-width:none;font-size:.85rem}
+
+.job-panel{margin:1rem 0}
+.job-summary{margin:.25rem 0 .5rem;font-weight:600;overflow-wrap:anywhere}.job-summary.error{color:#b42318}
+.job-panel .hint{margin:.25rem 0 .75rem;max-width:none}.job-panel .hint:empty{display:none}
+.job-tools{display:flex;flex-wrap:wrap;gap:.5rem;margin:0 0 .75rem}.job-tools button.hidden{display:none}
+.job-list{list-style:none;margin:0;padding:0;max-height:26rem;overflow:auto;border-top:1px solid #e1e8f1}
+.job{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1.4fr) auto;gap:.15rem .75rem;align-items:center;padding:.5rem .25rem;border-bottom:1px solid #e1e8f1}
+.job-name{overflow-wrap:anywhere}.job-status{overflow-wrap:anywhere;font-weight:600}.job-via{font-weight:400;color:#52627a}
+.job-detail{grid-column:1/-1;color:#42526b;font-size:.85rem;overflow-wrap:anywhere}.job-detail:empty{display:none}
+.job-actions{display:flex;flex-wrap:wrap;gap:.4rem;justify-content:flex-end}
+.job .quiet{color:#0b57aa;border:1px solid #c9d4e4}.job .quiet:hover{background:#e8f2ff}
+.job[data-state=success] .job-status{color:#16794b}
+.job[data-state=failed] .job-status,.job[data-state=expired] .job-status,.job[data-state=offline] .job-status,.job[data-state=agentless] .job-status{color:#b42318}
+.job[data-state=pending] .job-status,.job[data-state=delivered] .job-status,.job[data-state=running] .job-status{color:#0b57aa}
+.job[data-state=cancelled] .job-status{color:#52627a}.job[data-state=unknown] .job-status{color:#8a5a00}
+@media(max-width:600px){.job{grid-template-columns:minmax(0,1fr)}.job-actions{justify-content:flex-start}}
+
+#steuerung .panel+.panel{margin-top:1rem}#steuerung .hint{max-width:46rem}
+.choices{border:1px solid #c9d4e4;border-radius:.45rem;padding:.25rem .8rem .5rem;margin:0 0 1rem}.choices legend{padding:0 .3rem;color:#42526b}
+.choice{display:flex;gap:.75rem;align-items:flex-start;min-height:44px;padding:.5rem 0;cursor:pointer}
+.choice input{flex:none;width:1.25rem;height:1.25rem;margin:.1rem 0 0}.choice strong{display:block}
+.choice-help{display:block;color:#42526b;font-size:.9rem;max-width:42rem}
+.form-row{display:flex;flex-wrap:wrap;align-items:center;gap:.75rem}.save-result{color:#16794b;overflow-wrap:anywhere}.save-result.error{color:#b42318}
+.catalog{list-style:none;margin:0 0 1rem;padding:0;border-top:1px solid #e1e8f1}
+.catalog-row{display:grid;grid-template-columns:6rem minmax(0,1fr) minmax(5rem,auto);gap:.5rem .75rem;align-items:center;padding:.4rem 0;border-bottom:1px solid #e1e8f1}
+.catalog-row .check-row{display:flex;gap:.5rem;align-items:center;min-height:44px;cursor:pointer}.catalog-row input[type=checkbox]{width:1.25rem;height:1.25rem}
+.catalog-name{display:grid;gap:.2rem;color:#42526b}.catalog-name input{border:1px solid #c9d4e4;border-radius:.45rem;padding:.6rem;font:inherit;width:100%}
+.catalog-id{color:#42526b;overflow-wrap:anywhere}
+@media(max-width:600px){.catalog-row{grid-template-columns:minmax(0,1fr) auto}.catalog-name{grid-column:1/-1;order:3}}
+@media(pointer:coarse){.form-fields input:not([type=checkbox]),.form-fields select,.form-fields textarea,.lock-limits input,.catalog-name input{min-height:44px}}

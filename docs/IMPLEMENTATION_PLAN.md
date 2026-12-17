@@ -64,3 +64,12 @@ Branch `fix/v0.11.1-stabilisierung`, Ausgang `da95e92` (0.11.0 plus Dokumentatio
 - [x] P4.3 Gerätekarte mit einheitlichen Angaben; Vollbild-Ersatz; Wiederaufnahme der Live-Ansicht.
 - [x] P4.4 Updatepfade 0.11.0 → 0.11.1 samt Rollback und Rückstufungsschutz automatisch geprüft.
 - [x] P4.5 Dokumentation bereinigt (Zustandsmatrix), Praxisabnahme: [PRAXISABNAHME_0.11.1.md](PRAXISABNAHME_0.11.1.md) (nicht ausgefüllt).
+
+## Phase 5 – Agent-Aufträge statt Veyon (0.12.0)
+Branch `feat/v0.12.0-agent-steuerung`, Ausgang 0.11.1.
+- [x] P5.1 Vertrag [AGENT_JOBS.md](AGENT_JOBS.md): Aufträge, Rückmeldungen, Status, Betriebsarten.
+- [x] P5.2 Server: Auftragsverwaltung, Betriebsarten, Katalog, API (backend-engineer).
+- [x] P5.3 Client: Agent 0.6.0, Systemhelfer, Sitzungs-Agent (Sperren, Nachricht, Programm, URL), Installer mit Rückfall, Notfallfreigabe (deployment-engineer).
+- [x] P5.4 Dashboard (REA): Ergebnisansicht, Bestätigungen, Katalog, Administration (frontend-engineer).
+- [x] P5.5 Simulierter Lasttest, Sicherheitsprüfung, Dokumentation, Updatepfade.
+- [ ] P5.6 Praxisabnahme mit Testclient ohne Veyon (PRAXISABNAHME_0.12.0.md), Last auf echter Hardware.

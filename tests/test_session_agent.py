@@ -126,8 +126,11 @@ class StreamsTest(unittest.TestCase):
 
     def test_sync_announces_preview_support(self):
         self.start('v', 'vorschau')
-        self.assertEqual(session.handle({'op': 'sync', 'sessions': ['v']}, self.streams),
-                         {'ok': True, 'streams': ['v'], 'preview': True, 'control': False})
+        with patch.object(session, 'current_user', lambda: 'schueler'):
+            answer = session.handle({'op': 'sync', 'sessions': ['v']}, self.streams)
+        # Ohne Unterrichtsaktionen (kein GTK): nur der Grundzustand, keine Fähigkeiten.
+        self.assertEqual(answer, {'ok': True, 'streams': ['v'], 'preview': True, 'control': False, 'capabilities': [], 'events': [],
+                                  'report': {'user': 'schueler', 'graphical': True, 'screen_lock': False, 'input_lock': False, 'apps': []}})
 
     def settings(self, sid):
         elements = self.pipeline(sid).elements
@@ -900,6 +903,7 @@ class MainTest(unittest.TestCase):
         gtk.init_check.return_value = (True, [])
         modules['gi.repository'].GLib, modules['gi.repository'].Gtk = glib, gtk
         modules['gi.repository'].GdkX11 = MagicMock()
+        modules['gi.repository'].Gdk = MagicMock()
         gtk.main.side_effect = lambda: [call.args[2]() for call in glib.unix_signal_add.call_args_list[:1]]  # SIGTERM
         streams = []
         real = session.Streams
@@ -939,6 +943,533 @@ class MainTest(unittest.TestCase):
         gtk.main.assert_called_once()
 
 
+def make_streams():
+    """Streams mit Fernsteuerung (Attrappen für GStreamer und X)."""
+    with patch.dict(sys.modules, fake_gi()):
+        streams = session.Streams(lambda active: None)
+    streams.attach(session.Remote(FakeX([]), FakeNotice(), lambda function: function(), sleep=lambda seconds: None))
+    return streams
+
+
+class FakeUI:
+    """GTK-Schicht als Attrappe: merkt sich, was angezeigt, gegriffen und geschlossen wurde."""
+
+    def __init__(self):
+        self.lock_text, self.notice, self.grabbed, self.grab_ok = None, False, [], True
+        self.shown, self.refreshed, self.log = {}, 0, []
+        self.fail_lock = self.fail_message = False
+
+    def set_lock(self, text):
+        if text is not None and self.fail_lock:
+            raise RuntimeError('kein Fenster')
+        self.lock_text = text
+
+    def set_notice(self, on):
+        self.notice = on
+
+    def grab(self, kind):
+        self.log.append(('grab', kind))
+        if self.grab_ok:
+            self.grabbed.append(kind)
+        return self.grab_ok
+
+    def ungrab(self):
+        self.log.append(('ungrab',))
+        self.grabbed.clear()
+
+    def show_message(self, sender, text, confirm, acknowledged):
+        if self.fail_message:
+            raise RuntimeError('kein Fenster')
+        handle = types.SimpleNamespace(sender=sender, text=text, confirm=confirm, acknowledged=acknowledged, closed=False)
+        handle.close = lambda: setattr(handle, 'closed', True)
+        self.shown[len(self.shown)] = handle
+        return handle
+
+    def refresh(self):
+        self.refreshed += 1
+
+
+class ClassroomCase(unittest.TestCase):
+    def setUp(self):
+        patcher = patch.object(session, 'log', lambda text: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.dir = Path(directory.name)
+        self.ui, self.now, self.busy, self.spawned = FakeUI(), 1000.0, False, []
+        self.present = {'firefox', 'libreoffice', 'xdg-open', 'thunar'}
+        self.spawn_error = None
+        self.state = {'inode': 1, 'time': 1, 'owner': 0, 'mode': 0o100644}  # Notfalldatei: None = fehlt
+        self.emergency_file = None
+        self.classroom = self.build()
+
+    def which(self, name):
+        return '/usr/bin/' + name if name in self.present else None
+
+    def spawn(self, argv, **kwargs):
+        if self.spawn_error:
+            raise self.spawn_error
+        self.spawned.append((argv, kwargs))
+        return types.SimpleNamespace(poll=lambda: None)
+
+    def lstat(self, path):
+        if path != '/run/test-unlock' or self.emergency_file is None:
+            raise FileNotFoundError(path)
+        state = self.emergency_file
+        return types.SimpleNamespace(st_ino=state['inode'], st_mtime_ns=state['time'], st_uid=state['owner'], st_mode=state['mode'])
+
+    def build(self, **extra):
+        options = dict(which=self.which, spawn=self.spawn, apps_file=str(self.dir / 'apps.json'), emergency='/run/test-unlock',
+                       environ={'DISPLAY': ':0', 'PYTHONPATH': '/x', 'HOME': '/home/schueler'}, clock=lambda: self.now)
+        options.update(extra)
+        with patch.object(session.os, 'lstat', self.lstat):
+            return session.Classroom(self.ui, lambda function: function(), lambda: self.busy, **options)
+
+    def op(self, op, job='a' * 32, **fields):
+        return self.classroom.perform({'op': op, 'id': job, **fields})
+
+    def tick(self, seconds=0, emergency=None):
+        self.now += seconds
+        with patch.object(session.os, 'lstat', self.lstat):
+            self.classroom.tick()
+
+
+class LockTest(ClassroomCase):
+    def test_lock_shows_the_windows_holds_the_input_and_reports_it(self):
+        answer = self.op('lock', text='Bitte zuhören.\nRaum 5', seconds=60)
+        self.assertEqual(answer, {'ok': True, 'error': '', 'code': None, 'executed': True, 'data': None})
+        self.assertEqual((self.ui.lock_text, self.ui.grabbed), ('Bitte zuhören.\nRaum 5', ['lock']))
+        self.assertEqual(self.classroom.report()['screen_lock'], True)
+        self.assertEqual(self.op('unlock')['ok'], True)
+        self.assertEqual((self.ui.lock_text, self.ui.grabbed, self.classroom.report()['screen_lock']), (None, [], False))
+        self.assertEqual(self.op('unlock')['ok'], True)  # nochmal: nichts zu tun
+
+    def test_lock_ends_at_the_latest_after_its_duration_and_is_capped(self):
+        self.op('lock', text='x', seconds=99999)
+        self.assertEqual(self.classroom.lock_until, self.now + session.LOCK_MAX)
+        self.tick(session.LOCK_MAX - 1)
+        self.assertIsNotNone(self.ui.lock_text)
+        self.tick(1)
+        self.assertEqual((self.ui.lock_text, self.ui.grabbed), (None, []))
+
+    def test_invalid_parameters_lock_nothing(self):
+        for fields in ({'text': 'x', 'seconds': 9}, {'text': 'x', 'seconds': True}, {'text': 'x', 'seconds': '60'},
+                       {'text': 'x', 'seconds': 60.5}, {'text': 'x', 'seconds': None}, {'text': 'x' * 501, 'seconds': 60},
+                       {'text': 'a\x07b', 'seconds': 60}, {'text': 'a\u202eb', 'seconds': 60}, {'text': 5, 'seconds': 60},
+                       {'text': 'a\x00', 'seconds': 60}):
+            answer = self.op('lock', **fields)
+            self.assertEqual((answer['ok'], answer['code'], answer['executed']), (False, 'invalid', False), fields)
+        self.assertEqual((self.ui.lock_text, self.ui.grabbed, self.classroom.lock_until), (None, [], None))
+
+    def test_markup_is_passed_on_as_plain_text(self):
+        self.op('lock', text='<b>fett</b> &amp; <span foreground="red">x</span>', seconds=60)
+        self.assertEqual(self.ui.lock_text, '<b>fett</b> &amp; <span foreground="red">x</span>')
+
+    def test_a_failing_window_leaves_no_lock_behind(self):
+        self.ui.fail_lock = True
+        answer = self.op('lock', text='x', seconds=60)
+        self.assertEqual((answer['ok'], answer['code'], answer['executed']), (False, 'failed', False))
+        self.assertEqual((self.classroom.lock_until, self.ui.grabbed, self.classroom.report()['screen_lock']), (None, [], False))
+
+    def test_emergency_release_ends_every_lock_once(self):
+        self.op('lock', text='x', seconds=600)
+        self.op('input-lock', job='b' * 32, seconds=600)
+        self.tick(5)
+        self.assertEqual((self.classroom.report()['screen_lock'], self.classroom.report()['input_lock']), (True, True))
+        self.emergency_file = dict(self.state)
+        self.tick(1)
+        self.assertEqual((self.ui.lock_text, self.ui.notice, self.ui.grabbed), (None, False, []))
+        self.assertEqual((self.classroom.report()['screen_lock'], self.classroom.report()['input_lock']), (False, False))
+        self.op('lock', job='c' * 32, text='neu', seconds=600)  # dieselbe, alte Datei sperrt nicht erneut frei
+        self.tick(5)
+        self.assertEqual(self.ui.lock_text, 'neu')
+        self.emergency_file = dict(self.state, inode=2)  # root legt sie neu an
+        self.tick(1)
+        self.assertIsNone(self.ui.lock_text)
+
+    def test_a_file_that_existed_at_the_start_or_is_not_from_root_does_nothing(self):
+        self.emergency_file = dict(self.state)
+        self.classroom = self.build()  # beim Start vorhanden
+        self.op('lock', text='x', seconds=600)
+        self.tick(1)
+        self.assertIsNotNone(self.ui.lock_text)
+        for change in ({'inode': 9, 'owner': 1001}, {'inode': 10, 'mode': 0o120777}, {'inode': 11, 'mode': 0o040755}):
+            self.emergency_file = dict(self.state, **change)
+            self.tick(1)
+            self.assertIsNotNone(self.ui.lock_text, change)
+
+    def test_a_restart_has_no_locks(self):
+        self.op('lock', text='x', seconds=600)
+        fresh = self.build()
+        self.assertEqual((fresh.report()['screen_lock'], fresh.report()['input_lock'], fresh.grabbing()), (False, False, False))
+
+
+class InputLockTest(ClassroomCase):
+    def test_input_lock_grabs_shows_a_notice_and_ends_by_itself(self):
+        self.assertEqual(self.op('input-lock', seconds=99999)['ok'], True)
+        self.assertEqual((self.ui.grabbed, self.ui.notice, self.classroom.report()['input_lock']), (['input'], True, True))
+        self.assertEqual(self.classroom.input_until, self.now + session.INPUT_MAX)
+        self.tick(session.INPUT_MAX)
+        self.assertEqual((self.ui.grabbed, self.ui.notice, self.classroom.report()['input_lock']), ([], False, False))
+        self.op('input-lock', seconds=60)
+        self.assertEqual(self.op('input-unlock')['ok'], True)
+        self.assertEqual((self.ui.grabbed, self.ui.notice), ([], False))
+
+    def test_refused_while_remote_control_runs(self):
+        self.busy = True
+        answer = self.op('input-lock', seconds=60)
+        self.assertEqual((answer['ok'], answer['code'], answer['executed']), (False, 'busy', False))
+        self.assertEqual((self.ui.grabbed, self.ui.notice, self.classroom.input_until), ([], False, None))
+
+    def test_a_failed_grab_is_an_error_without_a_lock(self):
+        self.ui.grab_ok = False
+        answer = self.op('input-lock', seconds=60)
+        self.assertEqual((answer['ok'], answer['code'], answer['executed']), (False, 'failed', False))
+        self.assertEqual((self.ui.notice, self.classroom.report()['input_lock']), (False, False))
+
+    def test_invalid_duration_and_wayland(self):
+        for seconds in (0, 9, True, '60', None, 1.5):
+            self.assertEqual(self.op('input-lock', seconds=seconds)['code'], 'invalid', seconds)
+        self.classroom = self.build(x11=False)
+        self.assertEqual(self.op('input-lock', seconds=60)['code'], 'unsupported')
+        self.assertNotIn('input-lock', self.classroom.capabilities())
+
+    def test_remote_control_is_refused_while_the_input_is_held(self):
+        streams = make_streams()
+        streams.classroom = self.classroom
+        self.op('input-lock', seconds=60)
+        answer = session.handle({'op': 'start', 'session': 'c', 'offer': CONTROL_OFFER, 'mode': 'steuern'}, streams)
+        self.assertEqual((answer['ok'], answer['code']), (False, 'busy'))
+        self.op('input-unlock')
+        with patch.object(Pipeline, 'answer_with', CONTROL_ANSWER):
+            self.assertTrue(session.handle({'op': 'start', 'session': 'c', 'offer': CONTROL_OFFER, 'mode': 'steuern'}, streams)['ok'])
+
+    def test_a_lock_during_remote_control_waits_for_its_end_before_grabbing(self):
+        self.busy = True
+        self.assertTrue(self.op('lock', text='x', seconds=600)['ok'])
+        self.assertEqual((self.ui.lock_text, self.ui.grabbed), ('x', []))
+        self.tick(1)
+        self.assertEqual(self.ui.grabbed, [])
+        self.busy = False
+        self.tick(1)
+        self.assertEqual(self.ui.grabbed, ['lock'])
+
+    def test_lock_keeps_the_grab_until_both_are_released(self):
+        self.op('lock', text='x', seconds=600)
+        self.op('input-lock', job='b' * 32, seconds=600)
+        self.op('unlock')
+        self.assertEqual(self.ui.grabbed, ['input'])
+        self.op('input-unlock', job='c' * 32)
+        self.assertEqual(self.ui.grabbed, [])
+
+
+class MessageTest2(ClassroomCase):
+    def events(self):
+        return self.classroom.take_events()
+
+    def test_message_with_confirmation_waits_for_the_click(self):
+        answer = self.op('message', text='Aufräumen!\nZeile 2 äöüß', sender='Frau Müller', confirm=True)
+        self.assertEqual((answer['ok'], answer['executed'], answer.get('running')), (True, True, True))
+        window = self.ui.shown[0]
+        self.assertEqual((window.sender, window.text), ('Frau Müller', 'Aufräumen!\nZeile 2 äöüß'))
+        self.assertEqual(self.events(), [{'id': 'a' * 32, 'event': 'shown'}])
+        window.acknowledged()
+        self.assertEqual((window.closed, self.events()), (True, [{'id': 'a' * 32, 'event': 'acknowledged'}]))
+        window.acknowledged()  # zweiter Klick: kein zweites Ereignis
+        self.assertEqual(self.events(), [])
+
+    def test_message_without_confirmation_is_shown_and_closes_by_itself(self):
+        answer = self.op('message', text='Hallo', sender='', confirm=False)
+        self.assertEqual((answer['ok'], 'running' in answer, self.ui.shown[0].sender), (True, False, 'Lehrkraft'))
+        self.assertEqual(self.events(), [{'id': 'a' * 32, 'event': 'shown'}])
+        self.tick(session.SHOW_SECONDS)
+        self.assertTrue(self.ui.shown[0].closed)
+        self.assertEqual(self.events(), [])
+
+    def test_confirmation_waits_longer_but_not_forever(self):
+        self.op('message', text='x', sender='a', confirm=True)
+        self.tick(session.SHOW_SECONDS + 1)
+        self.assertFalse(self.ui.shown[0].closed)
+        self.tick(session.CONFIRM_SECONDS)
+        self.assertTrue(self.ui.shown[0].closed)
+
+    def test_invalid_messages_show_nothing(self):
+        bad = ({'text': ''}, {'text': '   '}, {'text': 'x' * 1001}, {'text': None}, {'text': 'x', 'sender': 'x' * 81},
+               {'text': 'x', 'sender': 'a\nb'}, {'text': 'x', 'confirm': 'ja'}, {'text': 'x', 'confirm': 1},
+               {'text': 'a\x1b[31m'}, {'text': 'a\u202eb'}, {'text': 'x', 'sender': 'a\u202eb'})
+        for fields in bad:
+            fields = {'sender': 'a', 'confirm': False, **fields}
+            self.assertEqual(self.op('message', **fields)['code'], 'invalid', fields)
+        self.assertEqual((self.ui.shown, self.events()), ({}, []))
+        self.assertTrue(self.op('message', text='x' * 1000, sender='y' * 80, confirm=False)['ok'])  # genau die Grenze
+
+    def test_at_most_three_windows(self):
+        for number in range(4):
+            self.op('message', job=str(number) * 32, text='n', sender='s', confirm=True)
+        self.assertEqual([w.closed for w in self.ui.shown.values()], [True, False, False, False])
+
+    def test_window_failure_is_an_error_without_an_event(self):
+        self.ui.fail_message = True
+        answer = self.op('message', text='x', sender='a', confirm=True)
+        self.assertEqual((answer['ok'], answer['code'], answer['executed']), (False, 'failed', False))
+        self.assertEqual(self.events(), [])
+
+    def test_events_are_taken_at_most_eight_at_a_time(self):
+        for number in range(12):
+            self.classroom.add_event('j%d' % number, 'shown')
+        self.assertEqual(len(self.events()), 8)
+        self.assertEqual(len(self.events()), 4)
+
+
+class ProgramTest(ClassroomCase):
+    def test_a_fixed_program_starts_without_a_shell_and_without_server_arguments(self):
+        answer = self.op('launch', app='libreoffice-writer', args=['--evil'], cmd='rm -rf /')
+        self.assertEqual((answer['ok'], answer['executed']), (True, True))
+        argv, kwargs = self.spawned[0]
+        self.assertEqual(argv, ['/usr/bin/libreoffice', '--writer'])
+        self.assertIs(kwargs['shell'], False)
+        self.assertEqual(kwargs['stdin'], subprocess.DEVNULL)
+        self.assertNotIn('PYTHONPATH', kwargs['env'])
+        self.assertEqual(kwargs['env']['DISPLAY'], ':0')
+
+    def test_unknown_or_missing_programs_are_not_available(self):
+        for app in ('unbekannt', 'geany'):  # geany ist in der Liste, aber nicht installiert
+            answer = self.op('launch', app=app)
+            self.assertEqual((answer['ok'], answer['code'], answer['executed']), (False, 'not-available', False), app)
+        self.assertEqual(self.spawned, [])
+
+    def test_malicious_ids_are_rejected(self):
+        for app in ('../../bin/sh', '/bin/sh', 'firefox; reboot', 'firefox && id', 'Firefox', '', ' firefox', 'firefox\n',
+                    'a' * 41, '-firefox', 5, None, ['firefox'], '$(id)', 'fire`id`fox'):
+            self.assertEqual(self.op('launch', app=app)['code'], 'invalid', app)
+        self.assertEqual(self.spawned, [])
+
+    def test_no_display_or_spawn_error_start_nothing(self):
+        self.classroom = self.build(environ={'HOME': '/x'})
+        self.assertEqual(self.op('launch', app='firefox')['code'], 'no-session')
+        self.classroom = self.build()
+        self.spawn_error = OSError('weg')
+        answer = self.op('launch', app='firefox')
+        self.assertEqual((answer['ok'], answer['code'], answer['executed']), (False, 'failed', False))
+
+    def test_report_lists_only_installed_programs(self):
+        self.assertEqual(self.classroom.report()['apps'], ['firefox', 'libreoffice-calc', 'libreoffice-impress', 'libreoffice-writer', 'thunar'])
+        self.present = {'xdg-open'}
+        self.assertEqual(self.classroom.report()['apps'], [])
+        self.assertNotIn('launch', self.classroom.capabilities())
+
+    def apps_file(self, content, uid=0, mode=0o100644, name='apps.json'):
+        path = self.dir / name
+        path.write_text(content)
+        real = os.fstat
+
+        def fstat(fd):
+            info = real(fd)
+            return types.SimpleNamespace(st_mode=mode, st_uid=uid, st_size=info.st_size)
+        return path, patch.object(session.os, 'fstat', fstat)
+
+    def test_the_optional_list_is_used_only_when_root_owns_it_and_nobody_else_can_write(self):
+        content = json.dumps({'tuxpaint': ['/usr/games/tuxpaint', '--fullscreen'], 'relativ': ['tuxpaint'],
+                              'Gross': ['/usr/bin/x'], 'firefox': ['/opt/ff/firefox'], 'leer': [], 'zahl': [1]})
+        path, owned = self.apps_file(content)
+        self.present |= {'/usr/games/tuxpaint', '/opt/ff/firefox'}
+        self.which = lambda name: name if name.startswith('/') and name in self.present else '/usr/bin/' + name if name in self.present else None
+        self.classroom = self.build(which=self.which)
+        with owned:
+            apps = self.classroom.catalog()
+            self.assertEqual((apps['tuxpaint'], apps['firefox']), (['/usr/games/tuxpaint', '--fullscreen'], ['/opt/ff/firefox']))
+            self.assertEqual({'relativ', 'Gross', 'leer', 'zahl'} & set(apps), set())
+            self.assertEqual(self.op('launch', app='tuxpaint')['ok'], True)
+        for uid, mode in ((1001, 0o100644), (0, 0o100664), (0, 0o100646), (0, 0o040755)):
+            path, patched = self.apps_file(content, uid, mode)
+            with patched:
+                self.assertEqual(self.classroom.catalog(), session.FIXED_APPS, (uid, mode))
+
+    def test_the_real_file_of_a_normal_user_is_ignored_and_links_are_not_followed(self):
+        if os.getuid() == 0:
+            self.skipTest('als root nicht aussagekräftig')
+        path = self.dir / 'apps.json'
+        path.write_text('{"tuxpaint": ["/usr/games/tuxpaint"]}')
+        self.assertEqual(self.classroom.catalog(), session.FIXED_APPS)
+        path.unlink()
+        target = self.dir / 'ziel.json'
+        target.write_text('{"tuxpaint": ["/usr/games/tuxpaint"]}')
+        path.symlink_to(target)
+        _, owned = self.apps_file('{"tuxpaint": ["/usr/games/tuxpaint"]}', name='ziel.json')
+        with owned:
+            self.assertEqual(self.classroom.catalog(), session.FIXED_APPS)
+
+    def test_a_damaged_list_leaves_the_fixed_one(self):
+        for content in ('x', '[]', '{"a": ', '"text"', '{"firefox": "/bin/sh"}'):
+            path, owned = self.apps_file(content)
+            with owned:
+                self.assertEqual(self.classroom.catalog(), session.FIXED_APPS, content)
+
+
+class UrlTest(ClassroomCase):
+    def test_http_and_https_start_the_browser_opener_without_a_shell(self):
+        for url in ('https://de.wikipedia.org/wiki/Mäuse', 'http://10.1.1.5:8080/a?b=1&c=$(reboot);ls|cat#x',
+                    'HTTPS://Example.org', 'http://[::1]:8000/'):
+            self.spawned.clear()
+            answer = self.op('open-url', url=url)
+            self.assertEqual((answer['ok'], answer['executed']), (True, True), url)
+            argv, kwargs = self.spawned[0]
+            self.assertEqual(argv, ['/usr/bin/xdg-open', url])  # ein einziges Argument, nie durch eine Shell
+            self.assertIs(kwargs['shell'], False)
+
+    def test_malicious_or_malformed_addresses_are_rejected(self):
+        bad = ('javascript:alert(1)', 'file:///etc/passwd', 'data:text/html,x', 'ftp://example.org/', 'about:blank', 'mailto:a@b.de',
+               'http://', 'https:///pfad', '//example.org', 'example.org', 'http://user:pw@example.org/', 'http://a@evil.example/',
+               'http://example.org/ x', 'http://example.org/\n', 'http://exa\tmple.org', 'http://example.org/\x00', 'http://example.org/\x7f',
+               'http://example.org\\@evil', 'http://example.org:99999/', 'http://example.org:abc/', 'http://[::1/', '-oProxy=x',
+               'http://example.org/\u202e', 'https://example.org/' + 'a' * 2000, '', ' http://example.org', 5, None, ['http://a.de'])
+        for url in bad:
+            answer = self.op('open-url', url=url)
+            self.assertEqual((answer['ok'], answer['code'], answer['executed']), (False, 'invalid', False), url)
+        self.assertEqual(self.spawned, [])
+        self.assertTrue(self.op('open-url', url='https://example.org/' + 'a' * 1980)['ok'])  # unter der Grenze
+
+    def test_without_the_opener_there_is_no_capability_and_no_start(self):
+        self.present.discard('xdg-open')
+        self.assertNotIn('open-url', self.classroom.capabilities())
+        self.assertEqual(self.op('open-url', url='https://example.org/')['code'], 'not-available')
+
+
+class ClassroomWiringTest(ClassroomCase):
+    def test_capabilities_and_report_come_with_every_sync(self):
+        streams = make_streams()
+        streams.classroom = self.classroom
+        self.classroom.add_event('j1', 'shown')
+        answer = session.handle({'op': 'sync', 'sessions': []}, streams)
+        self.assertEqual(answer['capabilities'], ['screen-lock', 'input-lock', 'message', 'launch', 'open-url', 'user-info'])
+        self.assertEqual(answer['events'], [{'id': 'j1', 'event': 'shown'}])
+        self.assertEqual(set(answer['report']), {'user', 'graphical', 'screen_lock', 'input_lock', 'apps'})
+        self.assertEqual(session.handle({'op': 'sync', 'sessions': []}, streams)['events'], [])  # nur einmal geliefert
+
+    def test_operations_need_valid_ids_and_known_names(self):
+        streams = make_streams()
+        streams.classroom = self.classroom
+        for request in ({'op': 'lock', 'text': 'x', 'seconds': 60}, {'op': 'lock', 'id': 'a b', 'text': 'x', 'seconds': 60},
+                        {'op': 'lock', 'id': 5, 'text': 'x', 'seconds': 60}, {'op': 'lock', 'id': 'x' * 65, 'text': 'x', 'seconds': 60}):
+            self.assertEqual(session.handle(request, streams)['code'], 'invalid', request)
+        self.assertEqual(self.ui.lock_text, None)
+        self.assertEqual(session.handle({'op': 'shell', 'id': 'a', 'cmd': 'id'}, streams), {'ok': False, 'error': 'Aktion nicht erlaubt'})
+        streams.classroom = None
+        answer = session.handle({'op': 'lock', 'id': 'a', 'text': 'x', 'seconds': 60}, streams)
+        self.assertEqual((answer['ok'], answer['code'], answer['executed']), (False, 'unsupported', False))
+
+    def test_operations_run_in_the_main_thread_and_a_stuck_loop_is_reported(self):
+        posted, results = [], []
+        self.classroom = self.build()
+        self.classroom.post = posted.append
+        worker = threading.Thread(target=lambda: results.append(self.op('lock', text='x', seconds=60)))
+        worker.start()
+        while worker.is_alive():
+            while posted:
+                posted.pop(0)()
+            time.sleep(0.01)
+        self.assertEqual((results[0]['ok'], self.ui.lock_text), (True, 'x'))
+        self.classroom.post = lambda function: None  # Hauptschleife steht
+        with patch.object(session, 'PATIENCE', 0.05):
+            stuck = []
+            worker = threading.Thread(target=lambda: stuck.append(self.op('unlock')))
+            worker.start()
+            worker.join(5)
+        self.assertEqual((stuck[0]['ok'], stuck[0]['code'], 'executed' in stuck[0] and stuck[0]['executed']), (False, 'failed', None))
+
+    def test_shutdown_releases_everything(self):
+        self.op('lock', text='x', seconds=600)
+        self.op('input-lock', job='b' * 32, seconds=600)
+        self.op('message', job='c' * 32, text='x', sender='a', confirm=True)
+        self.classroom.shutdown()
+        self.assertEqual((self.ui.lock_text, self.ui.notice, self.ui.grabbed, self.ui.shown[0].closed), (None, False, [], True))
+
+    def test_timer_survives_errors(self):
+        self.ui.refresh = lambda: 1 / 0
+        self.assertTrue(self.classroom.tick())
+
+    def test_main_wires_the_classroom_and_its_timer(self):
+        x = FakeX([])
+        x.click_through = MagicMock()
+        streams, glib, gtk = MainTest.run_main(self, lambda: x)
+        self.assertIsInstance(streams.classroom, session.Classroom)
+        self.assertIn((1000, streams.classroom.tick), [call.args for call in glib.timeout_add.call_args_list])
+
+
+class ClassroomUITest(unittest.TestCase):
+    """GTK und GDK als Attrappen: Texte gehen nur über set_text, je Monitor ein Fenster, Grab und Aufräumen."""
+
+    def setUp(self):
+        self.gtk, self.gdk = MagicMock(), MagicMock()
+        self.labels = []
+
+        def label(*args, **kwargs):
+            item = MagicMock()
+            self.labels.append(item)
+            return item
+        self.gtk.Label.side_effect = label
+        self.windows = []
+        self.gtk.Window.side_effect = lambda **kw: self.windows.append(MagicMock()) or self.windows[-1]
+        display = self.gdk.Display.get_default.return_value
+        display.get_n_monitors.return_value = 2
+        areas = [types.SimpleNamespace(x=0, y=0, width=1920, height=1080), types.SimpleNamespace(x=1920, y=0, width=800, height=600)]
+        display.get_monitor.side_effect = lambda i: types.SimpleNamespace(get_geometry=lambda: areas[i])
+        self.ui = session.ClassroomUI(self.gtk, self.gdk)
+
+    def test_one_lock_window_per_monitor_with_plain_text(self):
+        text = '<b>x</b> &amp; %s {0}'
+        self.ui.set_lock(text)
+        self.assertEqual(len(self.ui.locks), 2)
+        self.assertEqual(sorted(w.set_size_request.call_args.args for w in self.windows), [(800, 600), (1920, 1080)])
+        for label in self.labels:
+            label.set_use_markup.assert_called_with(False)
+            self.assertFalse(label.set_markup.called)
+        self.assertTrue(any(call.args == (text,) for label in self.labels for call in label.set_text.call_args_list))
+        self.ui.set_lock(None)
+        self.assertEqual((self.ui.locks, [w.destroy.called for w in self.windows[:2]]), ({}, [True, True]))
+
+    def test_message_is_plain_text_scrolls_and_has_a_button(self):
+        sender, text = '<i>Chef</i>', '<script>alert(1)</script>\nZweite Zeile äöü'
+        clicks = []
+        handle = self.ui.show_message(sender, text, True, lambda: clicks.append(1))
+        set_texts = [call.args[0] for label in self.labels for call in label.set_text.call_args_list]
+        self.assertIn(text, set_texts)
+        self.assertIn('Nachricht von ' + sender, set_texts)
+        for label in self.labels:
+            self.assertFalse(label.set_markup.called)
+            label.set_use_markup.assert_called_with(False)
+        self.gtk.Button.new_with_label.assert_called_with('Gelesen')
+        self.gtk.Button.new_with_label.return_value.connect.call_args.args[1]()
+        self.assertEqual(clicks, [1])
+        handle.close()
+        self.assertTrue(self.windows[-1].destroy.called)
+        self.assertEqual(self.ui.messages, [])
+
+    def test_grab_uses_the_seat_and_reports_failure(self):
+        self.ui.set_notice(True)
+        seat = self.gdk.Display.get_default.return_value.get_default_seat.return_value
+        surface = self.windows[-1].get_window.return_value
+        surface.get_display.return_value.get_default_seat.return_value = seat
+        seat.grab.return_value = self.gdk.GrabStatus.SUCCESS
+        self.assertTrue(self.ui.grab('input'))
+        self.assertEqual(seat.grab.call_args.args[:3], (surface, self.gdk.SeatCapabilities.ALL, True))
+        seat.grab.return_value = 'ALREADY_GRABBED'
+        self.assertFalse(self.ui.grab('input'))
+        seat.grab.side_effect = RuntimeError('x')
+        self.assertFalse(self.ui.grab('input'))
+        self.assertFalse(session.ClassroomUI(self.gtk, self.gdk).grab('lock'))  # kein Fenster
+        with patch.object(session, 'log', lambda text: None):
+            self.ui.ungrab()
+
+
+class SessionAgentPrivilegeTest(unittest.TestCase):
+    def test_no_shell_and_no_privileged_calls_in_the_session_agent(self):
+        source = (ROOT / 'client/schullinux-session-agent').read_text()
+        for forbidden in ('shell=True', 'os.system', 'os.popen', 'sudo', 'pkexec', 'eval(', 'exec('):
+            self.assertNotIn(forbidden, source)
+
+
 class InstallerOptInTest(unittest.TestCase):
     """Unprivilegiert: Kopie des Installers mit umgebogenen Pfaden und Attrappen für alle Systembefehle."""
 
@@ -946,17 +1477,19 @@ class InstallerOptInTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
-        for name in ('bin', 'client', 'etc/systemd/system', 'var/lib', 'usr/local/libexec'):
+        for name in ('bin', 'client', 'etc/systemd/system', 'var/lib', 'usr/local/libexec', 'usr/local/sbin'):
             (self.root / name).mkdir(parents=True)
         source = (ROOT / 'client/install-agent-client.sh').read_text()
         for old, new in (('[[ $EUID == 0 ]]', 'true'), ('/etc/', f'{self.root}/etc/'), ('/usr/local/', f'{self.root}/usr/local/'),
                          ('/var/lib/', f'{self.root}/var/lib/')):
             source = source.replace(old, new)
         (self.root / 'client/install.sh').write_text(source)
-        for name in ('schullinux-agent', 'schullinux-helper', 'schullinux-session-agent', 'server.crt'):
+        for name in ('schullinux-agent', 'schullinux-helper', 'schullinux-session-agent', 'schullinux-unlock', 'server.crt'):
             (self.root / 'client' / name).write_text('x')
-        stubs = {'python3': 'case "$3" in *sctpenc*) exit ${NO_SCTP:-0};; esac', 'openssl': '', 'id': '', 'systemctl': '',
-                 'runuser': '', 'useradd': '',
+        # systemctl: BAD_START lässt den Dienst nie "active" werden; die Aufrufe landen in calls.log.
+        stubs = {'python3': 'case "$3" in *sctpenc*) exit ${NO_SCTP:-0};; esac', 'openssl': '', 'id': '',
+                 'systemctl': 'echo "$*" >>"' + str(self.root) + '/calls.log"\n[[ ! ${BAD_START:-0} == 1 || $1 != is-active ]]',
+                 'sleep': '', 'systemd-run': '', 'loginctl': '', 'xdg-open': '', 'runuser': '', 'useradd': '',
                  # install ohne -o/-g: Eigentümer setzen darf nur root.
                  'install': 'a=(); while (($#)); do case $1 in -o|-g) shift 2;; *) a+=("$1"); shift;; esac; done\n'
                             'exec /usr/bin/install "${a[@]}"'}
@@ -1005,6 +1538,74 @@ class InstallerOptInTest(unittest.TestCase):
         self.file.symlink_to(target)
         self.done('1')
         self.assertEqual((self.file.is_symlink(), target.read_text()), (False, 'bleibt'))
+
+
+    def prepare_installed(self):
+        """Ein bereits registrierter Client mit älteren Dateien."""
+        state = self.root / 'var/lib/schullinux-agent'
+        state.mkdir(parents=True)
+        for name in ('agent.json', 'client.crt', 'client.key'):
+            (state / name).write_text('alt-' + name)
+        (self.root / 'usr/local/libexec/schullinux-agent').write_text('alt')
+        (self.root / 'etc/systemd/system/schullinux-agent.service').write_text('alte Unit')
+        return state
+
+    def calls(self):
+        log = self.root / 'calls.log'
+        return log.read_text().splitlines() if log.exists() else []
+
+    def test_update_keeps_registration_certificates_and_disabled_remote_control(self):
+        state = self.prepare_installed()
+        result = self.install()  # kein Token auf stdin nötig: nichts wird neu registriert
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual({p.name: p.read_text() for p in state.iterdir()},
+                         {'agent.json': 'alt-agent.json', 'client.crt': 'alt-client.crt', 'client.key': 'alt-client.key'})
+        self.assertFalse(self.file.exists())  # deaktivierte Fernsteuerung wird nicht aktiviert
+        libexec = self.root / 'usr/local/libexec'
+        self.assertEqual((libexec / 'schullinux-agent').read_text(), 'x')
+        self.assertEqual((libexec / 'schullinux-agent.bak').read_text(), 'alt')
+        self.assertEqual((self.root / 'etc/systemd/system/schullinux-agent.service.bak').read_text(), 'alte Unit')
+        unlock = self.root / 'usr/local/sbin/schullinux-unlock'
+        self.assertEqual(unlock.stat().st_mode & 0o777, 0o750)
+
+    def test_a_second_identical_run_keeps_the_backup_of_the_real_previous_version(self):
+        self.prepare_installed()
+        self.done()
+        self.done()
+        self.assertEqual((self.root / 'usr/local/libexec/schullinux-agent.bak').read_text(), 'alt')
+
+    def test_failed_service_start_restores_the_previous_files_and_never_enables_remote_control(self):
+        self.prepare_installed()
+        result = self.install('1', BAD_START='1')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('stelle die vorherigen', result.stderr)
+        libexec = self.root / 'usr/local/libexec'
+        self.assertEqual((libexec / 'schullinux-agent').read_text(), 'alt')
+        self.assertEqual((self.root / 'etc/systemd/system/schullinux-agent.service').read_text(), 'alte Unit')
+        for fresh in (libexec / 'schullinux-helper', self.root / 'usr/local/sbin/schullinux-unlock',
+                      self.root / 'etc/systemd/system/schullinux-helper.socket'):
+            self.assertFalse(fresh.exists(), fresh)
+        self.assertFalse(self.file.exists())  # erst nach erfolgreichem Start
+        self.assertEqual(self.calls()[-2:], ['daemon-reload', 'restart schullinux-agent.service'])
+        self.assertEqual(self.install('1').returncode, 0)  # danach funktioniert ein neuer Versuch
+
+    def test_failed_fresh_install_leaves_no_files_behind(self):
+        result = self.install(BAD_START='1')
+        self.assertNotEqual(result.returncode, 0)
+        leftovers = [p for p in (self.root / 'usr/local').rglob('*') if p.is_file()]
+        self.assertEqual(leftovers, [])
+
+    def test_the_unlock_command_is_required_and_systemd_tools_are_checked(self):
+        (self.root / 'client/schullinux-unlock').unlink()
+        self.assertIn('Fehlt', self.install().stderr)
+        (self.root / 'client/schullinux-unlock').write_text('x')
+        (self.root / 'bin/systemd-run').unlink()
+        env = {'PATH': f'{self.root}/bin:/usr/bin:/bin'}
+        result = subprocess.run(['bash', str(self.root / 'client/install.sh'), 'https://server:8443', str(self.root / 'client/server.crt')],
+                                env=env, input='token\n', capture_output=True, text=True, timeout=60)
+        if not Path('/usr/bin/systemd-run').exists():  # auf Linux gäbe es das echte Werkzeug
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('systemd-run fehlt', result.stderr)
 
 
 class AdaptationTest(unittest.TestCase):

@@ -58,7 +58,7 @@ Der Server nimmt den Agenten, wenn er verbunden ist und `internet-lock` meldet, 
 CA und Serverzertifikat liegen in `agent-pki/` im Datenverzeichnis (nur Dienstbenutzer, in der Update-Sicherung enthalten). CA 10 Jahre, Zertifikate 825 Tage. Das Serverzertifikat erneuert sich beim Dienststart; **Client-Zertifikate erneuern sich noch nicht** (Neuregistrierung nötig). Wer den Dienstbenutzer übernimmt, kann Agent-Zertifikate ausstellen.
 
 ## Stand der Phasen
-Umgesetzt: Registrierung, Lebenszeichen, Internetsperre (0.7.0), Live-Ansicht `/api/live-sessions` (0.9.0), bewegte Vorschauen (0.10.0), Fernsteuerung über den Sitzungs-Agenten (0.11.0). Noch nicht umgesetzt: Bildschirmsperre, Eingabesperre, Nachricht, Programmstart, Webseite, Abmelden, Neustart und Herunterfahren über den Agenten sowie eine gemeinsame Auftragsverwaltung (geplant 0.12.0). Veyon wird nie automatisch deinstalliert.
+Umgesetzt: Registrierung, Lebenszeichen, Internetsperre (0.7.0), Live-Ansicht `/api/live-sessions` (0.9.0), bewegte Vorschauen (0.10.0), Fernsteuerung über den Sitzungs-Agenten (0.11.0). Seit 0.12.0: Bildschirmsperre, Eingabesperre, Nachricht, Programmstart, Webseite, Benutzer, Abmelden, Neustart und Herunterfahren über den Agenten mit gemeinsamer Auftragsverwaltung; Vertrag in [AGENT_JOBS.md](AGENT_JOBS.md). Veyon wird nie automatisch deinstalliert.
 
 ## Ergänzung 0.10.0
 Der Auftrag `live-start` trägt `mode` (`ansehen` oder `vorschau`). Die Fähigkeit `preview` meldet ein Agent erst, wenn sein Sitzungs-Agent sie beim Abgleich bestätigt. Einzelheiten: LIVE_VIEW.md, „Vertrag Kartenströme“.

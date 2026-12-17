@@ -48,7 +48,8 @@ async function loadAgents() {
     const internetChanged = shown(states) !== shown(internetStates);
     internetStates = states;
     const next = new Map(r.agents.map(a => [a.device_id, a]));
-    const key = m => JSON.stringify([...m].map(([id, a]) => [id, a.state]));
+    // Der Meldungsinhalt gehört zum Schlüssel, damit Sperr- und Sitzungsangaben der Karten nachgeführt werden.
+    const key = m => JSON.stringify([...m].map(([id, a]) => [id, a.state, a.report?.screen_lock, a.report?.input_lock, a.report?.graphical]));
     const changed = internetChanged || agentsEnabled !== r.enabled || key(next) !== key(agents);
     agents = next; agentsEnabled = r.enabled;
     return changed;
@@ -77,6 +78,23 @@ function controlFact(id) {
   if (!a || a.state !== "verbunden") return "unbekannt";
   return (a.capabilities || []).includes("control") ? "freigegeben" : "deaktiviert";
 }
+// Die Meldung des Agenten (report) gilt nur, solange er verbunden ist; sonst wäre sie veraltet. Fehlende Felder bleiben „unbekannt“.
+function reportOf(id) {
+  const a = agents.get(Number(id));
+  return a && a.state === "verbunden" && a.report ? a.report : null;
+}
+function lockFact(id) {
+  const r = reportOf(id);
+  if (!r) return "unbekannt";
+  const on = [r.screen_lock === true && "Bildschirm", r.input_lock === true && "Eingaben"].filter(Boolean);
+  if (on.length) return on.join(" und ") + " gesperrt";
+  return r.screen_lock === false && r.input_lock === false ? "keine" : "unbekannt";
+}
+function sessionFact(id) {
+  const r = reportOf(id);
+  if (!r || typeof r.graphical !== "boolean") return "unbekannt";
+  return r.graphical ? "grafische Sitzung vorhanden" : "keine";
+}
 function standText(id) {
   const shot = typeof previewCache !== "undefined" ? previewCache.get(Number(id)) : null;
   if (!shot) return "unbekannt";
@@ -86,7 +104,7 @@ function standText(id) {
 function deviceFacts(d) {
   const dl = document.createElement("dl"); dl.className = "facts";
   const rows = [["Raum", d.room || "Ohne Raum"], ["IP", d.host], ["Benutzer", userInfo.has(Number(d.id)) ? userInfo.get(Number(d.id)) : "unbekannt"],
-    ["Agent", agentsEnabled ? agentText(d.id) : "nicht eingerichtet"], ["Internet", internetFact(d.id)], ["Steuerung", controlFact(d.id)], ["Bildstand", standText(d.id)]];
+    ["Agent", agentsEnabled ? agentText(d.id) : "nicht eingerichtet"], ["Internet", internetFact(d.id)], ["Steuerung", controlFact(d.id)], ["Sperre", lockFact(d.id)], ["Sitzung", sessionFact(d.id)], ["Bildstand", standText(d.id)]];
   for (const [k, v] of rows) {
     const dt = document.createElement("dt"), dd = document.createElement("dd");
     dt.textContent = k; dd.textContent = text(v); if (k === "Bildstand") dd.dataset.stand = d.id; if (v === "unbekannt") dd.className = "unknown";

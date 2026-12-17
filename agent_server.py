@@ -25,6 +25,35 @@ P256 = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
 SERVER_NAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
 CAPABILITY = re.compile(r"[a-z][a-z0-9-]{0,39}")
 PKI_LOCK = threading.Lock()
+# Aufträge (docs/AGENT_JOBS.md)
+DELIVER_TIMEOUT, RUNNING_TIMEOUT, JOB_TTL, KEEP_FINISHED = 90, 600, 120, 7 * 86400
+MAX_OPEN_DEVICE, MAX_OPEN_TOTAL, OUTAGE_GAP, COMPLETION_WINDOW = 5, 2000, 60, 600
+OPEN = ("pending", "delivered", "running")
+STATUSES = ("pending", "delivered", "running", "success", "failed", "expired", "cancelled", "unknown")
+CONTROL_MODES = ("agent-first", "agent-only", "legacy")
+DEFAULT_APPS = [("firefox", "Firefox"), ("libreoffice-writer", "LibreOffice Writer"), ("libreoffice-calc", "LibreOffice Calc"),
+                ("libreoffice-impress", "LibreOffice Impress"), ("thunar", "Dateimanager (Thunar)"), ("geany", "Geany")]
+# Aktion -> (Fähigkeit des Agenten, Klasse)
+JOB_ACTIONS = {"screen-lock": ("screen-lock", "screen"), "screen-unlock": ("screen-lock", "screen"),
+               "input-lock": ("input-lock", "input"), "input-unlock": ("input-lock", "input"),
+               "message": ("message", None), "launch": ("launch", None), "open-url": ("open-url", None),
+               "user-info": ("user-info", None), "logout": ("logout", "power"), "reboot": ("reboot", "power"),
+               "shutdown": ("shutdown", "power")}
+APP_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+CODE = re.compile(r"[a-z][a-z0-9-]{0,39}")
+USER_NAME = re.compile(r"[A-Za-z0-9_.-]{1,32}")
+HOST_NAME = re.compile(r"[A-Za-z0-9.-]{1,63}")
+
+
+def clock():
+    return time.time()
+
+
+class JobRefused(Exception):
+    """Auftrag wurde nicht angelegt; code und Meldung gehen ans Dashboard."""
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
 
 
 def config():
@@ -142,7 +171,9 @@ def sign_client(data_dir, names, csr):
 def migrate(c):
     c.execute("CREATE TABLE IF NOT EXISTS agents(device_id INTEGER PRIMARY KEY,certificate_fingerprint TEXT UNIQUE NOT NULL,"
               "enrolled_at INTEGER NOT NULL,last_seen_at INTEGER,version TEXT NOT NULL DEFAULT '',"
-              "capabilities TEXT NOT NULL DEFAULT '[]',status TEXT NOT NULL DEFAULT 'active')")
+              "capabilities TEXT NOT NULL DEFAULT '[]',status TEXT NOT NULL DEFAULT 'active',report TEXT NOT NULL DEFAULT '{}')")
+    if "report" not in {r[1] for r in c.execute("PRAGMA table_info(agents)")}:
+        c.execute("ALTER TABLE agents ADD COLUMN report TEXT NOT NULL DEFAULT '{}'")
     c.execute("CREATE TABLE IF NOT EXISTS enrollment_tokens(token_hash TEXT PRIMARY KEY,device_id INTEGER NOT NULL,"
               "created_by TEXT NOT NULL,expires_at INTEGER NOT NULL,used_at INTEGER)")
     # locked: zuletzt angeforderter Zustand, reported_*: vom Client gemeldet, command_*: noch offener Auftrag.
@@ -153,6 +184,16 @@ def migrate(c):
     c.execute("CREATE TABLE IF NOT EXISTS live_sessions(id TEXT PRIMARY KEY,username TEXT NOT NULL,device_id INTEGER NOT NULL,"
               "mode TEXT NOT NULL,created_at INTEGER NOT NULL,renewed_at INTEGER NOT NULL,ended_at INTEGER,offer TEXT,"
               "answer TEXT,error TEXT NOT NULL DEFAULT '')")
+    c.execute("CREATE TABLE IF NOT EXISTS agent_jobs(id TEXT PRIMARY KEY,batch_id TEXT NOT NULL,device_id INTEGER NOT NULL,"
+              "action TEXT NOT NULL,params TEXT NOT NULL DEFAULT '{}',requested_by TEXT NOT NULL,created_at INTEGER NOT NULL,"
+              "expires_at INTEGER NOT NULL,status TEXT NOT NULL,result TEXT NOT NULL DEFAULT '{}',error_code TEXT NOT NULL DEFAULT '',"
+              "error TEXT NOT NULL DEFAULT '',delivered_at INTEGER,finished_at INTEGER,ack_at INTEGER)")
+    c.execute("CREATE INDEX IF NOT EXISTS agent_jobs_device ON agent_jobs(device_id,status)")
+    c.execute("CREATE INDEX IF NOT EXISTS agent_jobs_batch ON agent_jobs(batch_id)")
+    c.execute("CREATE INDEX IF NOT EXISTS agent_jobs_state ON agent_jobs(status,finished_at)")
+    c.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at INTEGER,updated_by TEXT)")
+    c.execute("CREATE TABLE IF NOT EXISTS app_catalog(id TEXT PRIMARY KEY,name TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1)")
+    c.executemany("INSERT OR IGNORE INTO app_catalog(id,name,enabled) VALUES(?,?,1)", DEFAULT_APPS)
 
 
 def token_hash(token):
@@ -312,6 +353,7 @@ def live_wait(connect, session, timeout):
 
 def revoke(c, device_id):
     live_end(c, "device_id=?", (device_id,))
+    cancel_device_jobs(c, device_id, "revoked")
     c.execute("DELETE FROM enrollment_tokens WHERE device_id=?", (device_id,))
     c.execute("UPDATE internet_lock_states SET command_id=NULL WHERE device_id=?", (device_id,))
     return c.execute("UPDATE agents SET status='revoked' WHERE device_id=?", (device_id,)).rowcount
@@ -320,6 +362,8 @@ def revoke(c, device_id):
 def forget(c, device_id):
     """Beim Löschen eines Geräts: SQLite vergibt dessen ID später neu."""
     live_end(c, "device_id=?", (device_id,))
+    cancel_device_jobs(c, device_id, "device-removed")
+    c.execute("DELETE FROM agent_jobs WHERE device_id=? AND status<>'cancelled'", (device_id,))
     c.execute("DELETE FROM live_sessions WHERE device_id=?", (device_id,))
     c.execute("DELETE FROM enrollment_tokens WHERE device_id=?", (device_id,))
     c.execute("DELETE FROM agents WHERE device_id=?", (device_id,))
@@ -327,13 +371,13 @@ def forget(c, device_id):
 
 
 def list_agents(c, admin=False):
-    now, result = time.time(), []
+    now, result = clock(), []
     for row in c.execute("SELECT * FROM agents"):
         state = "gesperrt" if row["status"] != "active" else \
             "verbunden" if row["last_seen_at"] and now - row["last_seen_at"] < ONLINE_AFTER else "getrennt"
         item = {"device_id": row["device_id"], "state": state, "version": row["version"],
                 "capabilities": json.loads(row["capabilities"]), "enrolled_at": row["enrolled_at"],
-                "last_seen_at": row["last_seen_at"]}
+                "last_seen_at": row["last_seen_at"], "report": json.loads(row["report"] or "{}")}
         if admin:
             item["certificate_fingerprint"] = row["certificate_fingerprint"]
         result.append(item)
@@ -413,9 +457,52 @@ def wait_results(connect, commands, timeout):
             CHANGED.wait(min(left, 0.5))
 
 
+def valid_result(result):
+    """Rückmeldung zu einem Auftrag oder einer Live-Sitzung; harte Typ- und Größengrenzen."""
+    if not (isinstance(result, dict) and isinstance(result.get("id"), str) and len(result["id"]) <= 64
+            and type(result.get("ok")) is bool and isinstance(result.get("error", ""), str)):
+        return False
+    answer, code, data = result.get("answer", ""), result.get("code"), result.get("data")
+    if not (isinstance(answer, str) and len(answer) <= MAX_SDP):
+        return False
+    if code is not None and not (isinstance(code, str) and CODE.fullmatch(code)):
+        return False
+    if any(result.get(k) is not None and type(result[k]) is not bool for k in ("executed", "running")):
+        return False
+    if data is not None:
+        if not isinstance(data, dict):
+            return False
+        try:
+            if len(json.dumps(data, ensure_ascii=False)) > 1024:
+                return False
+        except (TypeError, ValueError, RecursionError):
+            return False
+    return True
+
+
+def clean_report(value):
+    """Angaben des Agenten über das Gerät; ungültige oder unbekannte Felder fallen weg, nie ein Fehler."""
+    if not isinstance(value, dict):
+        return None
+    user, host, apps = value.get("user"), value.get("hostname"), value.get("apps")
+    return {"user": user if isinstance(user, str) and USER_NAME.fullmatch(user) else None,
+            "graphical": value.get("graphical") if type(value.get("graphical")) is bool else None,
+            "hostname": host if isinstance(host, str) and HOST_NAME.fullmatch(host) else None,
+            "screen_lock": value.get("screen_lock") if type(value.get("screen_lock")) is bool else None,
+            "input_lock": value.get("input_lock") if type(value.get("input_lock")) is bool else None,
+            "apps": [x for x in apps[:32] if isinstance(x, str) and APP_ID.fullmatch(x)] if isinstance(apps, list) else []}
+
+
+def clean_events(value):
+    return [{"id": e["id"], "event": e["event"]} for e in value
+            if isinstance(e, dict) and isinstance(e.get("id"), str) and len(e["id"]) <= 64
+            and e.get("event") in ("shown", "acknowledged")]
+
+
 def valid_report(data):
     version, capabilities = data.get("version"), data.get("capabilities")
     internet, result, wait = data.get("internet"), data.get("result"), data.get("wait", 0)
+    events = data.get("events", [])
     return (isinstance(version, str) and len(version) <= 20 and isinstance(capabilities, list) and len(capabilities) <= 20
             and all(isinstance(x, str) and CAPABILITY.fullmatch(x) for x in capabilities)
             and type(wait) is int and 0 <= wait <= 3600
@@ -423,20 +510,248 @@ def valid_report(data):
                  and all(type(internet.get(k)) is bool for k in ("blocked", "filter_running")))
             and isinstance(data.get("streams", []), list) and len(data.get("streams", [])) <= 8
             and all(isinstance(x, str) and len(x) <= 64 for x in data.get("streams", []))
-            and (result is None or isinstance(result.get("answer", "") if isinstance(result, dict) else None, str)
-                 and len(result.get("answer", "")) <= MAX_SDP)
-            and (result is None or isinstance(result, dict) and isinstance(result.get("id"), str) and len(result["id"]) <= 64
-                 and type(result.get("ok")) is bool and isinstance(result.get("error", ""), str)))
+            and isinstance(events, list) and len(events) <= 8
+            and (result is None or valid_result(result)))
+
+
+# Aufträge
+
+def get_setting(c, key, default):
+    row = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row[0] if row else default
+
+
+def control_mode(c):
+    mode = get_setting(c, "control_mode", "agent-first")
+    return mode if mode in CONTROL_MODES else "agent-first"
+
+
+def set_setting(c, key, value, username):
+    c.execute("INSERT OR REPLACE INTO settings(key,value,updated_at,updated_by) VALUES(?,?,?,?)",
+              (key, value, int(clock()), username))
+
+
+def result_of(row):
+    try:
+        value = json.loads(row["result"] or "{}")
+    except ValueError:
+        value = {}
+    return value if isinstance(value, dict) else {}
+
+
+def finish(c, job_id, status, result, code="", error="", **extra):
+    """Übergang in einen Endzustand; nur aus offenen oder unklaren Zuständen."""
+    now = int(clock())
+    return c.execute("UPDATE agent_jobs SET status=?,result=?,error_code=?,error=?,finished_at=?,ack_at=COALESCE(?,ack_at) "
+                     "WHERE id=? AND status IN ('pending','delivered','running','unknown')",
+                     (status, json.dumps(result), code, error[:300], now, extra.get("ack"), job_id)).rowcount
+
+
+def sweep(c):
+    """Zeitabläufe: pending -> expired, delivered/running ohne Ergebnis -> unknown, Beobachtung von Neustarts, Aufräumen."""
+    now = int(clock())
+    c.execute("UPDATE agent_jobs SET status='expired',error_code='expired',error='Der Auftrag wurde nicht rechtzeitig abgeholt',"
+              "finished_at=? WHERE status='pending' AND expires_at<=?", (now, now))
+    c.execute("UPDATE agent_jobs SET status='unknown',error_code='unknown',error='Kein eindeutiges Ergebnis',finished_at=? "
+              "WHERE status='delivered' AND delivered_at<=?", (now, now - DELIVER_TIMEOUT))
+    for row in c.execute("SELECT id,result,delivered_at FROM agent_jobs WHERE status='running'").fetchall():
+        started = result_of(row).get("running_at", row["delivered_at"] or now)
+        if started <= now - RUNNING_TIMEOUT:
+            c.execute("UPDATE agent_jobs SET status='unknown',error_code='unknown',error='Kein eindeutiges Ergebnis',finished_at=? "
+                      "WHERE id=? AND status='running'", (now, row["id"]))
+    rows = c.execute("SELECT j.id,j.result,a.last_seen_at FROM agent_jobs j JOIN agents a ON a.device_id=j.device_id "
+                     "WHERE j.status='success' AND j.action IN ('reboot','shutdown') AND j.finished_at>?",
+                     (now - COMPLETION_WINDOW,)).fetchall()
+    for row in rows:
+        result = result_of(row)
+        if "offline_at" not in result and row["last_seen_at"] is not None and now - row["last_seen_at"] >= ONLINE_AFTER:
+            result["offline_at"] = row["last_seen_at"]
+            c.execute("UPDATE agent_jobs SET result=? WHERE id=?", (json.dumps(result), row["id"]))
+    c.execute("DELETE FROM agent_jobs WHERE status NOT IN ('pending','delivered','running') AND finished_at<?",
+              (now - KEEP_FINISHED,))
+
+
+def recover(c):
+    """Nach einem Neustart: zugestellt ohne Ergebnis ist nicht mehr eindeutig und wird nie wiederholt."""
+    c.execute("UPDATE agent_jobs SET status='unknown',error_code='unknown',error='Server wurde neu gestartet',finished_at=? "
+              "WHERE status='delivered'", (int(clock()),))
+
+
+def note_return(c, device_id, previous, now):
+    """Ein Lebenszeichen nach Ausfall schließt Neustart-Aufträge ab (completion)."""
+    rows = c.execute("SELECT id,result FROM agent_jobs WHERE device_id=? AND status='success' AND action IN ('reboot','shutdown') "
+                     "AND finished_at>?", (device_id, now - COMPLETION_WINDOW)).fetchall()
+    for row in rows:
+        result = result_of(row)
+        if "back_at" in result:
+            continue
+        if "offline_at" not in result and not (previous is not None and now - previous > OUTAGE_GAP):
+            continue
+        result.setdefault("offline_at", previous if previous is not None else now)
+        result["back_at"] = now
+        c.execute("UPDATE agent_jobs SET result=? WHERE id=?", (json.dumps(result), row["id"]))
+
+
+def completion(row, result, now):
+    """Abschluss von reboot/shutdown anhand des Lebenszeichens des Agenten (nur nach success)."""
+    if row["status"] != "success" or row["action"] not in ("reboot", "shutdown"):
+        return None
+    late = now - (row["finished_at"] or now) > COMPLETION_WINDOW
+    if row["action"] == "shutdown":
+        return "abgeschaltet" if "offline_at" in result else "unknown" if late else None
+    if "back_at" in result:
+        return "wieder erreichbar"
+    if "offline_at" in result:
+        return "unknown" if late else "offline"
+    return "unknown" if late else None
+
+
+def open_jobs(c, device_id=None):
+    if device_id is None:
+        return c.execute("SELECT COUNT(*) FROM agent_jobs WHERE status IN ('pending','delivered','running')").fetchone()[0]
+    return c.execute("SELECT COUNT(*) FROM agent_jobs WHERE device_id=? AND status IN ('pending','delivered','running')",
+                     (device_id,)).fetchone()[0]
+
+
+def create_job(c, username, batch, device_id, action, params):
+    """Auftrag anlegen (Aufrufer hat BEGIN IMMEDIATE und sweep ausgeführt). Wirft JobRefused."""
+    capability, kind = JOB_ACTIONS[action]
+    now = int(clock())
+    group = [a for a, v in JOB_ACTIONS.items() if kind in ("screen", "input") and v[1] == kind]
+    same = [r[0] for r in c.execute("SELECT id FROM agent_jobs WHERE device_id=? AND status='pending' AND action IN (%s)" %
+                                    ",".join("?" * len(group)), (device_id, *group))] if group else []
+    if open_jobs(c) >= MAX_OPEN_TOTAL or open_jobs(c, device_id) - len(same) >= MAX_OPEN_DEVICE:
+        raise JobRefused("limit", "Zu viele offene Aufträge")
+    if kind == "power" and c.execute("SELECT 1 FROM agent_jobs WHERE device_id=? AND status IN ('pending','delivered','running') "
+                                     "AND action IN ('logout','reboot','shutdown')", (device_id,)).fetchone():
+        raise JobRefused("busy", "Für dieses Gerät ist bereits eine Abmelde-, Neustart- oder Ausschalt-Aktion offen")
+    if action == "input-lock" and live_active(c, device_id, "steuern"):
+        raise JobRefused("busy", "Das Gerät wird gerade ferngesteuert; die Eingabesperre ist nicht möglich")
+    for old in same:
+        c.execute("UPDATE agent_jobs SET status='cancelled',error_code='superseded',error='Durch einen neueren Auftrag ersetzt',"
+                  "finished_at=? WHERE id=? AND status='pending'", (now, old))
+    job = secrets.token_hex(16)
+    c.execute("INSERT INTO agent_jobs(id,batch_id,device_id,action,params,requested_by,created_at,expires_at,status) "
+              "VALUES(?,?,?,?,?,?,?,?, 'pending')",
+              (job, batch, device_id, action, json.dumps(params, ensure_ascii=False), username, now, now + COMMAND_TTL))
+    return job
+
+
+def cancel_job(c, job_id, username, admin):
+    """True, wenn verworfen; None, wenn unbekannt oder fremd; False, wenn nicht mehr pending."""
+    sweep(c)
+    row = c.execute("SELECT requested_by FROM agent_jobs WHERE id=?", (job_id,)).fetchone()
+    if not row or (not admin and row["requested_by"] != username):
+        return None
+    return bool(c.execute("UPDATE agent_jobs SET status='cancelled',error_code='cancelled',error='Von der Lehrkraft verworfen',"
+                          "finished_at=? WHERE id=? AND status='pending'", (int(clock()), job_id)).rowcount)
+
+
+def cancel_device_jobs(c, device_id, code):
+    c.execute("UPDATE agent_jobs SET status='cancelled',error_code=?,error='Gerät nicht mehr verfügbar',finished_at=? "
+              "WHERE device_id=? AND status='pending'", (code, int(clock()), device_id))
+
+
+def cancel_user_jobs(c, username):
+    c.execute("UPDATE agent_jobs SET status='cancelled',error_code='user-removed',error='Benutzer wurde gelöscht',finished_at=? "
+              "WHERE requested_by=? AND status='pending'", (int(clock()), username))
+
+
+def job_view(row, now, names=None):
+    result = result_of(row)
+    return {"id": row["id"], "batch": row["batch_id"], "device_id": row["device_id"], "name": (names or {}).get(row["device_id"], ""),
+            "action": row["action"], "status": row["status"], "error_code": row["error_code"], "error": row["error"],
+            "data": result.get("data"), "executed": result.get("executed"), "requested_by": row["requested_by"],
+            "created_at": row["created_at"], "expires_at": row["expires_at"], "delivered_at": row["delivered_at"],
+            "finished_at": row["finished_at"], "ack_at": row["ack_at"], "completion": completion(row, result, now)}
+
+
+def list_jobs(c, username, admin, batch=None):
+    sweep(c)
+    sql, args = "SELECT * FROM agent_jobs", []
+    where = []
+    if batch:
+        where.append("batch_id=?")
+        args.append(batch)
+    if not admin:
+        where.append("requested_by=?")
+        args.append(username)
+    sql += (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY created_at,rowid LIMIT 500"
+    names = {r[0]: r[1] for r in c.execute("SELECT id,name FROM devices")}
+    now = int(clock())
+    jobs = [job_view(r, now, names) for r in c.execute(sql, args)]
+    summary = {k: 0 for k in STATUSES}
+    for j in jobs:
+        summary[j["status"]] += 1
+    return {"jobs": jobs, "summary": summary, "done": not any(j["status"] in OPEN for j in jobs)}
+
+
+def apply_result(c, device_id, result):
+    """Ergebnis nur für eine zugestellte Auftrags-ID dieses Geräts; alles andere (Replay, fremde ID) wird verworfen."""
+    row = c.execute("SELECT * FROM agent_jobs WHERE id=? AND device_id=? AND delivered_at IS NOT NULL "
+                    "AND status IN ('delivered','running','unknown')", (result["id"], device_id)).fetchone()
+    if not row:
+        return
+    now = int(clock())
+    stored = {"ok": result["ok"], "code": result.get("code"), "executed": result.get("executed"),
+              "running": result.get("running"), "data": result.get("data")}
+    if result["ok"] and result.get("running"):
+        stored["running_at"] = result_of(row).get("running_at", now)
+        stored["shown"] = result_of(row).get("shown")
+        c.execute("UPDATE agent_jobs SET status='running',result=?,error_code='',error='',finished_at=NULL "
+                  "WHERE id=? AND status IN ('delivered','running','unknown')", (json.dumps(stored), row["id"]))
+    elif result["ok"]:
+        finish(c, row["id"], "success", stored)
+    else:
+        finish(c, row["id"], "failed", stored, result.get("code") or "failed", result.get("error") or "Fehlgeschlagen")
+
+
+def apply_event(c, device_id, event):
+    row = c.execute("SELECT * FROM agent_jobs WHERE id=? AND device_id=? AND delivered_at IS NOT NULL AND action='message' "
+                    "AND status IN ('delivered','running','unknown')", (event["id"], device_id)).fetchone()
+    if not row:
+        return
+    result = result_of(row)
+    if event["event"] == "acknowledged":
+        result.update({"ok": True, "running": False})
+        finish(c, row["id"], "success", result, ack=int(clock()))
+    else:
+        result.update({"ok": True, "running": True, "shown": True})
+        result.setdefault("running_at", int(clock()))
+        c.execute("UPDATE agent_jobs SET status='running',result=?,error_code='',error='',finished_at=NULL WHERE id=?",
+                  (json.dumps(result), row["id"]))
+
+
+def deliver_job(c, device_id, capabilities):
+    """Genau ein Auftrag je Meldung, jede ID höchstens einmal; Aufträge ohne gemeldete Fähigkeit bleiben liegen."""
+    if not c.execute("SELECT 1 FROM agent_jobs WHERE device_id=? AND status='pending'", (device_id,)).fetchone():
+        return []
+    c.execute("BEGIN IMMEDIATE")
+    sweep(c)
+    now = int(clock())
+    rows = c.execute("SELECT j.* FROM agent_jobs j JOIN devices d ON d.id=j.device_id AND d.enabled=1 "
+                     "WHERE j.device_id=? AND j.status='pending' AND j.expires_at>? ORDER BY j.created_at,j.rowid",
+                     (device_id, now)).fetchall()
+    for row in rows:
+        if JOB_ACTIONS.get(row["action"], ("",))[0] not in capabilities:
+            continue
+        if c.execute("UPDATE agent_jobs SET status='delivered',delivered_at=? WHERE id=? AND status='pending'",
+                     (now, row["id"])).rowcount:
+            return [{"id": row["id"], "action": row["action"], "params": json.loads(row["params"]),
+                     "ttl": max(1, row["expires_at"] - now)}]
+    return []
 
 
 def pending_commands(c, device_id):
+    """Live-Aufträge zuerst, dann die Internetsperre; der Client führt je Meldung nur einen Auftrag aus."""
+    live = c.execute("SELECT id,offer,mode FROM live_sessions WHERE device_id=? AND ended_at IS NULL AND offer IS NOT NULL "
+                     "AND created_at>=? ORDER BY mode='vorschau',created_at,rowid LIMIT 1", (device_id, int(time.time()) - LIVE_ANSWER)).fetchone()
+    if live:
+        return [{"id": live["id"], "action": "live-start", "offer": live["offer"], "mode": live["mode"]}]
     r = c.execute("SELECT * FROM internet_lock_states WHERE device_id=? AND command_id IS NOT NULL AND command_expires>?",
                   (device_id, int(time.time()))).fetchone()
     if not r:
-        # Einzelansicht zuerst: Der Client führt je Meldung nur einen Auftrag aus.
-        live = c.execute("SELECT id,offer,mode FROM live_sessions WHERE device_id=? AND ended_at IS NULL AND offer IS NOT NULL "
-                         "AND created_at>=? ORDER BY mode='vorschau',created_at,rowid LIMIT 1", (device_id, int(time.time()) - LIVE_ANSWER)).fetchone()
-        return [{"id": live["id"], "action": "live-start", "offer": live["offer"], "mode": live["mode"]}] if live else []
+        return []
     command = {"id": r["command_id"], "action": "internet-lock" if r["locked"] else "internet-unlock"}
     if r["locked"]:
         command["domains"] = json.loads(r["command_domains"])
@@ -456,8 +771,16 @@ def heartbeat(connect, print_, data, authenticated=lambda: None):
         if not row:
             return refused
         device_id, internet, result = row["device_id"], data.get("internet"), data.get("result")
-        c.execute("UPDATE agents SET last_seen_at=?,version=?,capabilities=? WHERE device_id=?",
-                  (int(time.time()), data["version"], json.dumps(data["capabilities"]), device_id))
+        previous = c.execute("SELECT last_seen_at FROM agents WHERE device_id=?", (device_id,)).fetchone()[0]
+        report = clean_report(data.get("report"))
+        c.execute("UPDATE agents SET last_seen_at=?,version=?,capabilities=?,report=COALESCE(?,report) WHERE device_id=?",
+                  (int(clock()), data["version"], json.dumps(data["capabilities"]), None if report is None else json.dumps(report), device_id))
+        note_return(c, device_id, previous, int(clock()))
+        sweep(c)
+        if result:
+            apply_result(c, device_id, result)
+        for event in clean_events(data.get("events", [])):
+            apply_event(c, device_id, event)
         if internet:
             state_row(c, device_id)
             c.execute("UPDATE internet_lock_states SET reported_locked=?,filter_running=?,reported_at=? WHERE device_id=?",
@@ -487,6 +810,9 @@ def heartbeat(connect, print_, data, authenticated=lambda: None):
             commands = pending_commands(c, device_id)
             live_expire(c)
             live = live_active(c, device_id)
+        if not commands:
+            with connect() as c:
+                commands = deliver_job(c, device_id, data["capabilities"])
         first = set(live) if first is None else first
         left = deadline - time.monotonic()
         # Läuft beim Client ein Bild ohne gültige Sitzung, erfährt er das sofort.

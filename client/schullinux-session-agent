@@ -6,9 +6,13 @@ dieser antwortet; je Zeile ein JSON-Objekt. Solange ein Bild läuft, ist ein Hin
 
 Fernsteuerung (docs/REMOTE_CONTROL.md): Eingaben kommen über den DataChannel "input" und gehen per XTEST an
 die X11-Sitzung. Sie werden nirgends protokolliert.
+
+Unterrichtsaktionen (docs/AGENT_JOBS.md, Klasse Classroom): Sperrfenster, Eingabesperre, Nachricht, Programmstart,
+Webseite. Der Agent sendet die Aufträge; dieser Prozess prüft jede Angabe erneut und führt nichts über eine Shell aus.
 """
-import collections, ctypes, faulthandler, json, os, pwd, re, signal, socket, subprocess, sys, threading, time
+import collections, ctypes, faulthandler, json, os, posixpath, pwd, re, shutil, signal, socket, stat, subprocess, sys, threading, time, unicodedata
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 SOCKET = os.getenv("SCHULLINUX_SESSION_SOCKET", "/run/schullinux-agent/session.sock")
 STUDENT = "schueler"
@@ -42,6 +46,19 @@ SPECIAL_KEYS = FUNCTION_KEYS | {0x20, BACKSPACE, 0xff09, 0xff0d, 0xff1b, DELETE,
                                 *range(0xff50, 0xff58)}  # Pos1, Pfeile, Bild auf/ab, Ende
 COMBINABLE = {ord(c) for c in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"}
 LOCK_MASK, CTRL_MASK, ALT_MASK, SUPER_MASK = 2, 4, 8, 64  # X-Zustandsbits
+
+# Unterrichtsaktionen
+LOCK_MIN, LOCK_MAX, INPUT_MAX = 10, 14400, 3600  # Sekunden (Sperrfenster; Eingabesperre bis INPUT_MAX)
+LOCK_TEXT, MESSAGE_TEXT, MESSAGE_SENDER, MAX_URL = 500, 1000, 80, 2000  # Zeichen
+MAX_MESSAGES, SHOW_SECONDS, CONFIRM_SECONDS = 3, 60, 600  # offene Nachrichten; Anzeigedauer ohne und mit Bestätigung
+EMERGENCY = "/run/schullinux-unlock"  # legt nur root an (client/schullinux-unlock)
+APPS_FILE = "/etc/schullinux-apps.json"  # nur root-eigen und nicht für andere schreibbar
+ID_PATTERN, APP_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,64}"), re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
+BIDI = set("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
+# Fest hinterlegte Programme; der Server nennt nur die ID. Der erste Eintrag wird über PATH gesucht.
+FIXED_APPS = {"firefox": ["firefox"], "libreoffice-writer": ["libreoffice", "--writer"],
+              "libreoffice-calc": ["libreoffice", "--calc"], "libreoffice-impress": ["libreoffice", "--impress"],
+              "thunar": ["thunar"], "geany": ["geany"]}
 
 
 def payload_type(sdp):
@@ -615,6 +632,10 @@ class Remote:
                 pass
 
 
+class Busy(RuntimeError):
+    """Eingabesperre und Fernsteuerung schließen sich aus."""
+
+
 class Streams:
     """Je Sitzung eine eigene GStreamer-Pipeline. changed(bool) meldet, ob gerade übertragen wird."""
 
@@ -633,6 +654,7 @@ class Streams:
             raise RuntimeError("Fehlende GStreamer-Elemente: " + ", ".join(missing))
         self.running, self.changed, self.lock = {}, changed, threading.Lock()
         self.remote = None  # erst attach: ohne X11, XTEST und SCTP keine Fernsteuerung
+        self.classroom = None  # Unterrichtsaktionen; ohne GTK-Fenster bleibt es leer
 
     def attach(self, remote):
         self.remote, remote.stop = remote, self.stop
@@ -711,6 +733,8 @@ class Streams:
         pt = payload_type(offer)
         if mode == "steuern" and not self.remote:
             raise RuntimeError("Fernsteuerung ist in dieser Sitzung nicht möglich")
+        if mode == "steuern" and self.classroom and self.classroom.grabbing():
+            raise Busy("Die Eingabe ist gesperrt")
         if mode == "vorschau" and any(s != session for s in self.of_mode("ansehen", "steuern")):
             raise RuntimeError("Einzelansicht läuft, keine Vorschau")
         self.stop(session)
@@ -788,6 +812,496 @@ class Streams:
         channel.connect("on-error", lambda c, error: remote.lost(session, "Kanalfehler"))
 
 
+CLASSROOM_OPS = ("lock", "unlock", "input-lock", "input-unlock", "message", "launch", "open-url")
+
+
+def answer_of(ok=True, error="", code=None, executed=None, running=False, data=None):
+    """Antwort auf eine Operation: immer ok, error, code, executed und data (docs/AGENT_JOBS.md)."""
+    result = {"ok": ok, "error": str(error)[:300], "code": code, "executed": executed, "data": data}
+    if running:
+        result["running"] = True
+    return result
+
+
+def current_user():
+    try:
+        name = pwd.getpwuid(os.getuid()).pw_name
+    except KeyError:
+        return None
+    return name if re.fullmatch(r"[A-Za-z0-9_.-]{1,32}", name) else None
+
+
+def minimal_report():
+    return {"user": current_user(), "graphical": True, "screen_lock": False, "input_lock": False, "apps": []}
+
+
+def clean_text(value, limit, multiline=True, empty=True):
+    """Nur Text: keine Steuerzeichen (außer Zeilenumbruch), keine Umschaltzeichen der Schreibrichtung."""
+    if not isinstance(value, str):
+        raise ValueError("Text erwartet")
+    value = value.replace("\r\n", "\n")
+    if len(value) > limit or (not empty and not value.strip()):
+        raise ValueError("Text zu lang oder leer")
+    for char in value:
+        category = unicodedata.category(char)
+        if char in BIDI or category in ("Cs", "Co", "Cn", "Zl", "Zp") or (category == "Cc" and not (multiline and char in "\n\t")):
+            raise ValueError("Unzulässiges Zeichen")
+    return value
+
+
+def clean_seconds(value, high):
+    """Ganze Sekunden von LOCK_MIN bis zur Höchstdauer; Größeres wird auf die Höchstdauer gekürzt."""
+    if type(value) is not int or value < LOCK_MIN:
+        raise ValueError("Dauer ungültig")
+    return min(value, high)
+
+
+def clean_url(value):
+    """http(s) mit Host, ohne Zugangsdaten, Leerraum und Steuerzeichen."""
+    if not isinstance(value, str) or not 0 < len(value) <= MAX_URL:
+        raise ValueError("Adresse ungültig")
+    if any(ord(c) <= 0x20 or ord(c) == 0x7f or c == "\\" or unicodedata.category(c) in ("Cc", "Cf", "Zs", "Zl", "Zp") for c in value):
+        raise ValueError("Adresse ungültig")
+    parts = urlsplit(value)
+    try:
+        parts.port
+    except ValueError:
+        raise ValueError("Adresse ungültig") from None
+    if parts.scheme not in ("http", "https") or not parts.hostname or "@" in parts.netloc:
+        raise ValueError("Nur http und https sind erlaubt")
+    return value
+
+
+def load_apps(path=APPS_FILE):
+    """Feste Liste, ergänzt oder ersetzt durch die root-eigene Datei {"id": ["/pfad/programm", "arg"...]}.
+
+    Die Datei zählt nur, wenn sie eine normale Datei ist, root gehört und für Gruppe und andere nicht schreibbar
+    ist (am geöffneten Handle geprüft, ohne Symlinks zu folgen); sonst gilt allein die feste Liste."""
+    apps = dict(FIXED_APPS)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return apps
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022 or info.st_size > 65536:
+            log("Programmliste ignoriert: Besitzer oder Rechte falsch")
+            return apps
+        entries = json.loads(os.read(fd, 65537))
+    except (OSError, ValueError, RecursionError):
+        log("Programmliste ignoriert: unlesbar")
+        return apps
+    finally:
+        os.close(fd)
+    if not isinstance(entries, dict):
+        return apps
+    for name, command in entries.items():
+        if (isinstance(name, str) and APP_PATTERN.fullmatch(name) and isinstance(command, list) and 1 <= len(command) <= 8
+                and all(isinstance(a, str) and 0 < len(a) <= 300 and "\0" not in a for a in command)
+                and posixpath.isabs(command[0])):
+            apps[name] = list(command)
+    return apps
+
+
+class Classroom:
+    """Sperrfenster, Eingabesperre, Nachricht, Programmstart, Webseite. Alles läuft im Hauptthread (run);
+    ui ist die GTK-Schicht (ClassroomUI), busy meldet eine laufende Fernsteuerung."""
+
+    def __init__(self, ui, post, busy, clock=time.monotonic, which=shutil.which, spawn=subprocess.Popen,
+                 apps_file=APPS_FILE, emergency=EMERGENCY, environ=None, x11=True):
+        self.ui, self.post, self.busy, self.clock, self.which, self.spawn = ui, post, busy, clock, which, spawn
+        self.apps_file, self.emergency = apps_file, emergency
+        self.environ = os.environ if environ is None else environ
+        self.x11 = x11  # Eingabesperre über einen X11-Grab; unter Wayland nicht möglich
+        self.lock_until = self.input_until = self.grab_kind = None
+        self.messages, self.children = {}, []  # Auftrag -> (Handle, Frist)
+        self.events, self.events_lock = collections.deque(maxlen=32), threading.Lock()
+        self.seen = self.emergency_state()  # eine schon vorhandene Datei löst nichts aus
+        self.operations = {"lock": self.start_lock, "unlock": self.stop_lock_op, "input-lock": self.start_input,
+                           "input-unlock": self.stop_input_op, "message": self.message, "launch": self.launch,
+                           "open-url": self.open_url}
+
+    # Zustand für den Agenten (Verbindungs-Thread: nur einfache Lesezugriffe)
+
+    def grabbing(self):
+        return self.grab_kind is not None
+
+    def catalog(self):
+        return load_apps(self.apps_file)
+
+    def available(self):
+        apps = self.catalog()
+        return sorted(name for name, command in apps.items() if self.which(command[0]))[:32]
+
+    def capabilities(self):
+        able = ["screen-lock"] + (["input-lock"] if self.x11 else []) + ["message"]
+        if self.available():
+            able.append("launch")
+        if self.which("xdg-open"):
+            able.append("open-url")
+        return able + ["user-info"]
+
+    def report(self):
+        return {"user": current_user(), "graphical": True, "screen_lock": self.lock_until is not None,
+                "input_lock": self.input_until is not None, "apps": self.available()}
+
+    def sync(self):
+        return {"report": self.report(), "events": self.take_events(), "capabilities": self.capabilities()}
+
+    def add_event(self, job_id, event):
+        with self.events_lock:
+            self.events.append({"id": job_id, "event": event})
+
+    def take_events(self, limit=8):
+        with self.events_lock:
+            return [self.events.popleft() for _ in range(min(limit, len(self.events)))]
+
+    # Ausführung im Hauptthread
+
+    def run(self, function):
+        """Führt function im Hauptthread aus und liefert das Ergebnis."""
+        if threading.current_thread() is threading.main_thread():
+            return function()
+        done, box = threading.Event(), []
+
+        def task():
+            try:
+                box.append(function())
+            except Exception as error:
+                box.append(answer_of(False, f"Fehler ({type(error).__name__})", "failed"))
+            finally:
+                done.set()
+        self.post(task)
+        if not done.wait(PATIENCE):
+            return answer_of(False, "Hauptschleife antwortet nicht", "failed")  # ob ausgeführt: unbekannt
+        return box[0]
+
+    def perform(self, request):
+        operation = self.operations.get(request.get("op"))
+        job = request.get("id")
+        if not operation or not isinstance(job, str) or not ID_PATTERN.fullmatch(job):
+            return answer_of(False, "Aktion nicht erlaubt", "unsupported" if not operation else "invalid", False)
+        return self.run(lambda: operation(request, job))
+
+    def start_lock(self, request, job):
+        try:
+            text = clean_text(request.get("text", ""), LOCK_TEXT)
+            seconds = clean_seconds(request.get("seconds"), LOCK_MAX)
+        except ValueError as error:
+            return answer_of(False, error, "invalid", False)
+        try:
+            self.lock_until = self.clock() + seconds
+            self.ui.set_lock(text)
+            self.ensure_grab()  # läuft Fernsteuerung, bleibt es bei den Fenstern; tick holt den Grab nach
+        except Exception as error:
+            log(f"Sperrfenster: {type(error).__name__}")
+            self.release_lock()
+            return answer_of(False, "Sperrfenster nicht möglich", "failed", False)
+        return answer_of(True, executed=True)
+
+    def release_lock(self):
+        self.lock_until = None
+        self.ui.set_lock(None)
+        self.ensure_grab()
+
+    def stop_lock_op(self, request, job):
+        self.release_lock()
+        return answer_of(True, executed=True)
+
+    def start_input(self, request, job):
+        if not self.x11:
+            return answer_of(False, "Eingabesperre nur unter X11", "unsupported", False)
+        try:
+            seconds = clean_seconds(request.get("seconds"), INPUT_MAX)
+        except ValueError as error:
+            return answer_of(False, error, "invalid", False)
+        if self.busy():
+            return answer_of(False, "Die Fernsteuerung läuft", "busy", False)
+        self.input_until = self.clock() + seconds
+        self.ui.set_notice(True)
+        if not self.ensure_grab():
+            self.release_input()
+            return answer_of(False, "Eingabe konnte nicht gesperrt werden", "failed", False)
+        return answer_of(True, executed=True)
+
+    def release_input(self):
+        self.input_until = None
+        self.ui.set_notice(False)
+        self.ensure_grab()
+
+    def stop_input_op(self, request, job):
+        self.release_input()
+        return answer_of(True, executed=True)
+
+    def ensure_grab(self):
+        """Tastatur und Zeiger bei aktiver Sperre festhalten; der X-Server gibt beim Prozessende frei."""
+        want = "lock" if self.lock_until is not None else "input" if self.input_until is not None else None
+        if want == self.grab_kind:
+            return True
+        if self.grab_kind:
+            self.ui.ungrab()
+            self.grab_kind = None
+        if want is None or self.busy():
+            return want is None
+        if self.ui.grab(want):
+            self.grab_kind = want
+            return True
+        return False
+
+    def release_all(self):
+        self.lock_until = self.input_until = None
+        self.ui.set_lock(None)
+        self.ui.set_notice(False)
+        self.ensure_grab()
+
+    def message(self, request, job):
+        try:
+            text = clean_text(request.get("text"), MESSAGE_TEXT, empty=False)
+            sender = clean_text(request.get("sender", ""), MESSAGE_SENDER, multiline=False)
+            confirm = request.get("confirm", False)
+            if type(confirm) is not bool:
+                raise ValueError("confirm ungültig")
+        except ValueError as error:
+            return answer_of(False, error, "invalid", False)
+        self.close_message(job)
+        while len(self.messages) >= MAX_MESSAGES:
+            self.close_message(next(iter(self.messages)))
+        try:
+            handle = self.ui.show_message(sender or "Lehrkraft", text, confirm, lambda: self.acknowledged(job))
+        except Exception as error:
+            log(f"Nachricht: {type(error).__name__}")
+            return answer_of(False, "Nachricht nicht möglich", "failed", False)
+        self.messages[job] = (handle, self.clock() + (CONFIRM_SECONDS if confirm else SHOW_SECONDS))
+        self.add_event(job, "shown")
+        return answer_of(True, executed=True, running=confirm)
+
+    def acknowledged(self, job):
+        if job in self.messages:
+            self.close_message(job)
+            self.add_event(job, "acknowledged")
+
+    def close_message(self, job):
+        entry = self.messages.pop(job, None)
+        if entry:
+            try:
+                entry[0].close()
+            except Exception as error:
+                log(f"Nachricht schließen: {type(error).__name__}")
+
+    def launch(self, request, job):
+        app = request.get("app")
+        if not isinstance(app, str) or not APP_PATTERN.fullmatch(app):
+            return answer_of(False, "Programm-ID ungültig", "invalid", False)
+        command = self.catalog().get(app)
+        path = self.which(command[0]) if command else None
+        if not path:
+            return answer_of(False, "Programm nicht verfügbar", "not-available", False)
+        return self.spawn_detached([path, *command[1:]])
+
+    def open_url(self, request, job):
+        try:
+            url = clean_url(request.get("url"))
+        except ValueError as error:
+            return answer_of(False, error, "invalid", False)
+        opener = self.which("xdg-open")
+        if not opener:
+            return answer_of(False, "xdg-open fehlt", "not-available", False)
+        return self.spawn_detached([opener, url])
+
+    def spawn_detached(self, argv):
+        """Ohne Shell, ohne eigene Eingabe und Ausgabe; "gestartet" heißt: der Prozess wurde erzeugt."""
+        env = {k: v for k, v in self.environ.items() if not k.startswith("PYTHON")}
+        if not env.get("DISPLAY"):
+            return answer_of(False, "Keine grafische Sitzung", "no-session", False)
+        try:
+            child = self.spawn(argv, shell=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True, env=env)
+        except (OSError, ValueError):
+            return answer_of(False, "Start fehlgeschlagen", "failed", False)
+        self.children = [c for c in self.children if c.poll() is None][-16:] + [child]
+        return answer_of(True, executed=True)
+
+    # Zeitschaltuhr, jede Sekunde im Hauptthread
+
+    def emergency_state(self):
+        """Die Notfalldatei zählt nur als normale Datei von root; Inode und Zeit ändern sich bei jedem Anlegen."""
+        try:
+            info = os.lstat(self.emergency)
+        except OSError:
+            return None
+        return (info.st_ino, info.st_mtime_ns) if stat.S_ISREG(info.st_mode) and info.st_uid == 0 else None
+
+    def tick(self):
+        try:
+            now, state = self.clock(), self.emergency_state()
+            if state is not None and state != self.seen:
+                log("Notfallfreigabe: alle Sperren aufgehoben")
+                self.release_all()
+            self.seen = state
+            if self.lock_until is not None and now >= self.lock_until:
+                self.release_lock()
+            if self.input_until is not None and now >= self.input_until:
+                self.release_input()
+            for job, (handle, deadline) in list(self.messages.items()):
+                if now >= deadline:
+                    self.close_message(job)
+            self.ensure_grab()
+            self.children = [c for c in self.children if c.poll() is None]
+            self.ui.refresh()
+        except Exception as error:
+            log(f"Unterrichtsaktionen: {type(error).__name__}")
+        return True
+
+    def shutdown(self):
+        """Beim Beenden alles loslassen; fällt das aus, gibt der X-Server beim Prozessende ohnehin frei."""
+        for job in list(self.messages):
+            self.close_message(job)
+        self.release_all()
+
+
+class ClassroomUI:
+    """GTK-Schicht der Unterrichtsaktionen; nur im Hauptthread. Texte gehen nur über set_text (kein Markup)."""
+
+    def __init__(self, Gtk, Gdk):
+        self.Gtk, self.Gdk = Gtk, Gdk
+        self.text, self.locks, self.notice, self.messages = None, {}, None, []
+
+    def monitors(self):
+        display = self.Gdk.Display.get_default()
+        shapes = []
+        for index in range(display.get_n_monitors()):
+            area = display.get_monitor(index).get_geometry()
+            shapes.append((area.x, area.y, area.width, area.height))
+        return shapes or [(0, 0, 1024, 768)]
+
+    def style(self, widget, css):
+        provider = self.Gtk.CssProvider()
+        provider.load_from_data(css.encode())
+        widget.get_style_context().add_provider(provider, self.Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+    def label(self, text, css=""):
+        label = self.Gtk.Label()
+        label.set_use_markup(False)
+        label.set_use_underline(False)
+        label.set_line_wrap(True)
+        label.set_selectable(False)
+        label.set_text(text)
+        if css:
+            self.style(label, css)
+        return label
+
+    def set_lock(self, text):
+        """Ein randloses Fenster je Monitor; None entfernt alle."""
+        self.text = text
+        wanted = set(self.monitors()) if text is not None else set()
+        for shape in [s for s in self.locks if s not in wanted]:
+            self.locks.pop(shape)[0].destroy()
+        for shape in wanted:
+            if shape not in self.locks:
+                self.locks[shape] = self.lock_window(shape)
+            self.locks[shape][1].set_text(text)
+
+    def lock_window(self, shape):
+        Gtk = self.Gtk
+        x, y, width, height = shape
+        window = Gtk.Window(type=Gtk.WindowType.POPUP)
+        window.set_size_request(width, height)
+        window.move(x, y)
+        window.set_keep_above(True)
+        self.style(window, "window { background: #101820; }")
+        size = max(14, min(32, height // 22))  # kleine Bildschirme: kleinere Schrift
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin=max(12, width // 20))
+        box.set_valign(Gtk.Align.CENTER)
+        box.set_halign(Gtk.Align.CENTER)
+        title = self.label("Unterrichtssperre", f"label {{ color: #ffffff; font-size: {size + 8}px; font-weight: bold; }}")
+        body = self.label("", f"label {{ color: #e8eef4; font-size: {size}px; }}")
+        body.set_justify(Gtk.Justification.CENTER)
+        body.set_max_width_chars(max(20, width // (size + 2)))
+        box.add(title)
+        box.add(body)
+        window.add(box)
+        window.show_all()
+        return window, body
+
+    def set_notice(self, on):
+        Gtk = self.Gtk
+        if on and not self.notice:
+            self.notice = Gtk.Window(type=Gtk.WindowType.POPUP)
+            self.notice.add(self.label("● Maus und Tastatur sind gesperrt", "label { color: #ffffff; font-weight: bold; margin: 8px; }"))
+            self.style(self.notice, "window { background: #b00020; }")
+            self.notice.set_keep_above(True)
+            self.notice.move(12, 108)  # unter den Hinweisen zu Ansicht und Steuerung
+            self.notice.show_all()
+        elif not on and self.notice:
+            self.notice.destroy()
+            self.notice = None
+
+    def grab(self, kind):
+        """Tastatur und Zeiger an ein sichtbares eigenes Fenster binden; Ereignisse eigener Fenster (Nachricht) bleiben."""
+        window = next(iter(self.locks.values()))[0] if kind == "lock" and self.locks else self.notice
+        surface = window.get_window() if window else None
+        if surface is None:
+            return False
+        try:
+            display = surface.get_display()
+            display.sync()
+            seat = display.get_default_seat()
+            try:
+                status = seat.grab(surface, self.Gdk.SeatCapabilities.ALL, True, None, None, None, None)
+            except TypeError:
+                status = seat.grab(surface, self.Gdk.SeatCapabilities.ALL, True, None, None, None)
+            return status == self.Gdk.GrabStatus.SUCCESS
+        except Exception as error:
+            log(f"Eingabe-Grab: {type(error).__name__}")
+            return False
+
+    def ungrab(self):
+        try:
+            self.Gdk.Display.get_default().get_default_seat().ungrab()
+        except Exception as error:
+            log(f"Eingabe-Grab lösen: {type(error).__name__}")
+
+    def show_message(self, sender, text, confirm, acknowledged):
+        Gtk = self.Gtk
+        x, y, width, height = self.monitors()[0]
+        window = Gtk.Window(type=Gtk.WindowType.POPUP)
+        window.set_keep_above(True)
+        window.set_size_request(min(560, max(240, width - 40)), -1)
+        self.style(window, "window { background: #ffffff; border: 3px solid #1f5fbf; }")
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=16)
+        box.add(self.label(f"Nachricht von {sender}", "label { font-weight: bold; color: #1f5fbf; }"))
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        scroll.set_max_content_height(max(80, height * 6 // 10))  # kleine Bildschirme: Text scrollt
+        scroll.set_propagate_natural_height(True)
+        scroll.add(self.label(text, "label { color: #111111; }"))
+        box.add(scroll)
+        button = Gtk.Button.new_with_label("Gelesen" if confirm else "Schließen")
+        button.connect("clicked", lambda *args: acknowledged() if confirm else handle.close())
+        box.add(button)
+        window.add(box)
+        window.move(x + max(0, (width - min(560, max(240, width - 40))) // 2), y + max(20, height // 6))
+        window.show_all()
+        handle = SimpleNamespace(window=window, close=lambda: self.close_message(window))
+        self.messages.append(window)
+        return handle
+
+    def close_message(self, window):
+        if window in self.messages:
+            self.messages.remove(window)
+            window.destroy()
+
+    def refresh(self):
+        """Monitore können kommen und gehen; Fenster liegen in der Reihenfolge Sperre, Hinweis, Nachricht oben."""
+        if self.text is not None:
+            self.set_lock(self.text)
+        windows = [w for w, _ in self.locks.values()] + ([self.notice] if self.notice else []) + self.messages
+        for window in windows:
+            surface = window.get_window()
+            if surface is not None:
+                surface.raise_()
+
+
 def handle(request, streams):
     if request.get("op") == "start":
         session = str(request.get("session"))
@@ -798,11 +1312,22 @@ def handle(request, streams):
             return {"session": session, "ok": True, "answer": streams.start(session, str(request.get("offer")), mode)}
         except Exception as error:  # Jede Ursache soll bei der Lehrkraft ankommen.
             print("Live-Ansicht fehlgeschlagen:", error, file=sys.stderr, flush=True)
-            return {"session": session, "ok": False, "error": str(error)[:300]}
+            answer = {"session": session, "ok": False, "error": str(error)[:300]}
+            if isinstance(error, Busy):
+                answer["code"] = "busy"
+            return answer
+    classroom = getattr(streams, "classroom", None)
     if request.get("op") == "sync":
         streams.keep(set(request.get("sessions") or []))
-        return {"ok": True, "streams": streams.ids(), "preview": True,
-                "control": getattr(streams, "remote", None) is not None}
+        answer = {"ok": True, "streams": streams.ids(), "preview": True,
+                  "control": getattr(streams, "remote", None) is not None}
+        # Zustand für die Meldung des Agenten und die Fähigkeiten, die dieser Prozess wirklich erfüllt.
+        answer.update(classroom.sync() if classroom else {"report": minimal_report(), "events": [], "capabilities": []})
+        return answer
+    if request.get("op") in CLASSROOM_OPS:
+        if not classroom:
+            return answer_of(False, "Aktion nicht verfügbar", "unsupported", False)
+        return classroom.perform(request)
     return {"ok": False, "error": "Aktion nicht erlaubt"}
 
 
@@ -897,6 +1422,14 @@ def remote_control(gi, Gtk, streams, post):
     return remote
 
 
+def build_classroom(gi, Gtk, streams, post, environ=os.environ):
+    """Unterrichtsaktionen verdrahten. Ohne Gdk (kein Anzeigeserver) gibt es sie nicht; Ansehen geht auch ohne."""
+    from gi.repository import Gdk
+    ui = ClassroomUI(Gtk, Gdk)
+    return Classroom(ui, post, busy=lambda: bool(streams.of_mode("steuern")), environ=environ,
+                     x11=environ.get("XDG_SESSION_TYPE") == "x11")
+
+
 def supervise(command, popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep):
     """Startet nach einem Absturz neu: Erst der Nachfolger gibt hängende Tasten frei (Remote.startup)."""
     child, stopping, failures = None, False, []
@@ -957,8 +1490,16 @@ def main():
     except Exception as error:  # Ansehen geht auch ohne.
         log(f"Fernsteuerung nicht verfügbar: {error}")
 
+    try:
+        streams.classroom = build_classroom(gi, Gtk, streams, post)
+        GLib.timeout_add(1000, streams.classroom.tick)
+    except Exception as error:
+        log(f"Unterrichtsaktionen nicht verfügbar: {error}")
+
     def quit_():
         streams.keep(set())  # lässt alles los, bevor der Prozess endet
+        if streams.classroom:
+            streams.classroom.shutdown()
         Gtk.main_quit()
         return False
     try:

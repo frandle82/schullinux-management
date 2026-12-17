@@ -8,13 +8,13 @@ from http import cookies
 from pathlib import Path
 from socketserver import ThreadingMixIn
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
 import agent_server
 
-VERSION="0.11.1"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.12.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None),
@@ -69,6 +69,7 @@ def init_db():
  DATA.mkdir(parents=True,exist_ok=True)
  with con() as c:
   migrate(c)
+  agent_server.recover(c)
   c.execute("UPDATE maintenance_runs SET status='interrupted',finished_at=? WHERE status='running'",(int(time.time()),))
   pw=os.getenv("SCHULLINUX_INITIAL_PASSWORD")
   if pw and not c.execute("SELECT 1 FROM users").fetchone(): c.execute("INSERT INTO users(username,password,role,created_at) VALUES(?,?,?,?)",("admin",password_hash(pw),"administrator",now()))
@@ -725,6 +726,130 @@ def start_live(env,start,u,device_id,offer,mode):
   agent_server.notify()
   return respond(start,"504 Gateway Timeout",{"error":error or "Der Client hat nicht rechtzeitig geantwortet"})
  return respond(start,"201 Created",{"id":session,"answer":answer,"renew_after":agent_server.renew_after(mode)})
+JOB_MAP={"sperren":"screen-lock","entsperren":"screen-unlock","eingaben_sperren":"input-lock","eingaben_entsperren":"input-unlock","nachricht":"message","programm":"launch","webseite":"open-url","abmelden":"logout","neustarten":"reboot","herunterfahren":"shutdown","benutzerinfo":"user-info"}
+POWER_ACTIONS=("abmelden","neustarten","herunterfahren")
+ACTION_RATE,ACTION_RATE_LOCK,ACTION_RATE_LIMIT,ACTION_RATE_WINDOW={},threading.Lock(),30,60
+def rate_allowed(username):
+ """Höchstens ACTION_RATE_LIMIT auftragserzeugende Anfragen je Benutzer und Minute (nur im Speicher)."""
+ t=time.monotonic()
+ with ACTION_RATE_LOCK:
+  recent=[x for x in ACTION_RATE.get(username,[]) if x>t-ACTION_RATE_WINDOW]
+  if len(recent)>=ACTION_RATE_LIMIT:ACTION_RATE[username]=recent;return False
+  ACTION_RATE[username]=recent+[t];return True
+def job_text(value,limit,what="Text"):
+ if not isinstance(value,str) or not value.strip():raise ValueError(f"{what} fehlt")
+ value=value.strip()
+ if len(value)>limit:raise ValueError(f"{what} ist zu lang (höchstens {limit} Zeichen)")
+ if any(ord(ch)<32 and ch not in "\n\t" or ord(ch)==127 or unicodedata.category(ch) in ("Cf","Zl","Zp") for ch in value):raise ValueError(f"{what} enthält Steuerzeichen")
+ return value
+def job_seconds(d,default,limit):
+ value=d.get("seconds",default)
+ if type(value) is not int or not 10<=value<=limit:raise ValueError(f"Dauer ungültig (10 bis {limit} Sekunden)")
+ return value
+def clean_url(value):
+ """Nur http/https mit Host, ohne Leer- und Steuerzeichen, höchstens 2000 Zeichen. Gibt (URL, Hostname) zurück."""
+ if not isinstance(value,str) or not 0<len(value)<=2000 or any(ord(ch)<=32 or ord(ch)==127 or ch=="\\" or unicodedata.category(ch) in ("Cf","Zl","Zp") for ch in value):raise ValueError("Ungültige URL (nur http und https)")
+ try:parts=urlsplit(value);name=parts.hostname;parts.port
+ except ValueError:raise ValueError("Ungültige URL (nur http und https)")
+ if parts.scheme not in ("http","https") or not name or parts.username is not None or parts.password is not None:raise ValueError("Ungültige URL (nur http und https)")
+ return value,name
+def url_allowed(name):
+ return any(name==x or name.endswith("."+x) for x in internet_whitelist())
+def job_params(act,d,u):
+ if act=="sperren":return {"text":job_text(d.get("text") or "Der Bildschirm wurde von der Lehrkraft gesperrt.",500),"seconds":job_seconds(d,3600,14400)}
+ if act=="eingaben_sperren":return {"seconds":job_seconds(d,600,3600)}
+ if act=="nachricht":return {"text":job_text(d.get("text"),1000,"Nachricht"),"sender":u["username"][:80],"confirm":d.get("confirm_read") is True}
+ if act=="programm":return {"app":d["app"]}
+ if act=="webseite":return {"url":d["url"]}
+ return {}
+def veyon_payload(act,d):
+ return {**d,"application":d.get("app") or d.get("application") or ""} if act=="programm" else d
+def veyon_item(x,act,d):
+ try:veyon(x["host"],act,veyon_payload(act,d));return {"id":x["id"],"ok":True,"via":"veyon"}
+ except RuntimeError as e:return {"id":x["id"],"ok":False,"via":"veyon","error":str(e)}
+def rejected(x,code,message):return {"id":x["id"],"ok":False,"via":None,"status":"rejected","code":code,"error":message}
+def retry_via_veyon(u,d,act,ids):
+ job_id=d.get("retry_of")
+ if act not in FEATURES or not isinstance(job_id,str) or not re.fullmatch(r"[0-9a-f]{32}",job_id) or len(ids)!=1:raise ValueError("Wiederholung über Veyon: genau ein Gerät und ein Auftrag erforderlich")
+ devices=selected_devices(ids)
+ if not devices:raise ValueError("Gerät nicht gefunden oder deaktiviert")
+ with con() as c:
+  agent_server.sweep(c);row=c.execute("SELECT * FROM agent_jobs WHERE id=?",(job_id,)).fetchone()
+  if not row or (u["role"]!="administrator" and row["requested_by"]!=u["username"]) or row["device_id"]!=ids[0] or row["action"]!=JOB_MAP.get(act):raise ValueError("Auftrag nicht gefunden")
+  stored=agent_server.result_of(row)
+  if stored.get("veyon_retry") or not (row["status"] in ("expired","cancelled") or row["status"]=="failed" and stored.get("executed") is False):raise ValueError("Der Auftrag darf nicht über Veyon wiederholt werden (nur nach 'nichts ausgeführt', Ablauf oder Abbruch, und nur einmal)")
+  stored_params=json.loads(row["params"] or "{}")
+  blocked=guard_devices(c,act,d,devices,stored_params.get("url"))
+  if blocked:raise PermissionError(next(iter(blocked.values()))[1])
+  stored["veyon_retry"]=True
+  if not c.execute("UPDATE agent_jobs SET result=? WHERE id=? AND result=?",(json.dumps(stored),job_id,row["result"])).rowcount:raise ValueError("Der Auftrag wird bereits wiederholt")
+ item={**veyon_item(devices[0],act,{**stored_params,"action":act}),"job":job_id};audit(u,act,ids,[item]);return "200 OK",{"batch":None,"results":[item]}
+def guard_devices(c,act,d,devices,url=None):
+ """Prüfung laufender Prüfungen und Internetsperre, unabhängig von Betriebsart und Übertragungsweg."""
+ rejects={};exam=set()
+ if act in POWER_ACTIONS and d.get("force_exam") is not True:
+  for r in c.execute("SELECT devices FROM exams WHERE status='running'"):exam|=set(json.loads(r["devices"]))
+ locked=set()
+ if act=="webseite" and url and not url_allowed(clean_url(url)[1]):locked={r[0] for r in c.execute("SELECT device_id FROM internet_lock_states WHERE locked=1")}
+ for x in devices:
+  if x["id"] in exam:rejects[x["id"]]=("exam","Das Gerät gehört zu einer laufenden Prüfung")
+  elif x["id"] in locked:rejects[x["id"]]=("internet-locked","Das Gerät hat eine aktive Internetsperre; die Domain ist nicht freigegeben")
+ return rejects
+def app_catalog(admin):
+ with con() as c:rows=[{"id":r["id"],"name":r["name"],"enabled":bool(r["enabled"])} for r in c.execute("SELECT * FROM app_catalog ORDER BY name,id")]
+ return rows if admin else [x for x in rows if x["enabled"]]
+def run_action(u,d):
+ """POST /api/action: (HTTP-Status, Antwort). Betriebsart und Rückfall: docs/AGENT_JOBS.md."""
+ act=d.get("action")
+ if act not in FEATURES and act!="benutzerinfo":raise ValueError("Aktion oder Geräteauswahl ungültig")
+ ids=device_ids(d.get("device_ids"));admin=u["role"]=="administrator"
+ with con() as c:mode=agent_server.control_mode(c)
+ modern=mode!="legacy"
+ if act=="benutzerinfo" and not modern:raise ValueError("Aktion in der Betriebsart legacy nicht verfügbar")
+ if act in ("abmelden","herunterfahren","neustarten") and d.get("confirm") is not True:raise ValueError("Bestätigung erforderlich")
+ if act in ("herunterfahren","neustarten") and not admin:raise PermissionError("Diese Aktion ist Administratoren vorbehalten")
+ if act in POWER_ACTIONS and d.get("force_exam") is True and not admin:raise PermissionError("Prüfungen übergehen dürfen nur Administratoren")
+ if act=="webseite":
+  url=d.get("url","")
+  if not isinstance(url,str) or not re.match(r"^https?://",url):raise ValueError("Nur HTTP(S)-URLs sind erlaubt")
+  host_name=clean_url(url)[1] if modern else None
+ app_id=d.get("app") if act=="programm" else None
+ if act=="programm":
+  if app_id is not None:
+   if not isinstance(app_id,str) or not agent_server.APP_ID.fullmatch(app_id) or "application" in d:raise ValueError("Ungültige Programm-ID")
+   with con() as c:
+    if not c.execute("SELECT 1 FROM app_catalog WHERE id=? AND enabled=1",(app_id,)).fetchone():raise ValueError("Programm ist nicht im Katalog freigegeben")
+  elif modern:raise ValueError("Programm-ID erforderlich (Katalog)")
+  elif not isinstance(d.get("application",""),str) or not re.match(r"^[\w .:/\\-]{1,250}$",d.get("application","")):raise ValueError("Ungültiger Programmaufruf")
+ if d.get("via")=="veyon":return retry_via_veyon(u,d,act,ids)
+ if d.get("via") is not None:raise ValueError("Ungültiger Übertragungsweg")
+ with con() as c:
+  devices=[dict(x) for x in c.execute("SELECT * FROM devices WHERE id IN (%s) AND enabled=1 ORDER BY id"%",".join("?"*len(ids)),ids)]
+  able=set();rejects=guard_devices(c,act,d,devices,d.get("url") if act=="webseite" else None)
+  if modern:
+   capability=agent_server.JOB_ACTIONS[JOB_MAP[act]][0]
+   if agent_server.config() and not (act=="programm" and app_id is None):able=agent_server.reachable(c,capability)
+   for x in devices:
+    if x["id"] in rejects:pass
+    elif x["id"] not in able and (mode=="agent-only" or act=="benutzerinfo"):rejects[x["id"]]=("agent-unsupported","Der Agent dieses Geräts ist nicht verbunden oder unterstützt diese Aktion nicht")
+ targets=[x for x in devices if x["id"] in able and x["id"] not in rejects];fallback=[x for x in devices if x["id"] not in able and x["id"] not in rejects]
+ items={x["id"]:rejected(x,*rejects[x["id"]]) for x in devices if x["id"] in rejects}
+ batch=None
+ if targets:
+  params=job_params(act,d,u)
+  if not rate_allowed(u["username"]):return "429 Too Many Requests",{"error":f"Höchstens {ACTION_RATE_LIMIT} Anfragen je Minute; bitte kurz warten"}
+  batch=uuid.uuid4().hex;name_=JOB_MAP[act];created=0
+  with con() as c:
+   c.execute("BEGIN IMMEDIATE");agent_server.sweep(c)
+   for x in targets:
+    try:job=agent_server.create_job(c,u["username"],batch,x["id"],name_,params);items[x["id"]]={"id":x["id"],"ok":None,"via":"agent","job":job,"status":"pending"};created+=1
+    except agent_server.JobRefused as e:items[x["id"]]={"id":x["id"],"ok":False,"via":"agent","status":"rejected","code":e.code,"error":str(e)}
+  if not created:batch=None
+  else:agent_server.notify()
+ if fallback:
+  with ThreadPoolExecutor(max_workers=16) as pool:items.update({r["id"]:r for r in pool.map(lambda x:veyon_item(x,act,d),fallback)})
+ results=[items[x["id"]] for x in devices]
+ audit(u,act,ids,results);return "200 OK",{"batch":batch,"results":results}
 def api(env,start):
  path=env["PATH_INFO"]; method=env["REQUEST_METHOD"]
  if path=="/api/health":return respond(start,"200 OK",{"status":"ok","version":VERSION})
@@ -783,6 +908,16 @@ def api(env,start):
   u=protect_read(env)
   with con() as c:agents=agent_server.list_agents(c,u["role"]=="administrator")
   return respond(start,"200 OK",{"enabled":bool(agent_server.config()),"agents":agents})
+ if path=="/api/jobs" and method=="GET":
+  u=protect_read(env);batch=(parse_qs(env.get("QUERY_STRING","")).get("batch") or [""])[0]
+  if batch and not re.fullmatch(r"[0-9a-f]{32}",batch):raise ValueError("Ungültige Stapel-ID")
+  with con() as c:return respond(start,"200 OK",agent_server.list_jobs(c,u["username"],u["role"]=="administrator",batch or None))
+ if path=="/api/control-mode" and method=="GET":
+  protect_read(env)
+  with con() as c:mode=agent_server.control_mode(c)
+  return respond(start,"200 OK",{"mode":mode,"modes":list(agent_server.CONTROL_MODES),"agent_enabled":bool(agent_server.config())})
+ if path=="/api/app-catalog" and method=="GET":
+  u=protect_read(env);return respond(start,"200 OK",{"apps":app_catalog(u["role"]=="administrator")})
  if path=="/api/device-selection" and method=="GET":
   u=protect_read(env)
   return respond(start,"200 OK",{"device_ids":stored_selection(u["id"])})
@@ -899,6 +1034,33 @@ def api(env,start):
    known={r[0] for r in c.execute("SELECT id FROM devices")};ids=[x for x in dict.fromkeys(ids) if x in known]
    c.execute("INSERT OR REPLACE INTO device_selection VALUES(?,?,?)",(u["id"],json.dumps(ids),int(time.time())))
   return respond(start,"200 OK",{"device_ids":ids})
+ if path=="/api/control-mode" and method=="PUT":
+  u=protect(env,True);mode=d.get("mode")
+  if mode not in agent_server.CONTROL_MODES:raise ValueError("Betriebsart ungültig")
+  with con() as c:agent_server.set_setting(c,"control_mode",mode,u["username"])
+  audit(u,"betriebsart",[],{"mode":mode});return respond(start,"200 OK",{"mode":mode,"modes":list(agent_server.CONTROL_MODES),"agent_enabled":bool(agent_server.config())})
+ if path=="/api/app-catalog" and method=="PUT":
+  u=protect(env,True);apps=d.get("apps")
+  if not isinstance(apps,list) or not 0<len(apps)<=100:raise ValueError("Programmliste ungültig")
+  clean=[]
+  for x in apps:
+   if not isinstance(x,dict) or not isinstance(x.get("id"),str) or not agent_server.APP_ID.fullmatch(x["id"]) or type(x.get("enabled")) is not bool:raise ValueError("Programmeintrag ungültig")
+   label=x.get("name",x["id"])
+   if not isinstance(label,str) or not re.fullmatch(r"[\w äöüÄÖÜß.()+/-]{1,60}",label.strip()):raise ValueError("Programmname ungültig")
+   clean.append((x["id"],label.strip(),int(x["enabled"])))
+  with con() as c:
+   if c.execute("SELECT COUNT(*) FROM app_catalog WHERE id NOT IN (%s)"%",".join("?"*len(clean)),[x[0] for x in clean]).fetchone()[0]+len({x[0] for x in clean})>100:raise ValueError("Höchstens 100 Programme")
+   c.executemany("INSERT INTO app_catalog(id,name,enabled) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,enabled=excluded.enabled",clean)
+  audit(u,"programmkatalog",[],{"apps":[{"id":x[0],"enabled":bool(x[2])} for x in clean]});return respond(start,"200 OK",{"apps":app_catalog(True)})
+ m=re.fullmatch(r"/api/jobs/([0-9a-f]{32})/cancel",path)
+ if m and method=="POST":
+  u=protect(env)
+  with con() as c:
+   outcome=agent_server.cancel_job(c,m.group(1),u["username"],u["role"]=="administrator")
+   row=c.execute("SELECT device_id FROM agent_jobs WHERE id=?",(m.group(1),)).fetchone()
+  if outcome is None:return respond(start,"404 Not Found",{"error":"Auftrag nicht gefunden"})
+  if not outcome:raise ValueError("Nur wartende Aufträge können verworfen werden")
+  audit(u,"auftrag_abbrechen",[row["device_id"]],{"job":m.group(1)});return respond(start,"200 OK",{"ok":True,"status":"cancelled"})
  if path in ("/api/agents/tokens","/api/agents/revoke") and method=="POST":
   u=protect(env,True);ids=device_ids([d.get("device_id")])
   if path.endswith("revoke"):
@@ -939,7 +1101,7 @@ def api(env,start):
       old=c.execute("SELECT mac FROM devices WHERE id=?",(rid,)).fetchone();mac=old[0] if old else None
      n=c.execute("UPDATE devices SET name=?,host=?,room_id=?,enabled=?,mac=? WHERE id=?",(name(d.get("name","")),host(d.get("host","")),room,1 if d.get("enabled",True) else 0,mac,rid)).rowcount
      # Deaktiviert: Ansichten sofort beenden und protokollieren.
-     if not d.get("enabled",True):agent_server.live_end(c,"device_id=?",(rid,));agent_server.notify()
+     if not d.get("enabled",True):agent_server.live_end(c,"device_id=?",(rid,));agent_server.cancel_device_jobs(c,rid,"device-disabled");agent_server.notify()
     else:
      n=c.execute("DELETE FROM devices WHERE id=?",(rid,)).rowcount
      forget_device(c,rid)
@@ -950,7 +1112,7 @@ def api(env,start):
      if method=="DELETE":
       if rid==u["id"]:raise ValueError("Das eigene Konto kann nicht gelöscht werden")
       if target["role"]=="administrator" and admins<2:raise ValueError("Der letzte Administrator kann nicht gelöscht werden")
-      c.execute("DELETE FROM sessions WHERE user_id=?",(rid,));c.execute("DELETE FROM device_selection WHERE user_id=?",(rid,));c.execute("DELETE FROM users WHERE id=?",(rid,));revoked=target["username"]
+      c.execute("DELETE FROM sessions WHERE user_id=?",(rid,));c.execute("DELETE FROM device_selection WHERE user_id=?",(rid,));c.execute("DELETE FROM users WHERE id=?",(rid,));agent_server.cancel_user_jobs(c,target["username"]);revoked=target["username"]
      else:
       role=d.get("role",target["role"])
       if role not in ("lehrkraft","administrator"):raise ValueError("Rolle ungültig")
@@ -1133,19 +1295,7 @@ def api(env,start):
   audit(u,"benutzer_abfrage",ids,{"devices":len(results),"errors":sum(1 for x in results if not x["ok"])})
   return respond(start,"200 OK",{"results":results})
  if path=="/api/action" and method=="POST":
-  u=protect(env); act=d.get("action")
-  if act not in FEATURES:raise ValueError("Aktion oder Geräteauswahl ungültig")
-  ids=device_ids(d.get("device_ids"))
-  if act=="abmelden" and d.get("confirm") is not True:raise ValueError("Bestätigung erforderlich")
-  if act in ("herunterfahren","neustarten") and u["role"]!="administrator":raise PermissionError("Diese Aktion ist Administratoren vorbehalten")
-  if act=="webseite" and not re.match(r"^https?://",d.get("url","")):raise ValueError("Nur HTTP(S)-URLs sind erlaubt")
-  if act=="programm" and not re.match(r"^[\w .:/\\-]{1,250}$",d.get("application","")):raise ValueError("Ungültiger Programmaufruf")
-  with con() as c: devices=[dict(x) for x in c.execute("SELECT * FROM devices WHERE id IN (%s) AND enabled=1"%",".join("?"*len(ids)),ids)]
-  def one(x):
-   try:veyon(x["host"],act,d);return {"id":x["id"],"ok":True}
-   except RuntimeError as e:return {"id":x["id"],"ok":False,"error":str(e)}
-  with ThreadPoolExecutor(max_workers=16) as pool:result=list(pool.map(one,devices))
-  audit(u,act,ids,result);return respond(start,"200 OK",{"results":result})
+  status,payload=run_action(protect(env),d);return respond(start,status,payload)
  m=re.fullmatch(r"/api/devices/(\d+)/screen",path)
  if m and method=="GET":
   protect(env)
