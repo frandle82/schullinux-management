@@ -16,7 +16,7 @@ class AppTest(unittest.TestCase):
   try: payload=json.loads(out)
   except (json.JSONDecodeError,UnicodeDecodeError): payload=out
   return result[0],dict(result[1]),payload
- def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.9.1')
+ def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.9.2')
  def test_static_mime_and_csp(self):
   status,h,_=self.call('/'); self.assertEqual(status,'200 OK'); self.assertIn("style-src 'self'",h['Content-Security-Policy'])
   status,h,_=self.call('/static/style.css'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'text/css; charset=utf-8');self.assertEqual(h['X-Content-Type-Options'],'nosniff')
@@ -96,6 +96,76 @@ class AppTest(unittest.TestCase):
    self.assertEqual(status,'200 OK');self.assertEqual(headers['Content-Type'],'application/zip')
    with zipfile.ZipFile(io.BytesIO(data)) as archive:self.assertEqual(archive.read('Test-PC-99/abgabe-test.txt'),b'eingesammelt')
   finally: app.sftp=original
+  self.assertEqual((result['results'][0]['skipped'],result['results'][0]['ok']),([],True))
+ def collect(self,devices,listing,get=None):
+  """Einsammeln mit sftp-Attrappe; devices: {id: (Name, Host)}."""
+  from unittest.mock import patch
+  with app.con() as c:
+   for i,(n,h) in devices.items():c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(?,?,?,1)",(i,n,h))
+  head=self.admin_session()
+  def fake(host,commands):
+   words=shlex.split(commands[0])
+   if words[0]=='ls':return listing
+   if get:get(words[1])
+   Path(words[2]).write_text(words[1]);return ''
+  with patch.object(app,'sftp',fake):
+   status,_,result=self.call('/api/files/collect','POST',{'device_ids':list(devices)},head)
+   self.assertEqual(status,'200 OK',result)
+  data=self.call(result['download'],headers=head)[2]
+  with zipfile.ZipFile(io.BytesIO(data)) as z:return result['results'],{n:z.read(n).decode() for n in z.namelist()}
+ def test_collect_unicode_names_and_reports_skipped(self):
+  import unicodedata
+  good=['Übung (1)+2, ß.txt',unicodedata.normalize('NFD','Lösung.odt'),'frueher-20261216-101500_Aufsatz.txt',' rand.txt ','ü'*120]
+  bad=['a*.txt','frage?.txt','x[1].txt',"o'hara.txt",'a"b.txt','a\\b.txt','semi;kolon','x'*121,'bell\x07.txt','kaputt\ufffd']
+  results,files=self.collect({701:('PC-701','pc701')},'sftp> ls -1 abgabe\n'+''.join(f'abgabe/{x}\n' for x in good+bad)+'\n')
+  self.assertEqual(sorted(results[0]['files']),sorted(good))
+  self.assertEqual(results[0]['skipped'],[x.replace('\x07','?') for x in bad])
+  self.assertTrue(results[0]['ok'])
+  self.assertEqual(files,{f'PC-701-701/{x}':'abgabe/'+x for x in good})
+ def test_collect_keeps_other_files_when_one_fails(self):
+  def get(remote):
+   if remote.endswith('b.txt'):raise RuntimeError('Permission denied')
+  results,files=self.collect({702:('PC-702','pc702')},'abgabe/a.txt\nabgabe/b.txt\nabgabe/c.txt\n',get)
+  self.assertEqual((results[0]['ok'],results[0]['files']),(False,['a.txt','c.txt']))
+  self.assertIn('b.txt: Permission denied',results[0]['error'])
+  self.assertEqual(sorted(files),['PC-702-702/a.txt','PC-702-702/c.txt'])
+ def test_collect_stops_when_connection_is_lost(self):
+  tried=[]
+  def get(remote):
+   tried.append(remote)
+   if remote.endswith('b.txt'):raise app.SftpLost('Connection closed')
+  results,files=self.collect({703:('PC-703','pc703')},'abgabe/a.txt\nabgabe/b.txt\nabgabe/c.txt\n',get)
+  self.assertEqual((len(tried),results[0]['files'],list(files)),(2,['a.txt'],['PC-703-703/a.txt']))
+  self.assertIn('2 Datei(en)',results[0]['error'])
+ def test_collect_survives_any_device_name(self):
+  names={704:('Raum 1/PC (Müller)','pc704'),705:('..','pc705'),706:('a:b*?','pc706')}
+  results,files=self.collect(names,'abgabe/a.txt\n')
+  self.assertTrue(all(r['ok'] for r in results))
+  self.assertEqual(sorted(files),['Geraet-705/a.txt','Raum 1_PC (Müller)-704/a.txt','a_b__-706/a.txt'])
+ def test_collect_zip_failure_leaves_no_archive(self):
+  from unittest.mock import patch
+  with app.con() as c:
+   c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(707,'PC-707','pc707',1)")
+   before=c.execute("SELECT COUNT(*) FROM transfers").fetchone()[0]
+  head=self.admin_session();folder=app.DATA/'collections';folder.mkdir(parents=True,exist_ok=True);old=set(folder.iterdir())
+  def fake(host,commands):
+   words=shlex.split(commands[0])
+   if words[0]=='ls':return 'abgabe/a.txt\n'
+   Path(words[2]).write_text('a');return ''
+  with patch.object(app,'sftp',fake),patch.object(zipfile.ZipFile,'write',side_effect=OSError(28,'Platte voll')):
+   self.assertEqual(self.call('/api/files/collect','POST',{'device_ids':[707]},head)[0],'500 Internal Server Error')
+  self.assertEqual(set(folder.iterdir()),old)
+  self.assertEqual(app.con().execute("SELECT COUNT(*) FROM transfers").fetchone()[0],before)
+ def test_sftp_runs_with_utf8_locale(self):
+  from unittest.mock import patch
+  key=app.DATA/'key';key.write_text('k');seen={}
+  def run(args,**kwargs):
+   seen.update(kwargs['env']);return type('Done',(),{'returncode':seen.get('code',0),'stdout':'abgabe/ü.txt\n'.encode(),'stderr':b'weg'})()
+  with patch.object(app,'transfer_config',lambda:{'identity_file':str(key),'known_hosts':str(key)}),patch.object(app.subprocess,'run',run),patch.dict(os.environ,{'LC_ALL':'C','SLMC_X':'1'}):
+   self.assertEqual(app.sftp('pc',['ls -1 abgabe']),'abgabe/ü.txt\n')
+   self.assertEqual((seen['LC_ALL'],seen['SLMC_X'],seen['PATH']),('C.UTF-8','1',os.environ['PATH']))
+  with patch.object(app,'transfer_config',lambda:{'identity_file':str(key),'known_hosts':str(key)}),patch.object(app.subprocess,'run',lambda *a,**k:type('D',(),{'returncode':255,'stdout':b'','stderr':b'weg'})()):
+   self.assertRaises(app.SftpLost,app.sftp,'pc',['ls'])
  def admin_session(self):
   _,h,login=self.call('/api/login','POST',{'username':'admin','password':'SicheresTestpasswort!'})
   return {'Cookie':h['Set-Cookie'],'X-CSRF-Token':login['csrf']}

@@ -19,6 +19,7 @@ Status: Einzelansicht umgesetzt, nur automatisch getestet (GStreamer als Attrapp
 - Sitzung endet bei Schließen, Abmeldung, Gerätewechsel, Verbindungsverlust und spätestens nach 10 Minuten.
 - Der Client zeigt sichtbar an, dass er beobachtet wird.
 - Fehler werden angezeigt, Wiederholung mit wachsendem Abstand.
+- Wiederverbindung: Bei „disconnected“ 5 s Schonfrist; vor jedem Neuaufbau wird die Sitzung geprüft (401/404 beendet endgültig). Einzelne Verlängerungsfehler werden toleriert, zwei in Folge beenden die Ansicht.
 - Die Schülersitzung kann ihren eigenen Sitzungs-Agenten beenden oder das Bild fälschen; die Lehrkraft sieht dann einen Fehler oder ein falsches Bild.
 - Bei aktiver Internetsperre muss das Netz des iPads in den Schulnetzen stehen, sonst blockiert sie den Bildstrom.
 - Praktisch: iPad-Safari, ein Client, danach 4 gleichzeitig; CPU-Last am Client messen.

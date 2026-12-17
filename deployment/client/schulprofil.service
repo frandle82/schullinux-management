@@ -1,8 +1,12 @@
 [Unit]
 Description=SchulLinux Profilruecksetzung
 After=local-fs.target
-Before=lightdm.service
+# Vor allem, was Schülerprozesse starten kann. Nur Reihenfolge: scheitert der Reset,
+# bleibt LightDM aus (Drop-in), die Anmeldung für die Administration aber möglich.
+Before=lightdm.service cron.service atd.service systemd-logind.service systemd-user-sessions.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/schulprofil boot
 RemainAfterExit=yes
+# Ein hängender Reset darf Anmeldungen nicht unbegrenzt aufhalten.
+TimeoutStartSec=15min

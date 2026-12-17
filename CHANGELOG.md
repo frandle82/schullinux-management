@@ -1,5 +1,14 @@
 # Änderungsprotokoll
 
+## v0.9.2 (unveröffentlicht)
+
+**Nur automatisch getestet.** Bestehende Clients brauchen `setup.sh profil`, den Transfer-Installer und den Agent-Installer erneut.
+
+- Profilreset: Schülerprozesse aus crontab, at oder linger werden vorher beendet und verhindert; Reihenfolge vor cron, atd und Anmeldungen; Zeitlimit 15 Minuten.
+- Nicht eingesammelte Abgaben werden vor dem Reset gesichert statt gelöscht (`schulprofil abgaben`, `schulprofil zurueckholen`), 14 Tage aufbewahrt, mit Mengengrenzen.
+- Einsammeln: Namen mit Umlauten, Klammern, `+` und `,` werden geholt; nicht holbare Dateien werden angezeigt; ein Einzelfehler verwirft die übrigen Dateien nicht mehr; Gerätenamen mit Umlauten brechen das ZIP nicht mehr ab.
+- Live-Ansicht: längere Frist am Agenten (0.3.1) und Server, Wiederverbindung nach Netzaussetzern, ein einzelner Verlängerungsfehler beendet die Ansicht nicht; Benutzerlöschung und Passwortänderung beenden Live-Sitzungen.
+
 ## v0.9.1
 
 **Nur für den Testserver.**

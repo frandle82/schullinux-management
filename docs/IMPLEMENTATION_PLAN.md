@@ -1,0 +1,54 @@
+# Implementierungsplan
+
+Verbindliche Übersicht über offene und erledigte Aufgaben ab v0.9.1. Status: `[ ]` offen, `[x]` umgesetzt und **automatisch** geprüft, `[P]` praktisch am Gerät bestätigt (nur durch einen Menschen, Protokoll in [PRAXISABNAHME.md](PRAXISABNAHME.md)). Ein `[x]` ist keine Abnahme.
+
+Je Phase ein lokaler Branch. Push, Tag, Release und Installation nur nach ausdrücklicher Freigabe.
+
+## Phase 1 – Stabilisierung und Datensicherheit (0.9.2)
+
+Branch `feat/v0.9.2-stabilisierung`, Ausgang `5dec567` (0.9.1).
+
+### Befunde aus der Quellcodeanalyse
+| Nr | Befund | Folge |
+| --- | --- | --- |
+| B1 | `profilctl reset` prüft nur `pgrep`, vor der Sperre; crontab, `at` und linger können Prozesse starten | Boot-Reset scheitert (LightDM startet nicht) oder Prozess läuft gegen die root-Schritte im Home; ein gerade laufender Abgleich (euid Schüler) lässt den Reset scheitern |
+| B2 | Reset löscht `~/Abgabe` und den Austauschordner `abgabe/` | Nicht eingesammelte Abgaben gehen verloren, auch die der letzten Minute und Unterordner |
+| B3 | Der Server verwirft Abgaben mit Umlauten, Klammern u. ä. im Namen ohne Rückmeldung | Lehrkraft hält die Abgabe für vollständig |
+| B4 | Ein Fehler bei einer Datei verwirft alle bereits geholten Dateien des Geräts | Lücken im ZIP |
+| L1 | Der Agent wartet 8 s auf den Sitzungs-Agenten, dessen Aushandlung bis etwa 12 s dauern darf | Verbindung wird getrennt, alle Bilder enden |
+| L2 | Ein einzelner Fehler beim Verlängern beendet die Ansicht | Abbruch bei kurzem WLAN-Aussetzer |
+| L3 | Zustand `disconnected` wird nicht behandelt; die Versuche zählen nach Erfolg weiter | Standbild oder Ende trotz wiederkehrendem Netz |
+| L4 | Löschen eines Benutzers und Passwortänderung beenden dessen Live-Sitzungen nicht (Abmelden tat es bereits) | Bild läuft bis zum Ablauf der Verlängerung |
+
+### Aufgaben
+- [x] **P1.1** Profilreset (B1): Sperre zuerst; crontab, `at`-Aufträge und linger entfernen und dauerhaft verweigern; Restprozesse beenden, bevor etwas geschrieben wird; Reset vor cron, atd und Anmeldungen. Manueller Reset bei angemeldetem Schüler weiterhin verweigert.
+- [x] **P1.2** Abgaben sichern (B2): vor dem Reset `~/Abgabe` und `abgabe/` nach `/var/lib/schulprofil/abgaben/<Zeit>/` (root, 0700) verschieben; scheitert das, wird nichts gelöscht. 14 Tage Aufbewahrung, Löschung protokolliert (Entscheidung Andreas, 2026-12-16). Befehl zum Auflisten und Zurückholen in den Austauschordner.
+- [x] **P1.3** Einsammeln (B3, B4): Unicode-Namen zulassen, nicht holbare Namen je Gerät melden, Teilergebnisse ins ZIP.
+- [x] **P1.4** Liveansicht stabilisieren (L1–L4).
+- [x] **P1.5** SFTP-Synchronisation unabhängig prüfen; Befunde beheben.
+- [x] **P1.6** Regressionstests; Sicherheits- und QA-Prüfung.
+- [x] **P1.7** Abnahmekriterien, Status, Roadmap, Handover, Änderungsprotokoll, Version 0.9.2.
+
+### Prüfergebnis
+Unabhängige Sicherheits- und QA-Prüfung: kein kritischer oder hoher Befund; die mittleren (volle Platte, hängender Boot-Reset, hängendes Einsammeln, Dateisystemprüfung, Upgrade-Anleitung) sind behoben. Offene niedrige Punkte in CURRENT_STATE.md. Ablauf der Abnahme: PRAXISABNAHME.md, Abschnitt P1 (noch offen).
+
+### Abnahmekriterien (praktisch)
+- Schüler mit `crontab` (@reboot), `at`-Auftrag und linger: Neustart → LightDM erscheint, kein Schülerprozess, Profil zurückgesetzt.
+- Datei in `~/Abgabe` (auch mit Umlaut, in Unterordner), sofort Neustart → Datei in der Sicherung, nach `zurueckholen` im Dashboard einsammelbar; der nächste Schüler sieht sie nicht.
+- Sicherung nicht möglich (Platte voll) → Home bleibt unverändert, Meldung im Journal.
+- Liveansicht 10 min am iPad; WLAN 10 s aus → Bild kommt ohne Neuöffnen wieder; Abmelden beendet Hinweis am Client binnen 5 s.
+
+## Phase 2 – Live-Dashboard (0.10.0)
+- [ ] P2.1 Vertrag: Modus `vorschau` neben `ansehen`, Fähigkeit `preview`, Grenzen je Lehrkraft und Gerät.
+- [ ] P2.2 Sitzungs-Agent: sparsames Profil, adaptive Auflösung und Bildrate, Einzelansicht hat Vorrang.
+- [ ] P2.3 Server: Sitzungsregeln, Vorrang, Audit.
+- [ ] P2.4 Dashboard (REA): höchstens 4 Kartenströme, Pause für unsichtbare Geräte und Tabs, Rückfall auf Veyon; Desktop und iPad.
+- [ ] P2.5 Automatische Tests und Lasttest-Szenarien.
+- [ ] P2.6 Sicherheits- und QA-Prüfung, Dokumentation.
+
+## Phase 3 – Fernsteuerung (0.11.0)
+- [ ] P3.1 Bedrohungsmodell und Vertrag (Modus `steuern`, DataChannel, Zeit- und Gerätebindung).
+- [ ] P3.2 Client: Eingaben einspeisen, Prüfung jeder Nachricht, sichtbarer Hinweis, Tasten bei Ende loslassen.
+- [ ] P3.3 Server: Berechtigung, Begrenzung, Protokoll Beginn/Ende, Ende bei Abmeldung und Verbindungsverlust.
+- [ ] P3.4 Dashboard (REA): Maus, Tastatur, Touch-Bedienung iPad.
+- [ ] P3.5 Tests, unabhängige Sicherheitsprüfung, Abnahmekriterien.

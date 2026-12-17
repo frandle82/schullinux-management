@@ -40,7 +40,11 @@ function examCard(x) {
       for (const id of x.device_ids) { const d = devices.find(v => Number(v.id) === Number(id)); if (!d) continue; grid.append(el("figure", {}, previewFigure(d, 15), el("figcaption", {}, text(d.name)))); }
       card.append(grid);
     }
-  } else if (end) card.append(el("p", {}, el("a", { href: end.download, className: "download" }, "Abgaben herunterladen (ZIP)"), " · " + end.results.filter(r => r.ok).length + " von " + end.results.length + " Geräten eingesammelt"));
+  } else if (end) {
+    const problems = end.results.filter(incomplete);
+    card.append(el("p", {}, el("a", { href: end.download, className: "download" }, "Abgaben herunterladen (ZIP)"), " · " + (end.results.length - problems.length) + " von " + end.results.length + " Geräten vollständig eingesammelt"));
+    if (problems.length) { const lines = el("div", { className: "transfer-result" }); resultLines(lines, problems); card.append(lines); }
+  }
   return card;
 }
 function renderExams() {
@@ -95,6 +99,7 @@ $("#exam-end-form").addEventListener("submit", async e => {
     const r = await api("/api/exams/" + encodeURIComponent(examEnding.id) + "/end", { method: "POST", body: JSON.stringify({ collect: $("#exam-end-collect").checked, lock: $("#exam-end-lock").checked }) });
     $("#exam-end-dialog").close(); if (superviseId === examEnding.id) superviseId = null;
     const col = r.exam.results.end && r.exam.results.end.collection;
-    await loadExams(); message("Prüfung beendet" + (col ? ": " + col.results.filter(x => x.ok).length + " von " + col.results.length + " Abgaben eingesammelt" : ""), !!(col && col.results.some(x => !x.ok)));
+    const problems = col ? col.results.filter(incomplete).length : 0;
+    await loadExams(); message("Prüfung beendet" + (col ? ": " + (col.results.length - problems) + " von " + col.results.length + " Abgaben vollständig eingesammelt" : ""), problems > 0);
   } catch (err) { $("#exam-end-error").textContent = err.message; } finally { b.disabled = false; }
 });

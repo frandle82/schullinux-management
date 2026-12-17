@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """SchulLinux Management Center – sichere WSGI-Anwendung für Veyon 4.11.7."""
-import http.client, ipaddress, threading, tempfile, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, socket, sqlite3, ssl, subprocess, time, uuid, zipfile
+import http.client, ipaddress, threading, tempfile, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, shutil, socket, sqlite3, ssl, subprocess, time, unicodedata, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -14,7 +14,7 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
 import agent_server
 
-VERSION="0.9.1"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.9.2"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None),
@@ -327,32 +327,61 @@ def safe_filename(value):
  value=Path(str(value)).name
  if not value or value in (".","..") or not re.fullmatch(r"[A-Za-z0-9._ -]{1,120}",value):raise ValueError("Unsicherer Dateiname")
  return value
+def allowed_char(c):
+ kind=unicodedata.category(c)
+ return c in " ._-()+," or kind[0] in "LM" or kind=="Nd"
+def submission_name(value):
+ """Name einer Abgabe: auch Umlaute (NFC und NFD), aber keine Pfad-, Glob- oder Quoting-Zeichen von sftp."""
+ if not 0<len(value)<=120 or value in (".","..") or not all(map(allowed_char,value)):raise ValueError("Unsicherer Dateiname")
+ return value
+def folder_name(value):
+ """Ordnername im ZIP aus einem Gerätenamen; lehnt nie ab."""
+ return "".join(c if allowed_char(c) else "_" for c in str(value))[:80].strip(" .") or "Geraet"
+def printable(value):return "".join(c if c.isprintable() else "?" for c in value)[:200]
 def transfer_config():
  try: return json.loads(TRANSFER_CFG.read_text())
  except FileNotFoundError: raise RuntimeError("Dateiübertragung ist nicht konfiguriert")
+class SftpLost(RuntimeError):
+ """Verbindung zum Gerät nicht (mehr) vorhanden; weitere Versuche sind zwecklos."""
+MAX_SKIPPED=200
 def sftp(host,commands):
  cfg=transfer_config(); key=Path(cfg["identity_file"]); known=Path(cfg["known_hosts"])
  if not key.is_file() or not known.is_file():raise RuntimeError("SFTP-Schlüssel oder known_hosts fehlt")
  args=["sftp","-q","-b","-","-i",str(key),"-oBatchMode=yes","-oStrictHostKeyChecking=yes",f"-oUserKnownHostsFile={known}",f"-oConnectTimeout={int(cfg.get('connect_timeout',10))}",f"{cfg.get('user','slmc-transfer')}@{host}"]
- run=subprocess.run(args,input=("\n".join(commands)+"\n").encode(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=int(cfg.get("timeout",60)))
- if run.returncode:raise RuntimeError(run.stderr.decode(errors="replace")[-400:])
+ # UTF-8-Locale: sonst gibt sftp Umlaute in "ls" als Oktalfolgen aus.
+ try:run=subprocess.run(args,input=("\n".join(commands)+"\n").encode(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=int(cfg.get("timeout",60)),env={**os.environ,"LC_ALL":"C.UTF-8"})
+ except subprocess.TimeoutExpired:raise SftpLost("Zeitüberschreitung") # sonst wartet jede weitere Datei erneut
+ if run.returncode:raise (SftpLost if run.returncode==255 else RuntimeError)(run.stderr.decode(errors="replace")[-400:])
  return run.stdout.decode(errors="replace")
 def transfer_to_device(host,local,remote="unterricht"):
  sftp(host,[f"put {shlex.quote(str(local))} {shlex.quote(remote+'/'+safe_filename(local.name))}"])
 def collection_files(host):
- """Listet ausschließlich sichere Abgabedateien im SFTP-Chroot."""
- output=sftp(host,["ls -1 abgabe"]); files=[]
- for line in output.splitlines():
-  try: files.append(safe_filename(line.strip().rsplit("/",1)[-1]))
-  except ValueError: LOG.warning("Ignoriere unsicheren SFTP-Dateinamen von %s: %r",host,line)
- return sorted(set(files))
+ """(abholbare Abgaben, Namen, die nicht abgeholt werden können) aus dem SFTP-Chroot."""
+ output=sftp(host,["ls -1 abgabe"]); files=set(); skipped=[]
+ for line in output.split("\n"):
+  line=line.rstrip("\r")
+  if not line or line.startswith("sftp> "):continue  # Echo des Stapelbefehls
+  filename=line.rsplit("/",1)[-1]
+  try:files.add(submission_name(filename))
+  except ValueError:
+   LOG.warning("Ignoriere unsicheren SFTP-Dateinamen von %s: %r",host,line);skipped.append(printable(filename or line))
+ if len(skipped)>MAX_SKIPPED:skipped[MAX_SKIPPED:]=[f"… und {len(skipped)-MAX_SKIPPED} weitere"]
+ return sorted(files),skipped
 def collect_from_device(device,target):
- files=collection_files(device["host"]); received=[]
- for filename in files:
-  local=target/f"{device['id']}-{filename}"
-  sftp(device["host"],[f"get {shlex.quote('abgabe/'+filename)} {shlex.quote(str(local))}"])
-  received.append((filename,local))
- return received
+ """(geholte (Name, Pfad), übersprungene Namen, Fehler); ein Fehler verwirft nur die betroffene Datei."""
+ files,skipped=collection_files(device["host"]); received=[]; failed=[]
+ for number,filename in enumerate(files):
+  local=target/f"{device['id']}-{number}"  # lokal ohne Schülernamen: 120 Zeichen können 255 Bytes übersteigen
+  try:
+   sftp(device["host"],[f"get {shlex.quote('abgabe/'+filename)} {shlex.quote(str(local))}"])
+   os.chmod(local,0o600)  # sftp übernimmt die Rechte des Originals, auch ohne Leserecht
+   received.append((filename,local))
+  except Exception as e:
+   LOG.warning("Abgabe %r von %s nicht abgeholt: %s",filename,device["host"],e)
+   failed.append(f"{filename}: {str(e).strip()}")
+   if isinstance(e,SftpLost):
+    failed+=[f"{x}: nicht mehr abgerufen" for x in files[number+1:]];break
+ return received,skipped,failed
 def save_upload(env):
  user=protect(env); length=int(env.get("CONTENT_LENGTH") or 0)
  if length<1 or length>MAX_UPLOAD:raise ValueError("Dateigröße ungültig")
@@ -386,23 +415,26 @@ def forget_device(c,device_id):
   ids=json.loads(value)
   if device_id in ids:c.execute("UPDATE device_selection SET device_ids=? WHERE user_id=?",(json.dumps([x for x in ids if x!=device_id]),user_id))
 def collect_archive(user,devices):
- job=uuid.uuid4().hex; work=DATA/"collections"/job;work.mkdir(mode=0o700,parents=True,exist_ok=False);results=[]
- with ThreadPoolExecutor(max_workers=4) as pool:
-  futures={pool.submit(collect_from_device,x,work):x for x in devices}
-  for future in as_completed(futures):
-   device=futures[future]
-   try:
-    received=future.result();results.append({"id":device["id"],"name":device["name"],"ok":True,"files":[x[0] for x in received]})
-   except Exception as e:
-    LOG.warning("Abgabeabruf von %s fehlgeschlagen: %s",device["host"],e);results.append({"id":device["id"],"name":device["name"],"ok":False,"error":str(e),"files":[]})
- archive=DATA/"collections"/f"{job}.zip"
- with zipfile.ZipFile(archive,"w",zipfile.ZIP_DEFLATED) as z:
-  for result in results:
-   for filename in result["files"]:
-    source=work/f"{result['id']}-{filename}"
-    if source.is_file(): z.write(source,f"{safe_filename(result['name'])}-{result['id']}/{filename}")
- for item in work.iterdir(): item.unlink()
- work.rmdir();os.chmod(archive,0o600)
+ job=uuid.uuid4().hex; work=DATA/"collections"/job;work.mkdir(mode=0o700,parents=True,exist_ok=False);results=[];received={}
+ archive=DATA/"collections"/f"{job}.zip"; partial=DATA/"collections"/f"{job}.zip.part"
+ try:
+  with ThreadPoolExecutor(max_workers=4) as pool:
+   futures={pool.submit(collect_from_device,x,work):x for x in devices}
+   for future in as_completed(futures):
+    device=futures[future];entry={"id":device["id"],"name":device["name"],"ok":False,"files":[],"skipped":[]};results.append(entry)
+    try:
+     files,entry["skipped"],failed=future.result();received[device["id"]]=files
+     entry["ok"]=not failed;entry["files"]=[x[0] for x in files]
+     if failed:entry["error"]=f"{len(failed)} Datei(en) nicht abgeholt: "+"; ".join(failed)[:600]
+    except Exception as e:
+     LOG.warning("Abgabeabruf von %s fehlgeschlagen: %s",device["host"],e);entry["error"]=str(e)
+  # Erst das vollständige Archiv bekommt den Namen; jeder Fehler beim Schreiben bricht den Auftrag ab.
+  with zipfile.ZipFile(partial,"w",zipfile.ZIP_DEFLATED) as z:
+   for result in results:
+    for filename,source in received.get(result["id"],[]):z.write(source,f"{folder_name(result['name'])}-{result['id']}/{filename}")
+  os.chmod(partial,0o600);partial.replace(archive)
+ finally:
+  partial.unlink(missing_ok=True);shutil.rmtree(work,ignore_errors=True)
  with con() as c:c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)",(job,now(),user["username"],"collect","abgaben.zip","completed",json.dumps(results)))
  return job,results
 def distribute_files(devices,files):
@@ -505,7 +537,7 @@ def internet_apply(devices,action):
    LOG.warning("Internetsperre %s auf %s fehlgeschlagen: %s",action,x["host"],e);return {"id":x["id"],"name":x["name"],"ok":False,"error":str(e)}
  with ThreadPoolExecutor(max_workers=16) as pool:return list(pool.map(one,devices))
 INTERNET_WAIT=10
-LIVE_WAIT=12
+LIVE_WAIT=17  # über der Frist des Agenten (15 s), unter agent_server.LIVE_ANSWER
 def internet_set(devices,action,username):
  """Sperren, freigeben oder abfragen: über den Agenten, wenn er verbunden ist und es kann, sonst über den Wartungskanal."""
  with con() as c:able=agent_server.reachable(c,"internet-lock") if agent_server.config() else set()
@@ -631,7 +663,7 @@ def api(env,start):
   jar=cookies.SimpleCookie(env.get("HTTP_COOKIE","")); token=jar.get("slmc_session")
   if token:
    u=current(env)
-   with con() as c:agent_server.live_end(c,"username=?",(u["username"],));c.execute("DELETE FROM sessions WHERE token=?",(token.value,))
+   with ACCOUNT_LOCK,con() as c:agent_server.live_end(c,"username=?",(u["username"],));c.execute("DELETE FROM sessions WHERE token=?",(token.value,))
    agent_server.notify()
   return respond(start,"200 OK",{"ok":True},[("Set-Cookie",session_cookie("",0))])
  if path=="/api/me":
@@ -646,7 +678,8 @@ def api(env,start):
    if new==old:raise ValueError("Das neue Passwort muss sich vom aktuellen unterscheiden")
    token,csrf=secrets.token_urlsafe(32),secrets.token_urlsafe(24)
    with con() as c:
-    c.execute("UPDATE users SET password=? WHERE id=?",(password_hash(new),u["id"]));c.execute("DELETE FROM sessions WHERE user_id=?",(u["id"],));c.execute("INSERT INTO sessions VALUES(?,?,?,?)",(token,u["id"],csrf,int(time.time())+TTL))
+    c.execute("UPDATE users SET password=? WHERE id=?",(password_hash(new),u["id"]));c.execute("DELETE FROM sessions WHERE user_id=?",(u["id"],));c.execute("INSERT INTO sessions VALUES(?,?,?,?)",(token,u["id"],csrf,int(time.time())+TTL));agent_server.live_end(c,"username=?",(u["username"],))
+  agent_server.notify()
   audit(u,"eigenes_passwort",[u["id"]],{"sessions_renewed":True});return respond(start,"200 OK",{"ok":True,"csrf":csrf},[("Set-Cookie",session_cookie(token))])
  if path=="/api/agents/enroll" and method=="POST":
   # Ohne Sitzung: der Einmal-Token ist die Berechtigung.
@@ -804,7 +837,7 @@ def api(env,start):
   return respond(start,"201 Created",{"ok":True})
  m=re.fullmatch(r"/api/(rooms|devices|users)/(\d+)",path)
  if m and method in ("PUT","DELETE"):
-  u=protect(env,True);kind,rid=m.group(1),int(m.group(2));detail={}
+  u=protect(env,True);kind,rid=m.group(1),int(m.group(2));detail={};revoked=None
   with ACCOUNT_LOCK,con() as c:
    protect(env,True)  # Rechte können sich geändert haben, während die Anfrage gewartet hat.
    if kind=="rooms":
@@ -827,7 +860,7 @@ def api(env,start):
      if method=="DELETE":
       if rid==u["id"]:raise ValueError("Das eigene Konto kann nicht gelöscht werden")
       if target["role"]=="administrator" and admins<2:raise ValueError("Der letzte Administrator kann nicht gelöscht werden")
-      c.execute("DELETE FROM sessions WHERE user_id=?",(rid,));c.execute("DELETE FROM device_selection WHERE user_id=?",(rid,));c.execute("DELETE FROM users WHERE id=?",(rid,))
+      c.execute("DELETE FROM sessions WHERE user_id=?",(rid,));c.execute("DELETE FROM device_selection WHERE user_id=?",(rid,));c.execute("DELETE FROM users WHERE id=?",(rid,));revoked=target["username"]
      else:
       role=d.get("role",target["role"])
       if role not in ("lehrkraft","administrator"):raise ValueError("Rolle ungültig")
@@ -837,8 +870,10 @@ def api(env,start):
       if d.get("password"):
        if len(d["password"])<12:raise ValueError("Passwort ungültig (mindestens 12 Zeichen)")
        c.execute("UPDATE users SET password=? WHERE id=?",(password_hash(d["password"]),rid));detail["sessions_revoked"]=rid!=u["id"]
-       if rid!=u["id"]:c.execute("DELETE FROM sessions WHERE user_id=?",(rid,))
+       if rid!=u["id"]:c.execute("DELETE FROM sessions WHERE user_id=?",(rid,));revoked=target["username"]
        detail["password_changed"]=True
+   if revoked is not None:agent_server.live_end(c,"username=?",(revoked,))
+  if revoked is not None:agent_server.notify()
   if not n:return respond(start,"404 Not Found",{"error":"Eintrag nicht gefunden"})
   audit(u,f"verwaltung_{kind}_{method.lower()}",[rid],detail);return respond(start,"200 OK",{"ok":True})
  if path=="/api/presentation" and method=="POST":
@@ -921,9 +956,11 @@ def api(env,start):
   u=protect(env);ids=device_ids([d.get("device_id")]);offer=d.get("offer")
   if not isinstance(offer,str) or len(offer)>agent_server.MAX_SDP or not offer.startswith("v=0") or offer.count("\nm=")!=1 or "\nm=video " not in offer:raise ValueError("Verbindungsangebot ungültig")
   if not selected_devices(ids):raise ValueError("Gerät nicht gefunden oder deaktiviert")
-  with con() as c:
-   if not agent_server.config() or ids[0] not in agent_server.reachable(c,"live"):raise ValueError("Für dieses Gerät ist die Live-Ansicht nicht verfügbar")
-   session=agent_server.live_create(c,u["username"],ids[0],offer)
+  with ACCOUNT_LOCK:
+   protect(env)  # Die Anmeldung kann inzwischen beendet worden sein.
+   with con() as c:
+    if not agent_server.config() or ids[0] not in agent_server.reachable(c,"live"):raise ValueError("Für dieses Gerät ist die Live-Ansicht nicht verfügbar")
+    session=agent_server.live_create(c,u["username"],ids[0],offer)
   agent_server.notify();answer,error=agent_server.live_wait(con,session,LIVE_WAIT)
   if not answer:
    with con() as c:agent_server.live_end(c,"id=?",(session,))

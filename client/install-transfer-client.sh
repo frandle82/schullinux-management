@@ -7,8 +7,8 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [[ -f "$here/schullinux-transfer-sync" ]] || { echo "Fehlt: $here/schullinux-transfer-sync" >&2; exit 1; }
 # Die Datei läuft später als root: nichts übernehmen, was Schüler ablegen oder ändern können.
 [[ -z $(find "$here" "$here/schullinux-transfer-sync" -maxdepth 0 \( -user schueler -o -perm -002 -o -type l \)) ]] || { echo "Unsicherer Ablageort: $here (nicht /tmp oder Schülerverzeichnisse verwenden)" >&2; exit 1; }
-# Reset und Synchronisation müssen dieselbe Sperre benutzen.
-if [[ -e /usr/local/sbin/schulprofil ]] && ! grep -q '/run/schullinux-transfer/lock' /usr/local/sbin/schulprofil; then
+# Reset und Synchronisation müssen dieselbe Sperre benutzen; ältere Profilwerkzeuge löschen außerdem Abgaben ohne Sicherung.
+if [[ -e /usr/local/sbin/schulprofil ]] && ! { grep -q '/run/schullinux-transfer/lock' /usr/local/sbin/schulprofil && grep -q 'zurueckholen' /usr/local/sbin/schulprofil; }; then
  echo 'Zuerst das Profilwerkzeug aktualisieren: cd deployment/client && sudo bash setup.sh profil' >&2
  exit 1
 fi
@@ -26,6 +26,13 @@ install -d -m 750 -o slmc-transfer -g slmc-transfer /srv/schullinux-transfer/unt
  install -d -m 750 -o slmc-transfer -g slmc-transfer /srv/schullinux-transfer/unterricht /srv/schullinux-transfer/abgabe
 }
 [[ ! -L /home/schueler && ! -L /home/schueler/Unterricht && ! -L /home/schueler/Abgabe ]] || { echo "Unsichere Verzeichnisse"; exit 1; }
+# Der Profilreset verschiebt Abgaben nur durch Umbenennen; über Dateisystemgrenzen scheiterte jeder Reset.
+[[ ! -e /usr/local/sbin/schulprofil ]] || [[ $(stat -c %d /srv/schullinux-transfer/abgabe) == $(stat -c %d /home) ]] \
+ || { echo '/srv und /home liegen auf verschiedenen Dateisystemen; Abgaben könnten nicht gesichert werden.' >&2; exit 1; }
+# Ein laufender Abgleich arbeitet mit der Kennung des Schülers: erst abwarten, dann prüfen.
+install -d -m 700 /run/schullinux-transfer
+exec 9>/run/schullinux-transfer/lock
+flock -x 9
 ! pgrep -u schueler >/dev/null || { echo "Schüler vor Installation abmelden"; exit 1; }
 install -d -m 755 /home/schueler/Unterricht /home/schueler/Abgabe
 chown -h schueler:schueler /home/schueler/Unterricht /home/schueler/Abgabe
