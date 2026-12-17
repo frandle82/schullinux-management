@@ -16,6 +16,8 @@
 
 ## v0.11.1
 
+**Kein eigenes Release und kein Tag:** Der Veröffentlichungslauf brach ab, weil `main` durch den Merge von 0.12.0 weitergezogen war. Der Stand ist vollständig in v0.12.0 enthalten; Update über `sudo schullinux-update v0.12.0`.
+
 **Nur für den Testserver, ohne Praxisabnahme.** Keine Datenbankmigration, keine Client-Änderung (Agent bleibt 0.5.0).
 
 - Browsertest: Zeitgrenzen je Schritt und Gesamtlauf, Erkennung von Startfehlern, Browser und temporäres Profil werden immer beendet bzw. entfernt, freier Port, Diagnosedaten ohne Zugangsdaten bei Fehlern, keine verdeckenden Wiederholungen mehr; `tests/browser_repeat.sh` für den Stabilitätsnachweis.

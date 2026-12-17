@@ -42,6 +42,6 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 - Niedrige Restrisiken aus der Sicherheitsprüfung 0.9.2/0.11.0: zurückgeholte Abgaben erscheinen beim aktuellen Gerät (Präfix `frueher-`); polkit-Sperre gegen linger erst ab polkit 0.106; Sub-UID-Prozesse nur über das Beenden der Benutzer-Slice erfasst; Tastaturbelegung bei mehreren Layout-Gruppen; ein hängender Start blockiert die Meldeschleife des Agenten bis 15 s.
 
 ## Offen
-- Praxisabnahme 0.11.1 (TESTPROZEDUR.md) auf dem Testserver, anschließend Entscheidung über die Produktivfreigabe.
+- Praxisabnahme 0.11.1 (TESTPROZEDUR.md, Update über v0.12.0, da es keinen Tag v0.11.1 gibt) auf dem Testserver, anschließend Entscheidung über die Produktivfreigabe.
 - Praxisabnahme 0.12.0 mit einem Testclient ohne Veyon (PRAXISABNAHME_0.12.0.md), Last auf echter Hardware (LASTTEST_0.12.0.md).
 - Verbleibende Veyon-Abhängigkeiten: VEYON_DEPENDENCIES.md.
