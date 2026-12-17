@@ -201,7 +201,7 @@ try {
  await check("Höchstens vier Ströme",`reset();const four=await until(()=>live().length===4);await pause(1500);
   const firstOnes=live().join()==='1000,1001,1002,1003'&&T.active.size===4&&T.max===4,sequential=T.maxWaiting===1&&T.log.every(x=>x[0]==='post'&&x[2]==='vorschau');
   const video=q('.shot.is-live video'),safari=video.muted&&video.autoplay&&video.playsInline&&!video.controls&&!video.paused&&video.hasAttribute('playsinline')&&!!video.getAttribute('aria-label');
-  const tags=[...document.querySelectorAll('.shot-kind')].map(x=>x.textContent),labels=tags.filter(x=>x==='Live').length===4&&tags.filter(x=>x==='Standbild').length===8;
+  const wantTags=()=>{const t=[...document.querySelectorAll('.shot-kind')].map(x=>x.textContent);return t.filter(x=>x==='Live').length===4&&t.filter(x=>x==='Standbild').length===8};await until(wantTags,10000);const labels=wantTags();
   const tag=q('.shot.is-live .shot-kind');tag.scrollIntoView({block:'center'});tag.style.pointerEvents='auto';const at=tag.getBoundingClientRect(),onTop=document.elementFromPoint(at.x+at.width/2,at.y+at.height/2)===tag;tag.style.pointerEvents='';scrollTo(0,0);await pause(600);
   T.stills.length=0;previewState.clear();pumpPreviews();await pause(2500);const noStills=T.stills.length>0&&T.stills.every(x=>x>=1004);
   return {four,firstOnes,sequential,safari,labels,onTop,noStills};`);
