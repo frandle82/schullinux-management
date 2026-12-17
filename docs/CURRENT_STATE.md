@@ -18,7 +18,7 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 | Bewegte Vorschauen (0.10.0) | ja | ja | nein | 0.11.0 |
 | Fernsteuerung (0.11.0, je Client standardmäßig aus) | ja | ja | nein | 0.11.0 |
 | Gerätekarte mit einheitlichen Angaben, Vollbild-Ersatz, Wiederaufnahme der Live-Ansicht (0.11.1) | ja | ja (Browser) | nein (iPad) | 0.11.1 |
-| Steuerungsfunktionen über den eigenen Agenten statt Veyon | nein | nein | nein | offen (0.12.0) |
+| Steuerungsfunktionen über den eigenen Agenten statt Veyon (0.12.0: Sperren, Eingabesperre, Nachricht, Programm, Webseite, Benutzer, Abmelden, Neustart, Herunterfahren; Auftragsverwaltung; Betriebsarten) | ja | ja (Attrappen; simulierter Lasttest) | nein | 0.12.0 (Testversion) |
 
 ## Praktisch bestätigt
 - Wartungskanal an einem Testclient (Ubuntu 26.04.1), 2026-12-15 durch Andreas: Status, Updates prüfen und installieren, Neustart, Doppelstart, Kanalsperre.
@@ -43,4 +43,5 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 
 ## Offen
 - Praxisabnahme 0.11.1 (TESTPROZEDUR.md) auf dem Testserver, anschließend Entscheidung über die Produktivfreigabe.
-- 0.12.0: Unterrichtsaktionen über den eigenen Agenten (ROADMAP.md).
+- Praxisabnahme 0.12.0 mit einem Testclient ohne Veyon (PRAXISABNAHME_0.12.0.md), Last auf echter Hardware (LASTTEST_0.12.0.md).
+- Verbleibende Veyon-Abhängigkeiten: VEYON_DEPENDENCIES.md.

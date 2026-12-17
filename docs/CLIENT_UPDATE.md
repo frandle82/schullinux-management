@@ -1,14 +1,22 @@
-# Client-Update (Agent 0.5.0, gültig für 0.11.0 und 0.11.1)
+# Client-Update (Agent 0.6.0, gültig für 0.12.0; Schritte auch für 0.11.x)
 
-**0.11.1 ändert keine Client-Dateien.** Clients, die bereits nach dieser Anleitung auf 0.11.0 stehen, brauchen für 0.11.1 nichts zu tun; nur der Server wird aktualisiert (`sudo schullinux-update v0.11.1`).
+**0.12.0 ändert Client-Dateien (Agent 0.6.0, Systemhelfer, Sitzungs-Agent, neues `schullinux-unlock`).** Ohne Client-Update funktionieren die neuen Agent-Aufträge nicht; der Server stellt sie nur Geräten zu, deren Heartbeat die Fähigkeit meldet, und fällt in der Betriebsart `agent-first` auf Veyon zurück. Ältere Agenten (0.5.x) laufen unverändert weiter. **0.11.1 ändert keine Client-Dateien.**
+
+### Zusätzlich für 0.12.0
+- Installer legt vor dem Ersetzen `.bak`-Kopien an und stellt sie automatisch wieder her, wenn `schullinux-agent` danach nicht startet.
+- Notfallfreigabe der Sperren am Client: `sudo schullinux-unlock` (legt `/run/schullinux-unlock` an; der Sitzungs-Agent hebt Bildschirm- und Eingabesperre auf).
+- Programmkatalog (Administration → Steuerung) bestimmt, welche Programm-IDs gestartet werden dürfen; der Client startet nur feste Aufrufe (`FIXED_APPS`), optional ergänzt durch `/etc/schullinux-apps.json` (nur von root beschreibbar).
+- Prüfen nach dem Update: Dashboard zeigt die Fähigkeiten `screen-lock`, `input-lock`, `message`, `launch`, `open-url`, `user-info`, `logout`, `reboot`, `shutdown`; `systemctl status schullinux-agent`; `ls -l /usr/local/sbin/schullinux-unlock`.
+- Rückfall bei Problemen: `.bak`-Dateien neben den Programmen (z. B. `/usr/local/libexec/schullinux-agent.bak`) zurückkopieren und `sudo systemctl restart schullinux-agent`; Betriebsart `legacy` im Dashboard schaltet auf Veyon zurück, ohne Client-Änderung.
+- Sperren sind Unterrichtsmittel, keine Sicherheitsgrenze (SICHERHEITSPRUEFUNG_0.12.0.md, M3).
 
 Anleitung für bereits eingerichtete Xubuntu-Clients. Ein Server-Update ändert die Clients nicht. Neue Clients: deployment/README.md. Danach die Abnahme nach [TESTPROZEDUR.md](TESTPROZEDUR.md).
 
-Server und Client müssen auf demselben Stand sein. Zuerst den Server aktualisieren (`sudo schullinux-update v0.11.1`, eigene Freigabe), dann die Clients. Bis ein Client aktualisiert ist, läuft er mit dem alten Stand und bleibt auf dessen Sicherheitsstand (insbesondere ohne die Absicherung des Profilresets aus 0.9.2).
+Server und Client müssen auf demselben Stand sein. Zuerst den Server aktualisieren (`sudo schullinux-update v0.12.0`, eigene Freigabe), dann die Clients. Bis ein Client aktualisiert ist, läuft er mit dem alten Stand und bleibt auf dessen Sicherheitsstand (insbesondere ohne die Absicherung des Profilresets aus 0.9.2).
 
 ## Voraussetzungen
 - Der Schüler ist abgemeldet; Arbeit als root.
-- Die Client-Dateien im Stand `v0.11.0`: `client/` und `setup.sh` aus dem Release, oder vom aktualisierten Server aus `/opt/schullinux/client/` per `scp` in ein nur für Administratoren beschreibbares Verzeichnis (nicht `/tmp`). Mitzukopieren: alle Dateien in `client/`, bei Profilreset auch `setup.sh` und `deployment/client/`.
+- Die Client-Dateien im Stand `v0.12.0`: `client/` und `setup.sh` aus dem Release, oder vom aktualisierten Server aus `/opt/schullinux/client/` per `scp` in ein nur für Administratoren beschreibbares Verzeichnis (nicht `/tmp`). Mitzukopieren: alle Dateien in `client/`, bei Profilreset auch `setup.sh` und `deployment/client/`.
 - Eine Kopie von `/etc/schullinux/tls.crt` des Servers (nur das Zertifikat, nie `tls.key`).
 - Bei Bedarf Pakete (der Installer nennt fehlende):
   ```bash

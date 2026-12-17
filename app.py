@@ -740,7 +740,7 @@ def job_text(value,limit,what="Text"):
  if not isinstance(value,str) or not value.strip():raise ValueError(f"{what} fehlt")
  value=value.strip()
  if len(value)>limit:raise ValueError(f"{what} ist zu lang (höchstens {limit} Zeichen)")
- if any(ord(ch)<32 and ch not in "\n\t" or ord(ch)==127 for ch in value):raise ValueError(f"{what} enthält Steuerzeichen")
+ if any(ord(ch)<32 and ch not in "\n\t" or ord(ch)==127 or unicodedata.category(ch) in ("Cf","Zl","Zp") for ch in value):raise ValueError(f"{what} enthält Steuerzeichen")
  return value
 def job_seconds(d,default,limit):
  value=d.get("seconds",default)
@@ -748,10 +748,10 @@ def job_seconds(d,default,limit):
  return value
 def clean_url(value):
  """Nur http/https mit Host, ohne Leer- und Steuerzeichen, höchstens 2000 Zeichen. Gibt (URL, Hostname) zurück."""
- if not isinstance(value,str) or not 0<len(value)<=2000 or any(ord(ch)<=32 or ord(ch)==127 for ch in value):raise ValueError("Ungültige URL (nur http und https)")
+ if not isinstance(value,str) or not 0<len(value)<=2000 or any(ord(ch)<=32 or ord(ch)==127 or ch=="\\" or unicodedata.category(ch) in ("Cf","Zl","Zp") for ch in value):raise ValueError("Ungültige URL (nur http und https)")
  try:parts=urlsplit(value);name=parts.hostname;parts.port
  except ValueError:raise ValueError("Ungültige URL (nur http und https)")
- if parts.scheme not in ("http","https") or not name:raise ValueError("Ungültige URL (nur http und https)")
+ if parts.scheme not in ("http","https") or not name or parts.username is not None or parts.password is not None:raise ValueError("Ungültige URL (nur http und https)")
  return value,name
 def url_allowed(name):
  return any(name==x or name.endswith("."+x) for x in internet_whitelist())
@@ -763,7 +763,7 @@ def job_params(act,d,u):
  if act=="webseite":return {"url":d["url"]}
  return {}
 def veyon_payload(act,d):
- return {**d,"application":d.get("application") or d.get("app") or ""} if act=="programm" else d
+ return {**d,"application":d.get("app") or d.get("application") or ""} if act=="programm" else d
 def veyon_item(x,act,d):
  try:veyon(x["host"],act,veyon_payload(act,d));return {"id":x["id"],"ok":True,"via":"veyon"}
  except RuntimeError as e:return {"id":x["id"],"ok":False,"via":"veyon","error":str(e)}
@@ -778,9 +778,23 @@ def retry_via_veyon(u,d,act,ids):
   if not row or (u["role"]!="administrator" and row["requested_by"]!=u["username"]) or row["device_id"]!=ids[0] or row["action"]!=JOB_MAP.get(act):raise ValueError("Auftrag nicht gefunden")
   stored=agent_server.result_of(row)
   if stored.get("veyon_retry") or not (row["status"] in ("expired","cancelled") or row["status"]=="failed" and stored.get("executed") is False):raise ValueError("Der Auftrag darf nicht über Veyon wiederholt werden (nur nach 'nichts ausgeführt', Ablauf oder Abbruch, und nur einmal)")
+  stored_params=json.loads(row["params"] or "{}")
+  blocked=guard_devices(c,act,d,devices,stored_params.get("url"))
+  if blocked:raise PermissionError(next(iter(blocked.values()))[1])
   stored["veyon_retry"]=True
   if not c.execute("UPDATE agent_jobs SET result=? WHERE id=? AND result=?",(json.dumps(stored),job_id,row["result"])).rowcount:raise ValueError("Der Auftrag wird bereits wiederholt")
- item={**veyon_item(devices[0],act,d),"job":job_id};audit(u,act,ids,[item]);return "200 OK",{"batch":None,"results":[item]}
+ item={**veyon_item(devices[0],act,{**stored_params,"action":act}),"job":job_id};audit(u,act,ids,[item]);return "200 OK",{"batch":None,"results":[item]}
+def guard_devices(c,act,d,devices,url=None):
+ """Prüfung laufender Prüfungen und Internetsperre, unabhängig von Betriebsart und Übertragungsweg."""
+ rejects={};exam=set()
+ if act in POWER_ACTIONS and d.get("force_exam") is not True:
+  for r in c.execute("SELECT devices FROM exams WHERE status='running'"):exam|=set(json.loads(r["devices"]))
+ locked=set()
+ if act=="webseite" and url and not url_allowed(clean_url(url)[1]):locked={r[0] for r in c.execute("SELECT device_id FROM internet_lock_states WHERE locked=1")}
+ for x in devices:
+  if x["id"] in exam:rejects[x["id"]]=("exam","Das Gerät gehört zu einer laufenden Prüfung")
+  elif x["id"] in locked:rejects[x["id"]]=("internet-locked","Das Gerät hat eine aktive Internetsperre; die Domain ist nicht freigegeben")
+ return rejects
 def app_catalog(admin):
  with con() as c:rows=[{"id":r["id"],"name":r["name"],"enabled":bool(r["enabled"])} for r in c.execute("SELECT * FROM app_catalog ORDER BY name,id")]
  return rows if admin else [x for x in rows if x["enabled"]]
@@ -792,7 +806,7 @@ def run_action(u,d):
  with con() as c:mode=agent_server.control_mode(c)
  modern=mode!="legacy"
  if act=="benutzerinfo" and not modern:raise ValueError("Aktion in der Betriebsart legacy nicht verfügbar")
- if act=="abmelden" and d.get("confirm") is not True:raise ValueError("Bestätigung erforderlich")
+ if act in ("abmelden","herunterfahren","neustarten") and d.get("confirm") is not True:raise ValueError("Bestätigung erforderlich")
  if act in ("herunterfahren","neustarten") and not admin:raise PermissionError("Diese Aktion ist Administratoren vorbehalten")
  if act in POWER_ACTIONS and d.get("force_exam") is True and not admin:raise PermissionError("Prüfungen übergehen dürfen nur Administratoren")
  if act=="webseite":
@@ -802,31 +816,26 @@ def run_action(u,d):
  app_id=d.get("app") if act=="programm" else None
  if act=="programm":
   if app_id is not None:
-   if not isinstance(app_id,str) or not agent_server.APP_ID.fullmatch(app_id):raise ValueError("Ungültige Programm-ID")
+   if not isinstance(app_id,str) or not agent_server.APP_ID.fullmatch(app_id) or "application" in d:raise ValueError("Ungültige Programm-ID")
    with con() as c:
     if not c.execute("SELECT 1 FROM app_catalog WHERE id=? AND enabled=1",(app_id,)).fetchone():raise ValueError("Programm ist nicht im Katalog freigegeben")
+  elif modern:raise ValueError("Programm-ID erforderlich (Katalog)")
   elif not isinstance(d.get("application",""),str) or not re.match(r"^[\w .:/\\-]{1,250}$",d.get("application","")):raise ValueError("Ungültiger Programmaufruf")
  if d.get("via")=="veyon":return retry_via_veyon(u,d,act,ids)
  if d.get("via") is not None:raise ValueError("Ungültiger Übertragungsweg")
  with con() as c:
   devices=[dict(x) for x in c.execute("SELECT * FROM devices WHERE id IN (%s) AND enabled=1 ORDER BY id"%",".join("?"*len(ids)),ids)]
-  able=set();rejects={}
+  able=set();rejects=guard_devices(c,act,d,devices,d.get("url") if act=="webseite" else None)
   if modern:
    capability=agent_server.JOB_ACTIONS[JOB_MAP[act]][0]
    if agent_server.config() and not (act=="programm" and app_id is None):able=agent_server.reachable(c,capability)
-   exam=set()
-   if act in POWER_ACTIONS and d.get("force_exam") is not True:
-    for r in c.execute("SELECT devices FROM exams WHERE status='running'"):exam|=set(json.loads(r["devices"]))
-   locked={r[0] for r in c.execute("SELECT device_id FROM internet_lock_states WHERE locked=1")} if act=="webseite" and not url_allowed(host_name) else set()
    for x in devices:
-    if x["id"] in exam:rejects[x["id"]]=("exam","Das Gerät gehört zu einer laufenden Prüfung")
-    elif x["id"] in locked:rejects[x["id"]]=("internet-locked","Das Gerät hat eine aktive Internetsperre; die Domain ist nicht freigegeben")
+    if x["id"] in rejects:pass
     elif x["id"] not in able and (mode=="agent-only" or act=="benutzerinfo"):rejects[x["id"]]=("agent-unsupported","Der Agent dieses Geräts ist nicht verbunden oder unterstützt diese Aktion nicht")
  targets=[x for x in devices if x["id"] in able and x["id"] not in rejects];fallback=[x for x in devices if x["id"] not in able and x["id"] not in rejects]
  items={x["id"]:rejected(x,*rejects[x["id"]]) for x in devices if x["id"] in rejects}
  batch=None
  if targets:
-  if act in ("neustarten","herunterfahren") and d.get("confirm") is not True:raise ValueError("Bestätigung erforderlich")
   params=job_params(act,d,u)
   if not rate_allowed(u["username"]):return "429 Too Many Requests",{"error":f"Höchstens {ACTION_RATE_LIMIT} Anfragen je Minute; bitte kurz warten"}
   batch=uuid.uuid4().hex;name_=JOB_MAP[act];created=0

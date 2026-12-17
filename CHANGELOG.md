@@ -1,5 +1,19 @@
 # Änderungsprotokoll
 
+## v0.12.0
+
+**Nur für den Testserver, ohne Praxisabnahme.** Clients brauchen den Agent-Installer erneut (Agent 0.6.0); Anleitung: docs/CLIENT_UPDATE.md. Neue Datenbanktabellen `agent_jobs`, `settings`, `app_catalog` und Spalte `agents.report` entstehen beim Update ohne Verlust bestehender Daten.
+
+**Nur automatisch getestet (X11, GTK, systemd als Attrappen).** Auf echtem Xubuntu, X11 und iPad ist nichts davon geprüft.
+
+- Unterrichtsaktionen über den eigenen Agenten statt Veyon: Bildschirm sperren und entsperren, Eingabesperre, Nachricht (angezeigt/bestätigt), Programmstart aus einem Katalog, Webseite öffnen, Benutzer anzeigen, Abmelden, Neustart, Herunterfahren. Der Test mit einem Client ohne Veyon ist offen (docs/PRAXISABNAHME_0.12.0.md).
+- Gemeinsame Auftragsverwaltung (docs/AGENT_JOBS.md): Status `pending`, `delivered`, `running`, `success`, `failed`, `expired`, `cancelled`, `unknown`; jede Auftrags-ID wird genau einmal zugestellt, nichts wird automatisch wiederholt, begrenzte Warteschlangen, Rate-Grenze, Rückmeldung je Gerät im Dashboard. Ein angenommener Auftrag gilt nie als erfolgreich ausgeführt.
+- Betriebsarten (Administration): `agent-first` (Standard), `agent-only`, `legacy`. Rückfall auf Veyon nur, wenn der Agent den Auftrag nie gesehen hat; Wiederholung über Veyon nur ausdrücklich durch die Lehrkraft.
+- Systemhelfer: neue feste Aktionen `logout`, `reboot`, `shutdown`; Notfallfreigabe der Sperren am Client mit `sudo schullinux-unlock`.
+- Programmkatalog (Administration) mit Standardprogrammen; Programme starten nur als Schülerkonto über fest hinterlegte Aufrufe.
+- Gerätekarte: Sperre und grafische Sitzung. Simulierter Lasttest: tools/loadtest.py, docs/LASTTEST_0.12.0.md.
+- Veyon wird nicht deinstalliert und nicht umkonfiguriert; Livebild-Rückfall, Prüfungs- und Präsentationsmodus nutzen weiterhin Veyon.
+
 ## v0.11.1
 
 **Nur für den Testserver, ohne Praxisabnahme.** Keine Datenbankmigration, keine Client-Änderung (Agent bleibt 0.5.0).

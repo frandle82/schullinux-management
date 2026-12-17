@@ -442,8 +442,43 @@ class JobTest(unittest.TestCase):
     def test_programm_rueckfall_auf_veyon_nutzt_application_oder_id(self):
         self.act('programm', [3], app='firefox')
         self.assertEqual(self.veyon_calls, [('pc3', 'programm')])
-        self.assertEqual(self.act('programm', [3], application='notepad')[0], '200 OK')  # Legacy-Aufruf bleibt
+        # Freier Programmaufruf nur in der Betriebsart legacy; sonst Katalog-ID (Sicherheitsprüfung M1).
+        self.assertEqual(self.act('programm', [3], application='notepad')[0], '400 Bad Request')
+        self.assertEqual(self.act('programm', [3], app='firefox', application='x;rm -rf')[0], '400 Bad Request')
+        self.mode('legacy')
+        self.assertEqual(self.act('programm', [3], application='notepad')[0], '200 OK')
         self.assertEqual(self.act('programm', [3], application='bad;rm')[0], '400 Bad Request')
+
+    def test_sicherheitspruefung_rueckfall_und_betriebsart_umgehen_schutz_nicht(self):
+        self.agent(1)
+        with app.con() as c:
+            c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices) VALUES('e1','P','lehrer','running',1,2,'[1]')")
+        # M2: Prüfungsschutz und Bestätigung auch in legacy.
+        self.mode('legacy')
+        self.assertEqual(self.act('abmelden', [1], confirm=True)[2]['results'][0]['code'], 'exam')
+        self.assertEqual(self.act('neustarten', [1], self.admin)[0], '400 Bad Request')
+        self.mode('agent-first')
+        # H1: Wiederholung über Veyon prüft Prüfung und nutzt gespeicherte Parameter.
+        with app.con() as c:
+            c.execute("DELETE FROM exams")
+        out = self.queue('abmelden', confirm=True)
+        self.assertEqual(self.call(f'/api/jobs/{out}/cancel', 'POST', {}, self.teacher)[0], '200 OK')
+        with app.con() as c:
+            c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices) VALUES('e2','P','lehrer','running',1,2,'[1]')")
+        self.assertEqual(self.act('abmelden', [1], confirm=True, via='veyon', retry_of=out)[0], '403 Forbidden')
+        job = self.queue('webseite', url='https://example.org/a')
+        self.assertEqual(self.call(f'/api/jobs/{job}/cancel', 'POST', {}, self.teacher)[0], '200 OK')
+        with app.con() as c:
+            c.execute("DELETE FROM exams")
+        self.veyon_calls.clear()
+        self.assertEqual(self.act('webseite', [1], via='veyon', retry_of=job, url='https://evil.example/')[0], '200 OK')
+        self.assertEqual(len(self.veyon_calls), 1)
+
+    def test_url_und_text_pruefung_wie_beim_client(self):
+        self.agent(1)
+        for url in ('http://evil.example\\@allowed.example/', 'http://user@example.org/', 'https://exa\u200bmple.org/'):
+            self.assertEqual(self.act('webseite', [1], url=url)[0], '400 Bad Request', url)
+        self.assertEqual(self.act('nachricht', [1], text='Hallo\u202eWelt')[0], '400 Bad Request')
 
     def test_internetsperre_verweigert_urls_ausser_freigegebene_domains(self):
         self.agent(1); self.agent(2)
