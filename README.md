@@ -14,6 +14,10 @@ Privates Repository: GitHub-Anmeldung mit Entwicklungsberechtigung erforderlich.
 
 **Sicherheitshinweis:** Neuinstaller und SFTP-Synchronisation haben offene Risiken (siehe deployment/README.md und docs/CURRENT_STATE.md). Keine Produktionsfreigabe. Eine kryptografische Signaturprüfung des Release-Launchers ist nicht bestätigt.
 
+## Hardware und Kapazitätsplanung
+
+Verbindliche vorläufige Planungsuntergrenzen für Server, Schülergeräte, Lehrergeräte und Netzwerk nach Clientzahl: [Hardware-Mindestanforderungen](docs/HARDWARE_REQUIREMENTS.md). Die tatsächliche Kapazität muss vor Produktionsfreigabe durch Lasttests nachgewiesen werden.
+
 ## Installation
 
 Auf dem Managementserver den freigegebenen Release-Tag auschecken und als root ausführen:
