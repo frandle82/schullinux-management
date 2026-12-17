@@ -1,6 +1,8 @@
 # Änderungsprotokoll
 
-## v0.11.0 (unveröffentlicht)
+## v0.11.0
+
+**Nur für den Testserver, ohne Praxisabnahme (Entscheidung Andreas).** Enthält zugleich 0.9.2 und 0.10.0, die nicht einzeln veröffentlicht wurden (Abschnitte unten). Bestehende Clients brauchen `setup.sh profil`, den Transfer-Installer und den Agent-Installer erneut.
 
 **Nur automatisch getestet (X11, GStreamer und WebRTC als Attrappen).** Clients brauchen den Agent-Installer erneut (Agent 0.5.0, `gstreamer1.0-plugins-bad`, `libxtst6`).
 
@@ -10,7 +12,7 @@
 - Der Sitzungs-Agent startet nach einem Absturz neu und gibt hängende Tasten frei.
 - Keine Datenbankmigration.
 
-## v0.10.0 (unveröffentlicht)
+## v0.10.0
 
 **Nur automatisch getestet (GStreamer und WebRTC als Attrappen).** Clients brauchen den Agent-Installer erneut (Agent 0.4.0); ohne ihn bleiben ihre Karten beim Veyon-Standbild.
 
@@ -21,7 +23,7 @@
 - Server: SQLite-Verbindungen werden geschlossen (vorher stieg die Zahl offener Dateien mit vielen Agenten an).
 - Keine Datenbankmigration.
 
-## v0.9.2 (unveröffentlicht)
+## v0.9.2
 
 **Nur automatisch getestet.** Bestehende Clients brauchen `setup.sh profil`, den Transfer-Installer und den Agent-Installer erneut.
 
