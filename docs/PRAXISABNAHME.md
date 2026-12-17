@@ -35,6 +35,20 @@ Nur an Testgeräten ohne echte Schülerdaten. Vorher je Client: `setup.sh profil
 | P1.10 | Während der Ansicht WLAN 10 s aus: erst iPad, dann Client | Bild kommt ohne Neuöffnen wieder | |
 | P1.11 | Während der Ansicht abmelden | Hinweis am Client verschwindet binnen 5 s | |
 
+## P2. Live-Dashboard (0.10.0)
+
+Vorher Agent-Installer erneut ausführen und Schüler neu anmelden (Agent 0.4.0). Last und Dauer: [LASTTEST.md](LASTTEST.md).
+
+| Nr | Schritt | Erwartet | Ergebnis |
+| --- | --- | --- | --- |
+| P2.1 | Übersicht am Desktop und am iPad (hoch und quer) | Sichtbare Karten bewegen sich und sind mit „Live“ gekennzeichnet, am Client erscheint der Hinweis | |
+| P2.2 | Scrollen, Tab wechseln, iPad sperren | Hinweis am nicht sichtbaren Client verschwindet binnen 5 s; danach wieder Bild | |
+| P2.3 | Einzelansicht per Knopf öffnen (iPad) und per Doppelklick (Desktop) | Einzelansicht in höherer Auflösung, übrige Karten pausieren | |
+| P2.4 | Gerät mit altem Agenten | Standbild über Veyon wie bisher | |
+| P2.5 | „Bewegte Vorschauen“ ausschalten, Seite neu laden | Bleibt aus, nur Standbilder | |
+| P2.6 | iPad im Stromsparmodus | Bild oder gekennzeichnetes Standbild, kein eingefrorenes „Live“-Bild | |
+| P2.7 | Prüfung mit Aufsicht | Höchstens 4 bewegte Bilder | |
+
 ## 1. Live-Bild
 
 | Nr | Schritt | Erwartet | Ergebnis |

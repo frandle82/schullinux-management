@@ -3,6 +3,10 @@
 Stand: 16. Dezember 2026. Dieses Dokument beschreibt den Teststatus des
 Stands v0.6.1, veröffentlicht am 16. Dezember 2026. Vor der Veröffentlichung wurde genau der getaggte Stand praktisch abgenommen (siehe unten).
 
+## Änderungen in 0.10.0 (nur Testserver)
+
+140 Python-Tests, Update/Rollback, Profilreset- und Browsertest erfolgreich (16. Dezember 2026, macOS). Vorschauen nur mit Attrappen geprüft; Abnahme: docs/PRAXISABNAHME.md P2, docs/LASTTEST.md.
+
 ## Änderungen in 0.9.2 (nur Testserver)
 
 118 Python-Tests, Update/Rollback, Profilreset- und Browsertest erfolgreich (16. Dezember 2026, macOS). Profilreset, Abgabensicherung, Einsammeln und Wiederverbindung der Live-Ansicht sind nur mit Attrappen geprüft. Praktische Schritte: docs/PRAXISABNAHME.md, Abschnitt P1.

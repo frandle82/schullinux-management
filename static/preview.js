@@ -20,11 +20,12 @@ const previewWait = (img, fails) => fails ? Math.min(previewEvery(img) * 2 ** fa
 
 function previewFigure(d, every) {
   const box = document.createElement("div"), img = document.createElement("img"), note = document.createElement("p");
-  box.className = "shot"; note.className = "shot-note";
-  img.alt = "Live-Bildschirm von " + text(d.name); img.dataset.id = d.id; img.width = 320; img.height = 180;
+  const kind = document.createElement("span");
+  box.className = "shot"; note.className = "shot-note"; kind.className = "shot-kind";
+  img.alt = "Bildschirm von " + text(d.name); img.dataset.id = d.id; img.dataset.name = text(d.name); img.width = 320; img.height = 180;
   if (every) img.dataset.every = every;
-  box.append(img, note);
-  previewWatched.add(img); previewObserver.observe(img); paintPreview(img);
+  box.append(img, note, kind);
+  previewWatched.add(img); previewObserver.observe(img); paintPreview(img); streamWatch(box);
   return box;
 }
 
@@ -34,8 +35,8 @@ function paintPreview(img) {
   // Ein altes Bild darf nicht als Live-Bild erscheinen.
   if (shot && previewAuto(img) && Date.now() - shot.at > Math.max(3 * previewEvery(img), 60) * 1000) { previewCache.delete(id); shot = null; }
   note.title = "";
-  if (shot) { img.src = shot.url; note.textContent = ""; return; }
-  img.removeAttribute("src");
+  if (shot) { img.src = shot.url; note.textContent = ""; return paintStream(img.parentNode); }
+  img.removeAttribute("src"); paintStream(img.parentNode);
   if (!state || !state.fails) { note.textContent = "Bild wird geladen …"; return; }
   const next = previewAuto(img) ? "Neuer Versuch nach " + previewWait(img, state.fails) + "\u00a0s." : "„Aktualisieren“ versucht es erneut.";
   note.textContent = "Kein Bild: " + state.error.slice(0, 80).replace(/\.$/, "") + ". " + next;
@@ -44,13 +45,14 @@ function paintPreview(img) {
 
 function previewDue(img, now) {
   const id = Number(img.dataset.id), state = previewState.get(id);
-  if (previewRunning.has(id)) return false;
+  // Läuft ein Kartenstrom, braucht das Gerät kein Standbild.
+  if (previewRunning.has(id) || streams.get(id)?.playing) return false;
   if (!state) return true;
   return previewAuto(img) && now - state.at >= previewWait(img, state.fails) * 1000;
 }
 
 function pumpPreviews() {
-  for (const img of previewWatched) if (!img.isConnected) { previewObserver.unobserve(img); previewWatched.delete(img); previewVisible.delete(img); }
+  for (const img of previewWatched) if (!img.isConnected) { previewObserver.unobserve(img); streamUnwatch(img.parentNode); previewWatched.delete(img); previewVisible.delete(img); }
   if (!csrf || document.hidden || $("#live-dialog").open) return;
   const now = Date.now(), due = new Set();
   for (const img of previewVisible) if (previewDue(img, now)) due.add(Number(img.dataset.id));
@@ -79,9 +81,9 @@ async function fetchPreview(id) {
 
 function abortPreviews() { for (const control of previewRunning.values()) control.abort(); previewRunning.clear(); }
 // Nach einem Online-/Offline-Wechsel gilt der Fehlerabstand nicht mehr.
-function previewForget(id) { previewRunning.get(id)?.abort(); previewRunning.delete(id); previewState.delete(id); previewCache.delete(id); }
+function previewForget(id) { streamForget(id); previewRunning.get(id)?.abort(); previewRunning.delete(id); previewState.delete(id); previewCache.delete(id); }
 function resetPreviews() {
-  abortPreviews(); previewObserver.disconnect();
+  resetStreams(); abortPreviews(); previewObserver.disconnect();
   for (const set of [previewCache, previewState, previewWatched, previewVisible]) set.clear();
 }
 function refreshScreens() {

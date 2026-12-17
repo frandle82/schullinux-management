@@ -62,3 +62,16 @@ button.danger.small{padding:.35rem .6rem}#exam-note-dialog .quiet,#exam-end-dial
 #agent-dialog{max-width:min(36rem,94vw)}
 #devices-table .actions-col{white-space:normal}#devices-table .actions-col button{min-height:44px}#devices-table td:first-child{white-space:nowrap}
 #devices-table th,#devices-table td{padding-left:.4rem;padding-right:.4rem}
+
+/* Kartenströme: das Video liegt über dem Standbild; die Kennzeichnung sagt, was man sieht. */
+/* contain wie in der Einzelansicht: beim Zuschauen darf kein Bildschirmrand fehlen. */
+.shot video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:#111}
+.shot:not(.is-live) video{opacity:0}
+.shot.is-live .shot-note{display:none}
+.exam-grid .shot video{border-radius:.3rem}
+.device-card .shot{cursor:zoom-in;touch-action:manipulation}
+.shot-kind{position:absolute;z-index:1;right:.35rem;bottom:.35rem;padding:.1rem .4rem;border-radius:.25rem;background:#fff;color:#17233b;font-size:.75rem;font-weight:600;pointer-events:none}
+.shot.is-live .shot-kind{background:#0b57aa;color:#fff}
+.shot-kind:empty{display:none}
+/* Touch (iPad): Doppeltippen ist umständlich, deshalb eine volle Schaltfläche je Karte. */
+@media(pointer:coarse){button,select,.controls label.toggle{min-height:44px}.device-card label{display:flex;align-items:center;gap:.5rem;min-height:44px}.device-check{width:1.25rem;height:1.25rem}.device-card .view-btn{display:block;width:100%;margin-top:.4rem;text-align:center;border:1px solid #c9d4e4}}

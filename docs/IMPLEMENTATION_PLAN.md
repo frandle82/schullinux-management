@@ -39,12 +39,14 @@ Unabhängige Sicherheits- und QA-Prüfung: kein kritischer oder hoher Befund; di
 - Liveansicht 10 min am iPad; WLAN 10 s aus → Bild kommt ohne Neuöffnen wieder; Abmelden beendet Hinweis am Client binnen 5 s.
 
 ## Phase 2 – Live-Dashboard (0.10.0)
-- [ ] P2.1 Vertrag: Modus `vorschau` neben `ansehen`, Fähigkeit `preview`, Grenzen je Lehrkraft und Gerät.
-- [ ] P2.2 Sitzungs-Agent: sparsames Profil, adaptive Auflösung und Bildrate, Einzelansicht hat Vorrang.
-- [ ] P2.3 Server: Sitzungsregeln, Vorrang, Audit.
-- [ ] P2.4 Dashboard (REA): höchstens 4 Kartenströme, Pause für unsichtbare Geräte und Tabs, Rückfall auf Veyon; Desktop und iPad.
-- [ ] P2.5 Automatische Tests und Lasttest-Szenarien.
-- [ ] P2.6 Sicherheits- und QA-Prüfung, Dokumentation.
+- [x] P2.1 Vertrag: Modus `vorschau` neben `ansehen`, Fähigkeit `preview`, Grenzen je Lehrkraft und Gerät.
+- [x] P2.2 Sitzungs-Agent: sparsames Profil, adaptive Auflösung und Bildrate, Einzelansicht hat Vorrang.
+- [x] P2.3 Server: Sitzungsregeln, Vorrang, Audit.
+- [x] P2.4 Dashboard (REA): höchstens 4 Kartenströme, Pause für unsichtbare Geräte und Tabs, Rückfall auf Veyon; Desktop und iPad.
+- [x] P2.5 Automatische Tests und Lasttest-Szenarien.
+- [x] P2.6 Sicherheits- und QA-Prüfung, Dokumentation.
+
+Prüfung: Sicherheit und QA ohne kritische oder hohe Befunde; Befunde (Gerät deaktivieren, Startplätze, Ende der Verbindungsschleife, 403, 10-Minuten-Abbruch, Protokollflut) behoben. Offen (niedrig): Ein hängender Start blockiert die Meldeschleife des Agenten bis 15 s. Abnahme: PRAXISABNAHME.md P2 und LASTTEST.md.
 
 ## Phase 3 – Fernsteuerung (0.11.0)
 - [ ] P3.1 Bedrohungsmodell und Vertrag (Modus `steuern`, DataChannel, Zeit- und Gerätebindung).

@@ -16,6 +16,7 @@ LONG_POLL, COMMAND_TTL = 25, 120  # Sekunden: Warten auf Aufträge, Gültigkeit 
 CHANGED = threading.Condition()  # neuer Auftrag oder neue Rückmeldung
 MAX_BODY, MAX_CONNECTIONS, DAYS_CA, DAYS_LEAF = 32768, 256, 3650, 825
 LIVE_LEASE, LIVE_MAX, LIVE_ANSWER, LIVE_PER_DEVICE, MAX_SDP = 45, 600, 20, 2, 20000  # Sekunden; Größe in Zeichen
+LIVE_MODES, PREVIEWS_PER_USER = ("ansehen", "vorschau"), 4  # LIVE_PER_DEVICE gilt je Modus
 DEADLINE, PER_ADDRESS = 15, 4  # Sekunden je Verbindung insgesamt, gleichzeitige Verbindungen je Client
 # DER-Anfang eines öffentlichen EC-P-256-Schlüssels (SubjectPublicKeyInfo).
 P256 = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
@@ -198,13 +199,27 @@ def live_audit(c, username, action, device_id, mode, at=None):
               (datetime.fromtimestamp(at or time.time(), timezone.utc).isoformat(), username, action, json.dumps([device_id]), json.dumps({"mode": mode})))
 
 
+def live_log(c, username, action, device_id, mode, at=None):
+    """Einzelansicht: Beginn und Ende. Vorschauen entstehen beim Scrollen von selbst und würden das Protokoll
+    verdrängen: je Lehrkraft, Gerät und LIVE_MAX ein Eintrag "live_vorschau"."""
+    if mode != "vorschau":
+        return live_audit(c, username, action, device_id, mode, at)
+    since = datetime.fromtimestamp(time.time() - LIVE_MAX, timezone.utc).isoformat()
+    if action == "live_start" and not c.execute("SELECT 1 FROM audit WHERE action='live_vorschau' AND username=? AND "
+                                                "targets=? AND at>?", (username, json.dumps([device_id]), since)).fetchone():
+        live_audit(c, username, "live_vorschau", device_id, mode)
+
+
 def live_end(c, where, values):
     """Offene Sitzungen beenden; where ist stets ein fester Ausdruck aus diesem Modul."""
     for row in c.execute("SELECT * FROM live_sessions WHERE ended_at IS NULL AND " + where, values).fetchall():
         # Bei abgelaufenen Sitzungen gilt der Ablauf, nicht der Zeitpunkt des Aufräumens.
         ended = min(int(time.time()), row["renewed_at"] + LIVE_LEASE, row["created_at"] + LIVE_MAX)
-        c.execute("UPDATE live_sessions SET ended_at=?,offer=NULL,answer=NULL WHERE id=?", (ended, row["id"]))
-        live_audit(c, row["username"], "live_ende", row["device_id"], row["mode"], ended)
+        # Ein anderer Thread kann die Sitzung seit dem SELECT beendet haben: nur einmal protokollieren.
+        if not c.execute("UPDATE live_sessions SET ended_at=?,offer=NULL,answer=NULL WHERE id=? AND ended_at IS NULL",
+                         (ended, row["id"])).rowcount:
+            continue
+        live_log(c, row["username"], "live_ende", row["device_id"], row["mode"], ended)
 
 
 def live_expire(c):
@@ -212,32 +227,45 @@ def live_expire(c):
     live_end(c, "(renewed_at<? OR created_at<?)", (now - LIVE_LEASE, now - LIVE_MAX))
 
 
-def live_create(c, username, device_id, offer):
-    """Je Lehrkraft eine Einzelansicht: Eine neue beendet die vorige."""
+def live_create(c, username, device_id, offer, mode="ansehen"):
+    """Grenzen je Lehrkraft und Gerät (docs/LIVE_VIEW.md). Bei Ablehnung verwirft der Rollback auch das Ersetzen."""
+    if mode not in LIVE_MODES:
+        raise ValueError("Unbekannter Ansichtsmodus")
     c.execute("BEGIN IMMEDIATE")  # Zählen und Anlegen als ein Schritt
     live_expire(c)
-    live_end(c, "username=?", (username,))
-    if len(live_active(c, device_id)) >= LIVE_PER_DEVICE:
+    if mode == "ansehen":
+        live_end(c, "username=? AND mode='ansehen'", (username,))
+    else:
+        live_end(c, "username=? AND mode='vorschau' AND device_id=?", (username, device_id))
+        if live_active(c, device_id, "ansehen"):
+            raise ValueError("An diesem Gerät läuft eine Einzelansicht")
+        if c.execute("SELECT COUNT(*) FROM live_sessions WHERE username=? AND mode='vorschau' AND ended_at IS NULL",
+                     (username,)).fetchone()[0] >= PREVIEWS_PER_USER:
+            raise ValueError(f"Höchstens {PREVIEWS_PER_USER} Live-Vorschauen gleichzeitig")
+    if len(live_active(c, device_id, mode)) >= LIVE_PER_DEVICE:
         raise ValueError("Dieses Gerät wird bereits von anderen angesehen")
+    if mode == "ansehen":
+        live_end(c, "device_id=? AND mode='vorschau'", (device_id,))  # Vorrang der Einzelansicht
     session, now = secrets.token_hex(16), int(time.time())
     c.execute("INSERT INTO live_sessions(id,username,device_id,mode,created_at,renewed_at,offer) VALUES(?,?,?,?,?,?,?)",
-              (session, username, device_id, "ansehen", now, now, offer))
-    live_audit(c, username, "live_start", device_id, "ansehen")
+              (session, username, device_id, mode, now, now, offer))
+    live_log(c, username, "live_start", device_id, mode)
     return session
 
 
 def live_renew(c, session, username):
     live_expire(c)
-    return c.execute("UPDATE live_sessions SET renewed_at=? WHERE id=? AND username=? AND ended_at IS NULL",
+    return c.execute("UPDATE live_sessions SET renewed_at=? WHERE id=? AND username=? AND ended_at IS NULL "
+                     "AND device_id IN (SELECT id FROM devices WHERE enabled=1)",
                      (int(time.time()), session, username)).rowcount
 
 
-def live_active(c, device_id):
+def live_active(c, device_id, mode=None):
     now = int(time.time())
     return [r[0] for r in c.execute(
         "SELECT s.id FROM live_sessions s JOIN devices d ON d.id=s.device_id AND d.enabled=1 "
-        "WHERE s.device_id=? AND s.ended_at IS NULL AND s.renewed_at>=? AND s.created_at>=?",
-        (device_id, now - LIVE_LEASE, now - LIVE_MAX))]
+        "WHERE s.device_id=? AND s.ended_at IS NULL AND s.renewed_at>=? AND s.created_at>=? AND (? IS NULL OR s.mode=?)",
+        (device_id, now - LIVE_LEASE, now - LIVE_MAX, mode, mode))]
 
 
 def live_wait(connect, session, timeout):
@@ -378,9 +406,10 @@ def pending_commands(c, device_id):
     r = c.execute("SELECT * FROM internet_lock_states WHERE device_id=? AND command_id IS NOT NULL AND command_expires>?",
                   (device_id, int(time.time()))).fetchone()
     if not r:
-        live = c.execute("SELECT id,offer FROM live_sessions WHERE device_id=? AND ended_at IS NULL AND offer IS NOT NULL "
-                         "AND created_at>=? ORDER BY created_at LIMIT 1", (device_id, int(time.time()) - LIVE_ANSWER)).fetchone()
-        return [{"id": live["id"], "action": "live-start", "offer": live["offer"]}] if live else []
+        # Einzelansicht zuerst: Der Client führt je Meldung nur einen Auftrag aus.
+        live = c.execute("SELECT id,offer,mode FROM live_sessions WHERE device_id=? AND ended_at IS NULL AND offer IS NOT NULL "
+                         "AND created_at>=? ORDER BY mode='vorschau',created_at,rowid LIMIT 1", (device_id, int(time.time()) - LIVE_ANSWER)).fetchone()
+        return [{"id": live["id"], "action": "live-start", "offer": live["offer"], "mode": live["mode"]}] if live else []
     command = {"id": r["command_id"], "action": "internet-lock" if r["locked"] else "internet-unlock"}
     if r["locked"]:
         command["domains"] = json.loads(r["command_domains"])

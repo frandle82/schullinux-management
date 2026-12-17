@@ -1,6 +1,6 @@
 # Live-Ansicht (Phase 3): Entwurf
 
-Status: Einzelansicht umgesetzt, nur automatisch getestet (GStreamer als Attrappe). Kartenströme und sparsame Qualitätsstufe fehlen noch; die Karten zeigen weiter Veyon-Vorschauen. Der Machbarkeitstest (`tools/live-spike.py`) lief am 16. Dezember 2026 an einem Xubuntu-Client mit Safari auf dem iPad.
+Status: Einzelansicht am Gerät bestätigt (0.9.0/0.9.1); Kartenströme und adaptive Stufen (0.10.0) nur automatisch getestet. Lasttest: [LASTTEST.md](LASTTEST.md). Der Machbarkeitstest (`tools/live-spike.py`) lief am 16. Dezember 2026 an einem Xubuntu-Client mit Safari auf dem iPad.
 
 ## Aufbau
 - Sitzungs-Agent in der X11-Schülersitzung: `ximagesrc` → H.264 → `webrtcbin` (GStreamer). Er spricht nur lokal mit `slmc-agent`.
@@ -15,7 +15,7 @@ Status: Einzelansicht umgesetzt, nur automatisch getestet (GStreamer als Attrapp
 - Tabelle `live_sessions` (additiv). Audit: Lehrkraft, Gerät, Beginn, Ende, Modus. Keine SDP-Inhalte im Protokoll.
 
 ## Grenzen und Abnahme
-- Einzelansicht 720p, 10 fps; eine je Lehrkraft, höchstens zwei je Gerät. Geplant: höchstens 4 Kartenströme (480 px, 2 fps).
+- Einzelansicht 720p, 10 fps; eine je Lehrkraft, höchstens zwei je Gerät. Kartenströme siehe Vertrag unten.
 - Sitzung endet bei Schließen, Abmeldung, Gerätewechsel, Verbindungsverlust und spätestens nach 10 Minuten.
 - Der Client zeigt sichtbar an, dass er beobachtet wird.
 - Fehler werden angezeigt, Wiederholung mit wachsendem Abstand.
@@ -23,3 +23,13 @@ Status: Einzelansicht umgesetzt, nur automatisch getestet (GStreamer als Attrapp
 - Die Schülersitzung kann ihren eigenen Sitzungs-Agenten beenden oder das Bild fälschen; die Lehrkraft sieht dann einen Fehler oder ein falsches Bild.
 - Bei aktiver Internetsperre muss das Netz des iPads in den Schulnetzen stehen, sonst blockiert sie den Bildstrom.
 - Praktisch: iPad-Safari, ein Client, danach 4 gleichzeitig; CPU-Last am Client messen.
+
+## Vertrag Kartenströme (0.10.0)
+- `POST /api/live-sessions` erhält optional `"mode": "vorschau"` (Standard `"ansehen"`). `vorschau` braucht die Fähigkeit `preview`.
+- Grenzen: je Lehrkraft höchstens 4 Vorschauen (eine weitere wird abgelehnt) und 1 Einzelansicht; eine neue Vorschau derselben Lehrkraft für dasselbe Gerät ersetzt die alte. Je Gerät höchstens 2 Einzelansichten und 2 Vorschauen.
+- Vorrang: Läuft an einem Gerät eine Einzelansicht, werden dessen Vorschauen beendet und neue abgelehnt. Die Einzelansicht wird als Auftrag zuerst zugestellt. Der Browser beendet beim Öffnen der Einzelansicht seine Vorschauen.
+- Auftrag `live-start {"id","offer","mode"}`; lokal `{"op":"start","session","offer","mode"}`. Der Sitzungs-Agent meldet in der Antwort auf `sync` `"preview": true`; nur dann meldet der Agent die Fähigkeit `preview` (ein älterer Sitzungs-Agent sendete sonst 720p).
+- Profile: `ansehen` 1280x720, 10 fps, 2000 kbit/s; `vorschau` 480x270, 2 fps, 200 kbit/s. Stufen abwärts nach CPU-Last des Clients: Einzelansicht 720p/10, 720p/7, 540p/7, 360p/5; Vorschau 270p/2, 180p/1. Zurück nach länger geringer Last.
+- Dashboard: höchstens 4 Ströme; nur sichtbare Karten bei sichtbarem Tab; alles andere weiter Standbild über Veyon. Fehler eines Stroms: Standbild, neuer Versuch frühestens nach 60 s (wachsend).
+- Protokoll der Vorschauen: ein Eintrag `live_vorschau` je Lehrkraft, Gerät und 10 Minuten statt Beginn/Ende. Einzelansichten weiter mit `live_start`/`live_ende`.
+- Der Browser baut Vorschauen nach 9,5 Minuten neu auf, da der Server jede Sitzung nach 10 Minuten beendet.

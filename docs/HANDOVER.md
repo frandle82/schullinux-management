@@ -5,7 +5,7 @@ Vor der ersten fachlichen Anfrage die Skill-Prüfung gemäß `docs/SKILL_PREFLIG
 Start: Repository und Branch prüfen, AGENTS.md lesen, docs/CURRENT_STATE.md und ROADMAP.md abgleichen. Keine Installation oder Veröffentlichung ohne Freigabe.
 
 ## Nächster Schritt
-0.9.2 an einem Testclient abnehmen (PRAXISABNAHME.md, P1): zuerst `setup.sh profil`, Transfer- und Agent-Installer erneut ausführen. Aufgabenstand in IMPLEMENTATION_PLAN.md.
+0.9.2 und 0.10.0 an Testclients abnehmen (PRAXISABNAHME.md P1, P2; LASTTEST.md): zuerst `setup.sh profil`, Transfer- und Agent-Installer erneut ausführen. Aufgabenstand in IMPLEMENTATION_PLAN.md.
 
 Entscheidungen (Andreas, 2026-12-16): lokale Commits je Phase auf eigenem Branch, kein Push; gesicherte Abgaben werden nach 14 Tagen automatisch gelöscht.
 
