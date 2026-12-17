@@ -241,7 +241,7 @@ try {
  const tap=async(key,code,options)=>{await down(key,code,options);await up(key,code,options);};
  const touch=(type,points=[])=>send("Input.dispatchTouchEvent",{type,touchPoints:points.map((p,i)=>({x:p.x,y:p.y,id:p.id??i}))});
  const sent=async(all=false)=>{await wait(120);const list=await run(`return C.sent.splice(0);`);return all?list:list.filter(m=>m.t!=='ping');};
- const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+ const same=(a,b)=>{const ok=JSON.stringify(a)===JSON.stringify(b);if(!ok)console.error('Erwartet',JSON.stringify(b),'erhalten',JSON.stringify(a));return ok;};
  const key=(k,d=true)=>({t:'k',k,d});
 
  await viewport(1280,900);
