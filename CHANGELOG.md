@@ -1,5 +1,15 @@
 # Änderungsprotokoll
 
+## v0.13.1
+
+**Fehlerbehebung für den Testserver nach der ersten Praxisprüfung von 0.13.0** (Testclient Terra, Xubuntu). Keine Datenbankänderung. Agent 0.7.1, Server und Client-Paket 0.13.1.
+
+- **Screenshot, Vorschau und Live-Ansicht fielen aus** (Fehler in 0.13.0): Der Sitzungs-Agent rief `try_pull_sample` auf, das PyGObject ohne die Bibliothek `GstApp` nicht kennt. Die Ausnahme riss die Verbindung zum Agenten ab; die automatische Vorschau löste sie jedes Mal neu aus, die Live-Ansicht blieb schwarz („Der Agent dieses Geräts ist nicht verbunden“). Jetzt wird das Bild über das Signal `try-pull-sample` geholt, und ein Aufnahmefehler wird als Fehlermeldung gemeldet, statt die Verbindung zu beenden. Regressionstests mit einer Attrappe ohne `try_pull_sample`. Auf einem echten Client erst nach der Installation von 0.13.1 geprüft.
+- **`schullinux-client-setup` ohne `--migrate` registriert immer neu** (Fehler in 0.13.0): Bei vorhandenen Zertifikatsdateien wurde die Registrierung stillschweigend übersprungen und der Registrierungscode nicht verwendet. Ein Client, dessen Gerät im Dashboard gelöscht wurde, ließ sich so nicht neu registrieren („Zertifikat ist nicht (mehr) zugelassen“).
+- Hinweis am Ende der Einrichtung: Der Schüler muss sich einmal ab- und wieder anmelden (neuer Sitzungs-Agent).
+
+**Update:** Server mit `sudo schullinux-update v0.13.1`. Clients mit Agent 0.7.0 aktualisiert die Agent-Verwaltung (Pakete prüfen, freigeben, aktualisieren); der Schüler meldet sich danach einmal neu an.
+
 ## v0.13.0
 
 **Nur für den Testserver, ohne Praxisabnahme.** Neue Tabellen `agent_packages`, `agent_update_runs`, `agent_update_jobs`, `presentations`, `device_hostkeys` und Spalten in `agents`/`enrollment_tokens` entstehen beim Update ohne Verlust bestehender Daten (Migration aus den Ständen 0.7.0, 0.11.0, 0.12.0 und 0.1 getestet). **Clients mit Agent 0.6.0 brauchen einmalig `schullinux-client-setup --migrate`** (docs/CLIENT_UPDATE.md); danach aktualisiert die Agent-Verwaltung zentral.
