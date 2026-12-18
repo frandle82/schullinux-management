@@ -145,11 +145,15 @@ async function egLoadPackages() {
     egInfo = await api("/api/onboarding/info"); const p = egInfo.package, url = location.origin + "/setup";
     const facts = el("dl", { className: "facts" }, ...(p ? [["Datei", p.file], ["Version", p.version || egInfo.version], ["Größe", Math.max(1, Math.round(p.size / 1024)) + " KB"], ["SHA-256", p.sha256]] : [["Paket", "Auf dem Server liegt kein Installationspaket"]])
       .flatMap(([k, v]) => [el("dt", {}, k), el("dd", { className: "mono" }, text(v))]));
+    const fp = (egInfo.tls_sha256 || "").match(/.{1,4}/g);
+    const fpBox = el("div", { className: "eg-fingerprint" }, el("h3", {}, "Fingerabdruck dieses Servers"),
+      el("p", { className: "hint" }, "Hat der Schülercomputer dem Serverzertifikat nicht vertraut (selbst signiertes Zertifikat, der Normalfall), laden Sie die Schulkonfiguration herunter, bringen sie per Datenträger zum Computer und geben im Einrichtungsprogramm diesen Fingerabdruck zur Bestätigung ein. Der Vergleich sichert, dass die Datei von diesem Server stammt."),
+      fp ? el("p", { className: "mono" }, text(fp.join(" "))) : el("p", { className: "state error" }, "Der Fingerabdruck ist nicht lesbar: Webzertifikat des Servers prüfen."));
     const qr = el("figure", { className: "eg-qr" }); try { qr.append(qrSvg(url, "QR-Code der Einrichtungsadresse")); } catch (e) { qr.append(el("p", { className: "state error" }, "QR-Code nicht möglich: " + e.message)); }
     qr.append(el("figcaption", {}, "Mit dem Tablet oder Telefon scannen, um die Adresse am Computer einzutippen."));
     const copy = el("button", { type: "button", className: "quiet small", onclick: () => egCopy(url, copy) }, "Adresse kopieren");
     const cfg = el("button", { type: "button", className: "quiet small", onclick: () => egDownloadConfig(cfg) }, "Schulkonfiguration herunterladen");
-    box.replaceChildren(el("div", { className: "eg-pkg" }, el("div", {}, el("p", { className: "hint" }, "Öffentliche Einrichtungsseite für Schülercomputer (ohne Anmeldung, zeigt keine Gerätedaten und keine Codes):"), el("p", {}, el("a", { href: "/setup", target: "_blank", rel: "noopener" }, url)), el("div", { className: "eg-actions" }, copy, cfg), facts), qr),
+    box.replaceChildren(el("div", { className: "eg-pkg" }, el("div", {}, el("p", { className: "hint" }, "Öffentliche Einrichtungsseite für Schülercomputer (ohne Anmeldung, zeigt keine Gerätedaten und keine Codes):"), el("p", {}, el("a", { href: "/setup", target: "_blank", rel: "noopener" }, url)), el("div", { className: "eg-actions" }, copy, cfg), facts, fpBox), qr),
       el("p", { className: "hint" }, "Vertrauen: Die Herkunft des Pakets sichert allein die gesicherte HTTPS-Verbindung zu diesem Server (Methode A) oder eine Schulkonfiguration, die Sie selbst auf einem Datenträger übergeben (Methode B). Prüfsumme und Signatur auf der Seite schützen vor Übertragungsfehlern, nicht vor einem fremden Server. Die Schulkonfiguration enthält keine geheimen Schlüssel und keine Codes."),
       egHelp("download"), egHelp("install"), egHelp("zertifikat"));
   } catch (e) { egErr(box, e); }
