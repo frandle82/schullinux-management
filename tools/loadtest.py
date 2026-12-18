@@ -25,6 +25,7 @@ CFG.write_text(json.dumps({"enabled": True, "bind": "127.0.0.1", "port": 8444, "
 agent_server.CFG = CFG
 
 CAPS = ["heartbeat", "screen-lock", "input-lock", "message", "launch", "open-url", "user-info", "logout", "reboot", "shutdown"]
+AGENT_WAIT = 2  # Sekunden Long-Poll; tools/loadtest_scale.py setzt 25 wie client/schullinux-agent
 SCENARIOS = [("Einzeltest", 1, 1), ("Kleingruppe", 10, 1), ("Klassenraum", 25, 1), ("Vollauslastung", 50, 1),
              ("Parallelbetrieb", 50, 2), ("Mehrbenutzerbetrieb", 50, 4)]
 
@@ -58,7 +59,7 @@ class Stats:
 def agent(device, stop, stats, ready):
     fp, result = f"fp{device}", None
     while not stop.is_set():
-        data = {"protocol": 1, "version": "0.6.0", "capabilities": CAPS, "wait": 2, "result": result,
+        data = {"protocol": 1, "version": "0.6.0", "capabilities": CAPS, "wait": AGENT_WAIT, "result": result,
                 "report": {"user": "schueler", "graphical": True, "hostname": f"pc{device}", "screen_lock": False, "input_lock": False, "apps": []}}
         result = None
         started = time.monotonic()
