@@ -225,7 +225,7 @@ try {
   status=new Map(devices.map(d=>[d.id,d.id!==2005]));agentsEnabled=true;controlMode='agent-first';
   agents=new Map(devices.map(d=>[d.id,{state:'verbunden',capabilities:['message','launch','screen-lock','input-lock'],report:null}]));
   q('[data-view=dashboard]').click();render();J.select(devices.map(d=>d.id));
-  return {defaults,nav:q('[data-view=steuerung]').classList.contains('admin'),power:['neustarten','herunterfahren'].every(a=>q('[data-action='+a+']').classList.contains('admin')),version:q('.brand small').textContent==='Management Center 0.14.0'};})()`);
+  return {defaults,nav:q('[data-view=steuerung]').classList.contains('admin'),power:['neustarten','herunterfahren'].every(a=>q('[data-action='+a+']').classList.contains('admin')),version:q('.brand small').textContent==='Management Center 0.14.1'};})()`);
  must("Auftragsansicht, Vorbereitung",jobSetup);
  // Ergebnisansicht: kein Erfolg vor "success", Zwischenzustände, Wiederholung über Veyon, Ende der Abfrage.
  const jobsA=await evaluate(`(async()=>{const {q,pause,until,evil}=J,J_=J;
