@@ -1,0 +1,14 @@
+# Sicherheitsprüfung 0.14.0
+
+Unabhängige, schreibgeschützte Prüfung durch den Subagenten security-reviewer gegen den Stand vor der Korrektur. Die Befunde wurden behoben und mit Regressionstests abgesichert.
+
+| Nr. | Stufe | Befund | Behebung | Test |
+| --- | --- | --- | --- | --- |
+| 1 | mittel | Die Reparatur las Agentenadresse und Zertifizierungsstelle aus `/var/lib/schullinux-agent` (Konto `slmc-agent`) und installierte danach als root die Schlüssel aus `/v1/setup-extras`. Ein kompromittierter Agent hätte Ziel und CA austauschen können. | `mtls(..., trusted=True)`: Host, Port und CA nur aus der root-eigenen `/etc/schullinux/school.json`; lokale CA wird gegen `agent_ca_sha256` geprüft; ohne Schulkonfiguration bricht die Reparatur ab (Hinweis `--config` oder `--migrate`). | `test_repair_trusts_only_the_root_owned_school_config_not_the_agent_directory` |
+| 2 | mittel | Eine fremde, selbst signierte Schulkonfiguration verifizierte formal und wurde als „Serveridentität bestätigt“ angezeigt und dauerhaft gespeichert. Die Signatur belegt nur Unversehrtheit, nicht Herkunft. | Aus einer Datei geladene Konfiguration braucht die Bestätigung des Fingerabdrucks (`--config-fingerprint`, im GUI ein Eingabefeld mit dem angezeigten Wert). Ohne Übereinstimmung wird nichts gesendet und nichts gespeichert (Code `config-unconfirmed`). Der Polkit-Helfer reicht den Wert weiter. | `test_a_config_file_needs_the_fingerprint_confirmed_before_anything_is_sent_or_stored` |
+| 3 | niedrig | „Verwerfen“ rief `forget_device` auch dann auf, wenn kein vorbereitetes Gerät gelöscht wurde (Auswahlen und Agentendaten eines regulären Geräts betroffen). | `forget_device` nur noch, wenn genau eine Zeile gelöscht wurde. | `test_discard_on_a_regular_device_changes_nothing` |
+| 4 | niedrig | `/setup/school-config.json` (öffentlich) startete bei jedem Abruf mehrere openssl-Prozesse. | Das signierte Dokument wird je Eingangsstand (Zertifikate, Agentenkonfiguration, Version, Vertrauensschlüssel) höchstens fünf Minuten zwischengespeichert. Eine Ratenbegrenzung in Nginx (`limit_req`) ist empfohlen, aber nicht Teil dieses Repositorys und nicht in Produktion geprüft. | `test_school_config_is_cached_until_an_input_changes` |
+
+Vom Prüfer ausdrücklich bestätigt: Der Code wird erst nach bestätigter Serveridentität gesendet (kein Trust-on-first-use), Polkit-Aktion und Helfer sind gehärtet, RBAC und CSRF sind wirksam, das Audit-Log enthält keine Codes, Codes liegen nur als Hash vor und werden atomar verbraucht, die mTLS-Meldeendpunkte sind gesichert, die Oberfläche ist XSS-sicher, Codes liegen nur im Arbeitsspeicher, `/setup` hat eine strenge CSP.
+
+Offen: Die Diagnose `pgrep -f schullinux-session-agent` kann durch einen beliebigen Schülerprozess erfüllt werden; sie dient nur der Anzeige. Die `update_keys` der Schulkonfiguration werden auf dem Client nicht verglichen.

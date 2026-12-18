@@ -1,0 +1,28 @@
+:root{--bg:#f4f6fa;--card:#fff;--ink:#14213d;--muted:#52607a;--line:#d6dce8;--accent:#1d4ed8;--accent-ink:#fff;--error:#b42318;--ok:#067647}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:1rem/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.setup{max-width:46rem;margin:0 auto;padding:1.5rem 1rem 3rem}
+header{margin:1rem 0 1.5rem}
+.eyebrow{margin:0;font-size:.8rem;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);font-weight:600}
+h1{margin:.2rem 0;font-size:2rem;line-height:1.2}
+h2{margin:0 0 .6rem;font-size:1.15rem}
+.lead{margin:.2rem 0 0;color:var(--muted)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:.75rem;padding:1.1rem 1.25rem;margin:0 0 1rem}
+.facts{margin:0 0 1rem;display:grid;gap:.5rem}
+.facts div{display:grid;grid-template-columns:8rem 1fr;gap:.5rem}
+.facts dt{color:var(--muted)}
+.facts dd{margin:0;overflow-wrap:anywhere}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.9rem}
+.button{display:inline-block;min-height:3rem;padding:.8rem 1.4rem;background:var(--accent);color:var(--accent-ink);border-radius:.6rem;font-weight:600;text-decoration:none}
+.button:focus-visible,button:focus-visible,a:focus-visible,summary:focus-visible,pre:focus-visible{outline:3px solid #f59e0b;outline-offset:2px}
+button.quiet{min-height:2.75rem;padding:.5rem 1rem;border:1px solid var(--line);border-radius:.5rem;background:#fff;color:var(--ink);font:inherit;cursor:pointer}
+.command{margin:.5rem 0;padding:.8rem 1rem;background:#0f172a;color:#e2e8f0;border-radius:.5rem;overflow-x:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.steps{margin:0;padding-left:1.3rem}.steps li{margin:.35rem 0}
+.plain{margin:0;padding-left:1.2rem}.plain li{margin:.3rem 0}
+.hint{color:var(--muted);font-size:.92rem}
+.notice{margin:0 0 .8rem;padding:.7rem .9rem;border-radius:.5rem;background:#eef2ff}
+.notice.error{background:#fef3f2;color:var(--error)}
+.hidden{display:none!important}
+summary{cursor:pointer;min-height:2.5rem;font-weight:600}
+@media (max-width:30rem){.facts div{grid-template-columns:1fr}h1{font-size:1.6rem}}
+@media (prefers-color-scheme:dark){:root{--bg:#0b1220;--card:#111a2e;--ink:#e6ebf5;--muted:#9aa8c2;--line:#26324d;--accent:#3b82f6;--error:#fda29b}.notice{background:#16233f}.notice.error{background:#3a1512}button.quiet{background:#111a2e}}

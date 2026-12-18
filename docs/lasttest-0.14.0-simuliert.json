@@ -1,0 +1,57 @@
+{
+ "hinweis": "Simulation im selben Prozess, ohne TLS und Netz, auf dem Entwicklungsrechner. Keine Messung auf Raspberry Pi 5.",
+ "ergebnisse": [
+  {
+   "Clients": 1,
+   "Eingerichtet": 1,
+   "Fehler": 0,
+   "Fehlerbeispiele": [],
+   "Gesamtdauer_s": 0.04,
+   "Registrierung_Median_s": 0.033,
+   "Registrierung_P95_s": 0.033,
+   "Dashboard_Abfrage_Median_s": 0.003,
+   "Dashboard_Abfrage_Max_s": 0.003,
+   "CPU_Prozent_eines_Kerns": 42.2,
+   "Spitzen_RSS_MB": 34.6
+  },
+  {
+   "Clients": 10,
+   "Eingerichtet": 10,
+   "Fehler": 0,
+   "Fehlerbeispiele": [],
+   "Gesamtdauer_s": 0.2,
+   "Registrierung_Median_s": 0.088,
+   "Registrierung_P95_s": 0.142,
+   "Dashboard_Abfrage_Median_s": 0.043,
+   "Dashboard_Abfrage_Max_s": 0.043,
+   "CPU_Prozent_eines_Kerns": 78.7,
+   "Spitzen_RSS_MB": 37.8
+  },
+  {
+   "Clients": 25,
+   "Eingerichtet": 25,
+   "Fehler": 0,
+   "Fehlerbeispiele": [],
+   "Gesamtdauer_s": 0.63,
+   "Registrierung_Median_s": 0.236,
+   "Registrierung_P95_s": 0.384,
+   "Dashboard_Abfrage_Median_s": 0.171,
+   "Dashboard_Abfrage_Max_s": 0.171,
+   "CPU_Prozent_eines_Kerns": 73.8,
+   "Spitzen_RSS_MB": 42.3
+  },
+  {
+   "Clients": 50,
+   "Eingerichtet": 50,
+   "Fehler": 0,
+   "Fehlerbeispiele": [],
+   "Gesamtdauer_s": 1.09,
+   "Registrierung_Median_s": 0.224,
+   "Registrierung_P95_s": 0.653,
+   "Dashboard_Abfrage_Median_s": 0.265,
+   "Dashboard_Abfrage_Max_s": 0.265,
+   "CPU_Prozent_eines_Kerns": 70.8,
+   "Spitzen_RSS_MB": 43.5
+  }
+ ]
+}

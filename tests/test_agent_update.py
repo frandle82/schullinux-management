@@ -144,7 +144,7 @@ class PackageTest(Case):
             self.assertEqual(agent_update.scan(c, app.VERSION)['found'], [])
 
     def test_a_package_for_another_server_version_is_not_offered(self):
-        make_package(self.base, self.kid, '0.8.0', min_server='0.14.0')
+        make_package(self.base, self.kid, '0.8.0', min_server='0.15.0')
         self.call('/api/agent-updates/rescan', 'POST', {}, self.admin)
         self.call('/api/agent-updates/approve', 'POST', {'version': '0.8.0'}, self.admin)
         with app.con() as c:

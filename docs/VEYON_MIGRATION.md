@@ -21,4 +21,4 @@
 Ein eigener Präsentationsmodus wurde in 0.13.0 **nicht** gebaut. Ein sinnvoller Entwurf ist eine Weiterverteilung eines einmal kodierten Bildes (Relay oder SFU) vom Quellgerät an die Empfänger, damit der Quell-Celeron nicht je Empfänger kodiert; der Anzeige-Client auf den Empfängern fehlt noch. Grenzen, die dabei gelten: Safari/iPadOS kann den Lehrer-Bildschirm nicht zuverlässig in die Seite einspeisen, die Quelle muss deshalb ein SchulLinux-Client oder ein anderer Rechner mit Agent sein. Die Tabelle `presentations` ist angelegt und ungenutzt. Bis dahin: Betriebsart `agent-first` und Veyon-Demo.
 
 ## Umstieg
-1. `sudo schullinux-update v0.13.0`; 2. Clients per Agent-Verwaltung aktualisieren; 3. Dashboard → Steuerung → Betriebsart `agent-only`; 4. Test ohne Veyon (PRAXISABNAHME_0.13.0.md); 5. Veyon erst danach selbst entfernen.
+1. `sudo schullinux-update v0.13.0`; 2. Clients per Geräteeinrichtung → Agenten und Updates aktualisieren; 3. Dashboard → Steuerung → Betriebsart `agent-only`; 4. Test ohne Veyon (PRAXISABNAHME_0.13.0.md); 5. Veyon erst danach selbst entfernen.

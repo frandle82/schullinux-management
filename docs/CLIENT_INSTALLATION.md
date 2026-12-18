@@ -1,34 +1,47 @@
-# Erstinstallation eines Xubuntu-Clients (ab 0.13.0)
+# Erstinstallation eines Xubuntu-Clients (ab 0.14.0)
 
-Alle Befehle sagen, wo sie laufen. Der Befehl ersetzt die bisherige Handarbeit (Repository, Zertifikatskopie, vier Skripte).
+Der Standardweg braucht kein Terminal und keine Anleitung außerhalb des Dashboards. Vertrauensmodell und Hintergründe: [ONBOARDING.md](ONBOARDING.md). Jeder Befehl sagt, wo er läuft.
 
-## 1. Im Dashboard (Browser, Administrator)
-Registrierungen → **Neues Gerät registrieren** (Name, Raum, Funktionen) → Code, Fingerabdruck und Befehl notieren. Dort steht auch der Download und die SHA-256-Summe des Installationspakets.
+## Standardweg
+1. **Dashboard (Browser, Administrator):** Geräteeinrichtung → **Neues Gerät einrichten**. Schritte 1 bis 3 (Voraussetzungen, Gerät festlegen, Installationspaket).
+2. **Am neuen Computer (Browser):** die im Assistenten angezeigte Adresse `https://SERVER:8443/setup` öffnen, Paket herunterladen, per Doppelklick installieren und das Administratorpasswort bestätigen. Zeigt der Browser eine Zertifikatswarnung: nicht fortfahren, stattdessen die Schulkonfiguration verwenden (siehe unten).
+3. **Am neuen Computer:** Anwendungen → System → **SchulLinux Einrichtung** öffnen.
+4. **Dashboard:** Schritt 4 → Code erzeugen. Der Code gilt 15 Minuten und nur einmal. **Am Computer** den Code eintragen. Das Programm bestätigt zuerst die Identität des Servers und sendet den Code erst danach.
+5. **Dashboard:** Schritt 5 zeigt Fortschritt und Funktionsprüfung. Der Schüler meldet sich einmal an; erst dann startet der Sitzungsdienst.
 
-## 2. Auf dem neuen Xubuntu-Client (Terminal, ein Administratorkonto mit sudo)
-```bash
-curl -k -o schullinux-client.deb https://SERVER:8443/client/schullinux-client_0.13.0_all.deb
-sha256sum schullinux-client.deb          # muss genau der SHA-256-Summe im Dashboard entsprechen
-sudo apt-get install ./schullinux-client.deb
-sudo schullinux-client-setup --server SERVER --fingerprint FINGERABDRUCK
-```
-`-k` ist hier nur zulässig, weil die Summe gegen das Dashboard geprüft wird; die Serveridentität für den Code prüft das Programm danach selbst über den Fingerabdruck. Das Programm fragt den Code verdeckt ab und zeigt je Schritt OK oder FEHLER mit dem tatsächlichen Ergebnis: Betriebssystem, Voraussetzungen (inkl. GStreamer-Pakete), Serveridentität, Geräteschlüssel und -zertifikat, Agent und Sitzungs-Agent, Dateiübertragung, Wartung/Internetsperre, Meldung des Agenten beim Server. Bei einem Fehler endet es mit Fehlercode und meldet keinen Erfolg.
+## Schulkonfiguration (Methode B, ohne Browserwarnung und für Images)
+Dashboard → Geräteeinrichtung → Installationspakete → **Schulkonfiguration herunterladen** (`schulkonfiguration.json`) und auf einem Datenträger zum Computer bringen. Im Programm „SchulLinux Einrichtung“ die Datei auswählen. Alternativ im Terminal:
+
+| Ausführungsort | Benutzer | Berechtigung | Befehl |
+| --- | --- | --- | --- |
+| Xubuntu-Schülercomputer | Administrator des Computers | sudo | `sudo schullinux-client-setup --config /pfad/zu/schulkonfiguration.json` |
+
+## Terminal-Alternative zur Installation
+| Ausführungsort | Benutzer | Berechtigung | Befehl |
+| --- | --- | --- | --- |
+| Xubuntu-Schülercomputer | Administrator des Computers | sudo | `cd "$(xdg-user-dir DOWNLOAD 2>/dev/null \|\| echo "$HOME/Downloads")"` und `sudo apt install ./schullinux-client_<Version>_all.deb` |
+
+Es gibt keinen Befehl der Form „Skript aus dem Netz direkt an die Shell“. Die Befehle in den Dashboard-Hilfen lassen sich kopieren, aber nicht aus dem Dashboard ausführen.
+
+## Expertenweg (Methode C)
+Dashboard → Installationspakete zeigt den Fingerabdruck des Serverzertifikats. Am Computer: `sudo schullinux-client-setup --server SERVER --fingerprint FINGERABDRUCK` (Erweiterte Einrichtung im Programm). Nur für Ausnahmen.
 
 ## Bestehende Clients (0.12.0 oder älter) übernehmen
-Auf dem Client, wie oben bis zur Installation des Pakets, dann:
-```bash
-sudo schullinux-client-setup --migrate --server SERVER --fingerprint FINGERABDRUCK
-```
-Die Registrierung und das Gerätezertifikat bleiben (keine neue Registrierung), vorhandene Konfiguration, Abgaben und Fernsteuerungsfreigabe bleiben unverändert. Es werden Agent 0.7.0, Updater, Vertrauensschlüssel und Dienstdateien installiert; danach aktualisiert die Agent-Verwaltung zentral. Eine Fernübernahme über den bestehenden Wartungskanal ist nicht umgesetzt: Der Kanal erlaubt nur feste Aktionen (Status, Updates, Neustart) und bewusst keine freie Befehlsausführung.
+Paket wie oben installieren, dann (Registrierung und Zertifikat bleiben, keine neue Registrierung):
+
+| Ausführungsort | Benutzer | Berechtigung | Befehl |
+| --- | --- | --- | --- |
+| Xubuntu-Schülercomputer | Administrator des Computers | sudo | `sudo schullinux-client-setup --migrate --config /pfad/zu/schulkonfiguration.json` |
+
+Danach aktualisiert Geräteeinrichtung → Agenten und Updates zentral. Ein bereits registrierter Computer wird **nie** stillschweigend neu registriert: Ohne `--migrate`, `--repair` oder `--reenroll` bricht das Programm mit einer Erklärung ab.
 
 ## Nach der Einrichtung
-
-- **Der Schüler meldet sich einmal ab und wieder an.** Erst dann startet der neue Sitzungs-Agent; bis dahin läuft der alte weiter (Live-Ansicht, Vorschau und Screenshot fehlen).
-- **Ein im Dashboard gelöschtes Gerät nicht wieder verwenden.** Beim Löschen verfällt das Zertifikat des Clients („Zertifikat ist nicht (mehr) zugelassen“). Neu registrieren: Dienst stoppen, `sudo rm -f /var/lib/schullinux-agent/client.crt`, neuen Code erzeugen, `schullinux-client-setup --code …` (ab 0.13.1 ohne Löschen der Datei). Zum Aufräumen „Sperren“ statt „Löschen“ verwenden.
-- Die Dateiübertragung wird nur bei einer **frischen Registrierung** eingerichtet und braucht auf dem Server `/etc/schullinux/transfer.json` und einen Schlüssel unter `/var/lib/schullinux/ssh` (`deployment/server/transfer-key.sh`; das Skript liegt nur im Repository, nicht in `/opt/schullinux`).
+- **Der Schüler meldet sich einmal ab und wieder an.** Erst dann startet der Sitzungsdienst. Bis dahin steht in der Funktionsprüfung „Der Sitzungsdienst wird nach der nächsten Anmeldung des Schülers verfügbar“.
+- Ein im Dashboard gelöschtes Gerät wird nicht wiederverwendet; „Sperren“ statt „Löschen“ zum Aufräumen. Kontrolliert wiederholen: Dashboard → Diagnose und Reparatur → Gerät neu registrieren.
+- Dateiübertragung und Wartung erscheinen im Assistenten nur dann als wählbar, wenn der Server den jeweiligen Schlüssel hat (Voraussetzungen, Schritt 1).
 
 ## Voraussetzungen und Grenzen
-Xubuntu/Ubuntu ab 22.04 (Debian ab 12), X11. Der Test auf echter Hardware steht aus (PRAXISABNAHME_0.13.0.md). Das .deb wurde unter macOS gebaut und strukturell geprüft, **nicht** mit `dpkg` installiert; die CI prüft es mit `dpkg-deb`.
+Xubuntu/Ubuntu ab 22.04 (Debian ab 12), X11. Das .deb wurde unter macOS gebaut und strukturell geprüft, **nicht** mit `dpkg` installiert; das GTK-Einrichtungsprogramm wurde nie auf einem echten Desktop ausgeführt (PRAXISABNAHME_0.14.0.md).
 
 ## Zurück
-`sudo apt-get remove schullinux-client` entfernt nur die Installationsdateien; der Agent bleibt. Agent wiederherstellen: Agent-Verwaltung → Vorherige Version wiederherstellen.
+`sudo apt remove schullinux-client` entfernt nur die Installationsdateien; der Agent bleibt. Agent wiederherstellen: Agenten und Updates → Vorherige Version wiederherstellen. Außerbetriebnahme: Hilfe „Gerät sicher außer Betrieb nehmen“ in Diagnose und Reparatur.

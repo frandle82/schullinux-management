@@ -17,7 +17,7 @@ PY
 [[ "$(cat "$root/nginx.conf")" == 'nginx und tls bleiben extern' ]]
 grep -q -- '-rc\\.' "$launcher"
 for f in install-transfer-client.sh schullinux-transfer-sync install-maintenance-client.sh schullinux-maint schullinux-maint-gate schullinux-internet install-agent-client.sh schullinux-agent schullinux-helper; do [[ -x "$app/client/$f" ]]; done
-[[ -f "$app/agent_server.py" && -f "$app/agent_update.py" && -f "$app/client/schullinux-updater" && -f "$app/client/schullinux-client-setup" && -f "$app/client/units/schullinux-agent.service" ]]
+[[ -f "$app/agent_server.py" && -f "$app/agent_update.py" && -f "$app/onboarding.py" && -f "$app/client/schullinux_school.py" && -f "$app/client/schullinux-setup-gui" && -f "$app/client/desktop/de.schullinux.setup.policy" && -f "$app/static/setup.html" && -f "$app/client/schullinux-updater" && -f "$app/client/schullinux-client-setup" && -f "$app/client/units/schullinux-agent.service" ]]
 ls "$app"/deployment/trust/*.pub >/dev/null
 target=$(cat VERSION)
 [[ "$(cat "$app/VERSION")" == "$target" ]]

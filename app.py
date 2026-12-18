@@ -12,9 +12,9 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
-import agent_server, agent_update
+import agent_server, agent_update, onboarding
 
-VERSION="0.13.2"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.14.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 agent_server.SERVER_VERSION=VERSION
@@ -954,6 +954,168 @@ def adopt_address(c,device_id,peer):
  keys=[r[0] for r in c.execute("SELECT key FROM device_hostkeys WHERE device_id=?",(device_id,))]
  if keys:ensure_known_hosts(peer,keys)
 agent_server.ADDRESS_HOOK=adopt_address
+agent_server.EXTRAS_HOOK=enrollment_extras
+def onboarding_ctx():
+ """Alles, was die Prüfungen der Geräteeinrichtung vom Server brauchen. Gelesen wird nur; nichts wird verändert."""
+ with con() as c:pkg=agent_update.latest_approved(c,VERSION)
+ return {"version":VERSION,"agent_cfg":agent_server.config(),"tls_cert":os.getenv("SCHULLINUX_TLS_CERT","/etc/schullinux/tls.crt"),
+  "https_port":int(os.getenv("SCHULLINUX_HTTPS_PORT","8443")),"client_dir":client_dir(),"package":client_package_info(),"trust_dirs":agent_update.TRUST_DIRS,
+  "agent_pki":DATA/"agent-pki","transfer_key":public_key_of(TRANSFER_CFG),"maintenance_key":public_key_of(MAINT_CFG),"networks":[n if isinstance(n,str) else str(n) for n in internet_networks()],
+  "agent_package":pkg["version"] if pkg else ""}
+def onboarding_features(ctx):
+ """Funktionskatalog mit tatsächlicher Verfügbarkeit: angeboten wird nur, was der Server zu diesem Zeitpunkt unterstützt."""
+ have={"transfer_key":bool(ctx["transfer_key"]),"maintenance_key":bool(ctx["maintenance_key"]),"networks":bool(ctx["networks"])}
+ out=[]
+ for f in onboarding.FEATURE_CATALOG:
+  need=f.get("needs");ok=have[need] if need else True
+  if f["id"]=="auto_update" and not ctx["agent_package"]:ok=False;why="Noch kein freigegebenes Agent-Paket"
+  else:why={"transfer_key":"Kein Transferschlüssel auf dem Server","maintenance_key":"Kein Wartungsschlüssel auf dem Server","networks":"Kein Schulnetz hinterlegt"}.get(need,"") if not ok else ""
+  out.append({**f,"available":ok,"unavailable_reason":why})
+ return out
+NAME_PATTERN=re.compile(r"\{nummer\}")
+def onboarding_names(d):
+ """Namen aus Einzelname oder Schema; höchstens 100 je Aufruf."""
+ if d.get("pattern") is not None:
+  pattern=str(d["pattern"]);start,count,digits=int(d.get("start",1)),int(d.get("count",1)),int(d.get("digits",2))
+  if len(NAME_PATTERN.findall(pattern))!=1:raise ValueError("Das Namensschema muss {nummer} genau einmal enthalten")
+  if not (1<=count<=100) or not (0<=start<=100000) or not (1<=digits<=6):raise ValueError("Anzahl (1–100), Startnummer oder Stellen ungültig")
+  names=[name(NAME_PATTERN.sub(str(start+i).zfill(digits),pattern)) for i in range(count)]
+ else:names=[name(d.get("name",""))]
+ if len({n.casefold() for n in names})!=len(names):raise ValueError("Das Namensschema erzeugt doppelte Namen")
+ return names
+def onboarding_room(c,d):
+ """Vorhandenen Raum wählen oder einen neuen anlegen (nur mit Namen)."""
+ if d.get("new_room"):
+  room_name=name(d["new_room"]);row=c.execute("SELECT id FROM rooms WHERE name=?",(room_name,)).fetchone()
+  return row["id"] if row else c.execute("INSERT INTO rooms(name,created_at) VALUES(?,?)",(room_name,now())).lastrowid
+ room=d.get("room_id") or None
+ if room is not None and not c.execute("SELECT 1 FROM rooms WHERE id=?",(int(room),)).fetchone():raise ValueError("Raum nicht gefunden")
+ return int(room) if room is not None else None
+def onboarding_clean_features(d,ctx):
+ """Gewählte Funktionen; nicht verfügbare werden nie aktiviert, Abhängigkeiten (Fernsteuerung braucht Bildschirmübertragung) werden erzwungen."""
+ chosen=agent_server.clean_features(d.get("features") if isinstance(d.get("features"),dict) else None)
+ for f in onboarding_features(ctx):
+  if not f["available"]:chosen[f["id"]]=False
+ if not chosen["screen"]:chosen["control"]=False
+ return chosen
+def onboarding_api(env,start,path,method):
+ """Geräteeinrichtung ab 0.14.0: ausschließlich Administratoren, alle Änderungen mit CSRF-Schutz und Protokolleintrag (ohne Codes)."""
+ if method=="GET":u=protect_read(env,True)
+ else:u=protect(env,True)
+ query=parse_qs(env.get("QUERY_STRING",""))
+ if path=="/api/onboarding/preflight" and method=="GET":return respond(start,"200 OK",onboarding.preflight(onboarding_ctx()))
+ if path=="/api/onboarding/features" and method=="GET":return respond(start,"200 OK",{"features":onboarding_features(onboarding_ctx()),"always":list(onboarding.ALWAYS_ON)})
+ if path=="/api/onboarding/school-config" and method=="GET":
+  document=onboarding.build_school_config(onboarding_ctx());audit(u,"schulkonfiguration_export",[],{"config_id":document["config"]["config_id"]});return respond(start,"200 OK",document)
+ if path=="/api/onboarding/info" and method=="GET":
+  ctx=onboarding_ctx();origin=env.get("HTTP_HOST") or ""
+  return respond(start,"200 OK",{**onboarding.public_info(ctx),"rooms":[dict(r) for r in db_rows("SELECT id,name FROM rooms ORDER BY name")],"origin_host":origin,"tls_sha256":tls_fingerprint()})
+ if path=="/api/onboarding/overview" and method=="GET":
+  room=(query.get("room_id") or [""])[0]
+  with con() as c:items=onboarding.overview(c,int(room) if room.isdigit() else None)
+  return respond(start,"200 OK",{"devices":items,"rooms":onboarding.summary(items)})
+ if path=="/api/onboarding/device" and method=="GET":
+  ident=(query.get("id") or [""])[0]
+  if not ident.isdigit():raise ValueError("Gerät ungültig")
+  device_id=int(ident)
+  with con() as c:
+   dev=c.execute("SELECT d.id,d.name,d.host,d.room_id,r.name AS room FROM devices d LEFT JOIN rooms r ON r.id=d.room_id WHERE d.id=?",(device_id,)).fetchone()
+   if not dev:return respond(start,"404 Not Found",{"error":"Gerät nicht gefunden"})
+   agent=c.execute("SELECT version,last_seen_at,features,hostname FROM agents WHERE device_id=?",(device_id,)).fetchone()
+   features=json.loads(agent["features"]) if agent else json.loads((c.execute("SELECT features FROM onboarding_devices WHERE device_id=?",(device_id,)).fetchone() or {"features":"{}"})["features"])
+   pkg=agent_update.latest_approved(c,VERSION)
+   result={"device":{"id":dev["id"],"name":dev["name"],"room":dev["room"] or "","room_id":dev["room_id"],"address":"" if dev["host"].startswith("pending-") else dev["host"],
+    "agent_version":agent["version"] if agent else "","last_seen_at":agent["last_seen_at"] if agent else None,"hostname":agent["hostname"] if agent else None},
+    "state":onboarding.device_state(c,device_id,dev["host"]),"steps":onboarding.steps_of(c,device_id),"checks":onboarding.checks_of(c,device_id,features),"features":features,
+    "diagnosis":onboarding.diagnosis(c,device_id,pkg["version"] if pkg else None),"latest_agent":pkg["version"] if pkg else ""}
+  return respond(start,"200 OK",result)
+ if path=="/api/onboarding/diagnosis" and method=="GET":
+  with con() as c:
+   pkg=agent_update.latest_approved(c,VERSION);latest=pkg["version"] if pkg else None;out=[]
+   for r in c.execute("SELECT d.id,d.name,d.host,r.name AS room FROM devices d LEFT JOIN rooms r ON r.id=d.room_id WHERE d.enabled=1 AND EXISTS(SELECT 1 FROM agents a WHERE a.device_id=d.id) ORDER BY r.name,d.name").fetchall():
+    diag=onboarding.diagnosis(c,r["id"],latest)
+    if diag["problems"]:out.append({"device_id":r["id"],"name":r["name"],"room":r["room"] or "","address":r["host"],"problems":diag["problems"]})
+  return respond(start,"200 OK",{"devices":out,"latest_agent":latest or ""})
+ d=body(env) if method=="POST" else {}
+ if not isinstance(d,dict):raise ValueError("Anfrage ungültig")
+ if path=="/api/onboarding/prepare" and method=="POST":
+  settings=agent_server.config()
+  if not settings:raise ValueError("Die Agent-Registrierung ist nicht eingerichtet (siehe deployment/README.md)")
+  ctx=onboarding_ctx();names=onboarding_names(d);features=onboarding_clean_features(d,ctx);dry=d.get("dry_run") is True
+  with con() as c:
+   c.execute("BEGIN IMMEDIATE")
+   taken={r["name"].casefold():r["id"] for r in c.execute("SELECT id,name FROM devices")}
+   clash=[n for n in names if n.casefold() in taken]
+   if dry:
+    room=(c.execute("SELECT name FROM rooms WHERE id=?",(d.get("room_id"),)).fetchone() if d.get("room_id") else None)
+    return respond(start,"200 OK",{"names":names,"conflicts":clash,"features":features,"room":room["name"] if room else (d.get("new_room") or "")})
+   if clash:raise ValueError("Gerätename bereits vergeben: "+", ".join(clash[:5])+(" …" if len(clash)>5 else ""))
+   room=onboarding_room(c,d);batch=uuid.uuid4().hex;created=[]
+   for n in names:
+    cur=c.execute("INSERT INTO devices(name,host,room_id,created_at) VALUES(?,?,?,?)",(n,"pending-"+secrets.token_hex(6),room,now()))
+    c.execute("INSERT INTO onboarding_devices(device_id,batch_id,created_by,created_at,features) VALUES(?,?,?,?,?)",(cur.lastrowid,batch,u["username"],now(),json.dumps(features)))
+    created.append({"device_id":cur.lastrowid,"name":n})
+  audit(u,"geraet_vorbereitet",[x["device_id"] for x in created],{"devices":len(created),"errors":0});return respond(start,"201 Created",{"devices":created,"batch":batch,"features":features})
+ if path=="/api/onboarding/code" and method=="POST":
+  settings=agent_server.config()
+  if not settings:raise ValueError("Die Agent-Registrierung ist nicht eingerichtet (siehe deployment/README.md)")
+  ids=d.get("device_ids") if isinstance(d.get("device_ids"),list) else [d.get("device_id")]
+  if not 1<=len(ids)<=100:raise ValueError("Bitte 1 bis 100 Geräte angeben")
+  ids=device_ids(ids);issued=[]
+  with con() as c:
+   c.execute("BEGIN IMMEDIATE")
+   for ident in ids:
+    dev=c.execute("SELECT id,name,enabled FROM devices WHERE id=?",(ident,)).fetchone()
+    if not dev or not dev["enabled"]:raise ValueError("Gerät nicht gefunden oder deaktiviert")
+    if c.execute("SELECT 1 FROM agents WHERE device_id=? AND status='active'",(ident,)).fetchone():raise ValueError(f"„{dev['name']}“ ist bereits registriert. Zuerst die Registrierung widerrufen (Neu registrieren).")
+    prepared=c.execute("SELECT features FROM onboarding_devices WHERE device_id=?",(ident,)).fetchone()
+    features=onboarding_clean_features({"features":json.loads(prepared["features"])} if prepared else d,onboarding_ctx())
+    code,expires=agent_server.create_token(c,ident,u["username"],features)
+    if not prepared:c.execute("INSERT OR IGNORE INTO onboarding_devices(device_id,batch_id,created_by,created_at,features) VALUES(?,?,?,?,?)",(ident,"",u["username"],now(),json.dumps(features)))
+    onboarding.reset_progress(c,ident)
+    issued.append({"device_id":ident,"name":dev["name"],"code":code,"expires_at":expires})
+  audit(u,"agent_token",[x["device_id"] for x in issued],{"devices":len(issued),"errors":0})
+  server=settings["server_names"][0];return respond(start,"201 Created",{"codes":issued,"server":server,"tls_sha256":tls_fingerprint(),"ttl_seconds":agent_server.TOKEN_TTL})
+ if path=="/api/onboarding/revoke-code" and method=="POST":
+  ids=device_ids([d.get("device_id")]);discard=d.get("discard") is True
+  with con() as c:
+   n=c.execute("DELETE FROM enrollment_tokens WHERE device_id=? AND used_at IS NULL",(ids[0],)).rowcount
+   if discard and not c.execute("SELECT 1 FROM agents WHERE device_id=?",(ids[0],)).fetchone():
+    if c.execute("DELETE FROM devices WHERE id=? AND host LIKE 'pending-%'",(ids[0],)).rowcount==1:forget_device(c,ids[0])
+  audit(u,"agent_code_widerrufen",ids,{"devices":n,"errors":0,"discarded":discard});return respond(start,"200 OK",{"revoked":n,"discarded":discard})
+ if path=="/api/onboarding/features" and method=="POST":
+  ids=device_ids([d.get("device_id")]);features=onboarding_clean_features(d,onboarding_ctx())
+  with con() as c:
+   c.execute("UPDATE onboarding_devices SET features=? WHERE device_id=?",(json.dumps(features),ids[0]))
+   c.execute("UPDATE agents SET features=? WHERE device_id=?",(json.dumps(features),ids[0]))
+   c.execute("UPDATE enrollment_tokens SET features=? WHERE device_id=? AND used_at IS NULL",(json.dumps(features),ids[0]))
+  audit(u,"geraet_funktionen",ids,{"features":features});return respond(start,"200 OK",{"features":features})
+ return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
+def db_rows(sql,args=()):
+ with con() as c:return c.execute(sql,args).fetchall()
+SCHOOL_CACHE={"key":None,"at":0.0,"document":None}
+def school_config_cached():
+ """Die signierte Schulkonfiguration wird je Eingangsstand (Zertifikate, Schlüssel, Namen, Version) höchstens alle fünf Minuten neu erzeugt: Der öffentliche Abruf startet sonst bei jeder Anfrage mehrere openssl-Prozesse."""
+ ctx=onboarding_ctx()
+ def stamp(path):
+  try:return Path(path).stat().st_mtime_ns
+  except OSError:return None
+ key=(stamp(ctx["tls_cert"]),stamp(Path(ctx["agent_pki"])/"ca.crt"),json.dumps(ctx["agent_cfg"] or {},sort_keys=True),ctx["https_port"],ctx["version"],tuple(sorted(str(p) for p in onboarding.trust_keys(ctx["trust_dirs"]))))
+ if SCHOOL_CACHE["key"]==key and SCHOOL_CACHE["document"] is not None and time.monotonic()-SCHOOL_CACHE["at"]<300:return SCHOOL_CACHE["document"]
+ document=onboarding.build_school_config(ctx);SCHOOL_CACHE.update(key=key,at=time.monotonic(),document=document);return document
+def setup_public(env,start,path):
+ """Öffentliche Einrichtungsseite: nur Version, Paket, Prüfhinweise und die öffentliche Schulkonfiguration. Keine Gerätedaten, Codes oder Benutzer."""
+ if path in ("/setup","/setup/"):
+  raw=(Path(__file__).parent/"static/setup.html").read_bytes()
+  start("200 OK",[("Content-Type","text/html; charset=utf-8"),("Content-Length",str(len(raw))),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),("Referrer-Policy","no-referrer"),
+   ("Content-Security-Policy","default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")]);return [raw]
+ if path=="/setup/info.json":return respond(start,"200 OK",onboarding.public_info(onboarding_ctx()))
+ if path=="/setup/school-config.json":
+  try:document=school_config_cached()
+  except ValueError as e:return respond(start,"503 Service Unavailable",{"error":str(e)})
+  raw=json.dumps(document,indent=1,ensure_ascii=True).encode()
+  start("200 OK",[("Content-Type","application/json"),("Content-Length",str(len(raw))),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),("Content-Disposition",'attachment; filename="schulkonfiguration.json"')]);return [raw]
+ return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
 def update_api(env,start,path,method):
  """Verwaltung der zentralen Agent-Updates; ausschließlich Administratoren (docs/AGENT_UPDATE.md)."""
  def names():
@@ -1069,6 +1231,7 @@ def api(env,start):
     c.execute("UPDATE users SET password=? WHERE id=?",(password_hash(new),u["id"]));c.execute("DELETE FROM sessions WHERE user_id=?",(u["id"],));c.execute("INSERT INTO sessions VALUES(?,?,?,?)",(token,u["id"],csrf,int(time.time())+TTL));agent_server.live_end(c,"username=?",(u["username"],))
   agent_server.notify()
   audit(u,"eigenes_passwort",[u["id"]],{"sessions_renewed":True});return respond(start,"200 OK",{"ok":True,"csrf":csrf},[("Set-Cookie",session_cookie(token))])
+ if path.startswith("/api/onboarding/"):return onboarding_api(env,start,path,method)
  if path.startswith("/api/agent-updates"):
   r=update_api(env,start,path,method)
   if r is not None:return r
@@ -1082,6 +1245,7 @@ def api(env,start):
   except agent_server.EnrollLocked as e:return respond(start,"429 Too Many Requests",{"error":str(e)+f"; bitte {e.wait} Sekunden warten"},[("Retry-After",str(e.wait))])
   except PermissionError:
    audit({"username":"agent"},"agent_registrierung_fehlgeschlagen",[],{"devices":0,"errors":1});raise
+  with con() as c:onboarding.note_enrolled(c,device_id)
   audit({"username":"agent"},"agent_registriert",[device_id],{})
   server=settings["server_names"][0];server=f"[{server}]" if ":" in server else server
   return respond(start,"201 Created",{"device_id":device_id,"certificate":certificate,"ca_certificate":ca,"agent_url":f"https://{server}:{settings['port']}",**enrollment_extras(device_id)})
@@ -1535,7 +1699,7 @@ CLIENT_FILE=re.compile(r"schullinux-client_[0-9]+\.[0-9]+\.[0-9]+_all\.deb(\.sig
 def client_dir():return agent_update.PACKAGES/"client"
 def client_package_info():
  """Das signierte Client-Installationspaket (.deb), sofern auf dem Server abgelegt."""
- try:files=sorted((x for x in client_dir().iterdir() if CLIENT_FILE.fullmatch(x.name) and x.is_file()),key=lambda x:x.name)
+ try:files=sorted((x for x in client_dir().iterdir() if CLIENT_FILE.fullmatch(x.name) and x.is_file()),key=lambda x:([int(n) for n in re.findall(r"\d+",x.name.split("_")[1])] if "_" in x.name else [],x.name))
  except OSError:return None
  debs=[x for x in files if x.name.endswith(".deb")]
  if not debs:return None
@@ -1558,6 +1722,7 @@ def application(env,start):
   if env["PATH_INFO"].startswith("/api/"):return api(env,start)
   if env["PATH_INFO"].startswith("/static/"): return static_file(env["PATH_INFO"],start)
   if env["PATH_INFO"].startswith("/client/") and env["REQUEST_METHOD"] in ("GET","HEAD"):return client_download(env["PATH_INFO"],start)
+  if (env["PATH_INFO"]=="/setup" or env["PATH_INFO"].startswith("/setup/")) and env["REQUEST_METHOD"] in ("GET","HEAD"):return setup_public(env,start,env["PATH_INFO"])
   if env["PATH_INFO"] in ("/","/index.html"):
    raw=(Path(__file__).parent/"static/index.html").read_bytes();start("200 OK",[("Content-Type","text/html; charset=utf-8"),("Content-Length",str(len(raw))),("Content-Security-Policy","default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'")]);return [raw]
   return respond(start,"404 Not Found",{"error":"Nicht gefunden"})

@@ -1,5 +1,22 @@
 # Änderungsprotokoll
 
+## v0.14.0
+
+**Geräteeinrichtung für neue Schülercomputer, nur für den Testserver, ohne Praxisabnahme.** Neue Tabellen `onboarding_steps`, `onboarding_checks`, `onboarding_devices` (nur Ergänzungen, keine bestehende Tabelle wird geändert). Agent bleibt 0.7.2 (die signierten Agentenpakete bleiben gültig), Server und Client-Paket 0.14.0. Hintergrund und Vertrauensmodell: docs/ONBOARDING.md.
+
+- **Dashboard:** neuer Bereich **Geräteeinrichtung** ersetzt „Agent-Verwaltung“ und „Registrierungen“. Sieben Bereiche: Geräteübersicht, Neues Gerät einrichten (fünf Schritte: echte Voraussetzungsprüfung, Gerät festlegen mit Raum und Funktionen, Installationspaket mit Adresse, Download und QR-Code, Registrierungscode mit Fortschritt, Funktionsprüfung), Mehrere Geräte einrichten (Namensschema, Code je Gerät, druckbare Liste), Laufende Registrierungen, Agenten und Updates (bisherige Agent-Verwaltung), Installationspakete, Diagnose und Reparatur. Hilfeblöcke mit Ausführungsort, Benutzer, Berechtigung und kopierbarem Befehl.
+- **Öffentliche Seite** `https://SERVER:8443/setup` (ohne Anmeldung, ohne Gerätedaten, ohne Fremdressourcen): Paket, Prüfsumme, Signatur, Schulkonfiguration, Terminal-Alternative.
+- **Registrierung ohne Fingerabdruck:** Serveridentität über gesichertes HTTPS (Methode A) oder signierte Schulkonfiguration vom Datenträger (Methode B); der Fingerabdruck bleibt als Expertenweg (C). Der Code wird erst nach bestätigter Serveridentität gesendet.
+- **Client:** GTK-Programm „SchulLinux Einrichtung“ (Menü Anwendungen, System) mit Polkit-Aktion `de.schullinux.setup.run`; `schullinux-client-setup` mit `--config`, `--repair`, `--migrate`, `--reenroll`, `--diagnose`, `--report`, `--status`; Fortschritts- und Prüfmeldungen über den mTLS-Kanal; kein stilles Neuregistrieren eines registrierten Computers; `--prepare-image` setzt zusätzlich `machine-id` und SSH-Hostschlüssel zurück (Neuerzeugung beim ersten Start über `schullinux-firstboot.service`).
+- **Server:** `/api/onboarding/*` (nur Administratoren, CSRF, Protokoll ohne Codes), Diagnose mit zulässigen Reparaturen, `client_package_info` ordnet Paketversionen numerisch.
+- **Tests:** neue Module `test_onboarding`, `test_client_setup`, `test_qr`; Browsertest für den ganzen Assistenten (Chrome), Lasttest `tools/loadtest_onboarding.py` (Simulation, `docs/lasttest-0.14.0-simuliert.json`).
+- **Nicht geprüft:** GTK-Programm und .deb auf echtem Xubuntu, Firefox, Safari am iPad, Raspberry Pi, Hardware-Lasttest (PRAXISABNAHME_0.14.0.md).
+- **Bekannte Lücke:** Der Client vergleicht die Update-Schlüssel der Schulkonfiguration noch nicht mit den installierten Schlüsseln (docs/ONBOARDING.md).
+
+**Update:** Server mit `sudo schullinux-update v0.14.0`; Anleitungen in docs/ANLEITUNGEN_0.14.0.md. Bestehende Clients bleiben registriert und erreichbar.
+
+- **Sicherheitsprüfung:** Vier Befunde einer unabhängigen Prüfung behoben (Reparatur nur mit root-eigener Vertrauensquelle, Herkunftsbestätigung importierter Schulkonfigurationen per Fingerabdruck, „Verwerfen“ ohne Nebenwirkung auf reguläre Geräte, Zwischenspeicher für die öffentliche Schulkonfiguration). Siehe docs/SICHERHEITSPRUEFUNG_0.14.0.md.
+
 ## v0.13.2
 
 **Sicherheits- und Stabilitätskorrekturen für den Testserver.** Keine Datenbankänderung, Agent 0.7.2, Server und Client-Paket 0.13.2. Grundlage: die offenen Punkte N1–N4 und N8 der Sicherheitsprüfung 0.13.0 und die Nachprüfung der zuvor nicht geprüften Dateien (docs/SICHERHEITSPRUEFUNG_0.13.0.md).

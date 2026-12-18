@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN" "http://www.freedesktop.org/standards/PolicyKit/1.0/policyconfig.dtd">
+<policyconfig>
+  <vendor>SchulLinux</vendor>
+  <action id="de.schullinux.setup.run">
+    <description>SchulLinux Einrichtung ausführen</description>
+    <message>Für die SchulLinux-Einrichtung ist die Anmeldung als Administrator nötig.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/lib/schullinux-client/schullinux-setup-helper</annotate>
+  </action>
+</policyconfig>

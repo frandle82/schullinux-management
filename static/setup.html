@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>SchulLinux Einrichtung</title><link rel="stylesheet" href="/static/setup.css"></head>
+<body>
+<main class="setup">
+<header><p class="eyebrow">SchulLinux</p><h1>Schülercomputer einrichten</h1><p class="lead">Installationspaket für Xubuntu</p></header>
+<noscript><p class="notice error">Für diese Seite wird JavaScript benötigt. Das Installationspaket liegt unter „/client/“ auf diesem Server.</p></noscript>
+<section class="card" id="package" aria-live="polite"><p id="state" class="notice">Paketinformationen werden geladen …</p>
+<dl id="facts" class="facts hidden"><div><dt>Version</dt><dd id="version"></dd></div><div><dt>Datei</dt><dd id="file" class="mono"></dd></div><div><dt>Größe</dt><dd id="size"></dd></div></dl>
+<a id="download" class="button hidden" href="#" download>SchulLinux Client herunterladen</a></section>
+<section class="card"><h2>Nach dem Download</h2><ol class="steps"><li>Datei öffnen (Doppelklick im Download-Ordner).</li><li>Installation bestätigen und das Administratorpasswort eingeben.</li><li>Im Menü <strong>Anwendungen → System → SchulLinux Einrichtung</strong> starten.</li><li>Registrierungscode eingeben, den der Administrator im Dashboard erzeugt hat.</li></ol></section>
+<section class="card"><h2>Alternative: Terminal</h2><p>Nur nötig, wenn das Öffnen der Datei nicht funktioniert.</p><pre id="terminal" class="command mono" tabindex="0"></pre><button type="button" id="copy-terminal" class="quiet">Befehl kopieren</button><p class="hint">Befehle, die Programme direkt aus dem Netz ausführen, werden bewusst nicht angeboten: Das Paket wird erst heruntergeladen und dann installiert.</p></section>
+<section class="card"><h2>Systemvoraussetzungen</h2><ul id="requirements" class="plain"></ul><p class="hint">Nicht unterstützte Systeme (zum Beispiel Wayland-Sitzungen oder Geräte ohne 200 MB freien Platz unter /var) werden von der Einrichtung erkannt und mit einer Erklärung abgelehnt.</p></section>
+<section class="card"><h2>Prüfsumme und Signatur</h2><details><summary>Technische Angaben anzeigen</summary><dl class="facts"><div><dt>SHA-256</dt><dd id="sha" class="mono"></dd></div><div><dt>Signatur</dt><dd><a id="signature" href="#">Signaturdatei</a></dd></div><div><dt>Schulkonfiguration</dt><dd><a id="config" href="/setup/school-config.json" download>schulkonfiguration.json</a> (öffentlich, signiert)</dd></div></dl>
+<p>Die Prüfsumme und die Signatur kommen über denselben Kanal wie das Paket. Sie schützen vor Übertragungsfehlern, nicht vor einem manipulierten Server. Die Herkunft sichert allein die gesicherte HTTPS-Verbindung zu diesem Server. Wenn Ihr Browser eine Zertifikatswarnung zeigt, brechen Sie ab und nutzen Sie die vorbereitete Schulinstallation (Schulkonfiguration vom USB-Stick).</p>
+<p>Signatur prüfen mit einem bereits vertrauten Schlüssel:</p><pre id="verify" class="command mono" tabindex="0"></pre></details></section>
+<section class="card"><h2>Fehlerdiagnose</h2><ul class="plain"><li>Die Einrichtung meldet „Serveridentität nicht bestätigt“: Das Zertifikat des Servers wurde geändert. Neue Schulkonfiguration vom Administrator holen.</li><li>Der Code wird abgelehnt: Er gilt 15 Minuten und nur einmal. Der Administrator erzeugt im Dashboard einen neuen.</li><li>Das Paket lässt sich nicht öffnen: Terminalbefehl oben verwenden und Fehlermeldung dem Administrator zeigen.</li></ul></section>
+</main>
+<script src="/static/setup.js"></script>
+</body></html>

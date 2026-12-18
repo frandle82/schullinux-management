@@ -118,9 +118,9 @@ def cmd_build(args):
 
 CLIENT_SCRIPTS = ("install-agent-client.sh", "install-maintenance-client.sh", "install-transfer-client.sh", "schullinux-agent", "schullinux-helper",
                   "schullinux-session-agent", "schullinux-unlock", "schullinux-updater", "schullinux-maint", "schullinux-maint-gate",
-                  "schullinux-internet", "schullinux-transfer-sync")
+                  "schullinux-internet", "schullinux-transfer-sync", "schullinux-setup-helper")
 DEB_DEPENDS = ("python3 (>= 3.10), python3-gi, gir1.2-gst-plugins-bad-1.0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-plugins-bad, "
-               "gstreamer1.0-plugins-ugly, gstreamer1.0-nice, gstreamer1.0-x, openssl, openssh-server, nftables, systemd, util-linux, sudo, ca-certificates")
+               "gstreamer1.0-plugins-ugly, gstreamer1.0-nice, gstreamer1.0-x, gir1.2-gtk-3.0, policykit-1 | pkexec, openssl, openssh-server, nftables, systemd, util-linux, sudo, ca-certificates, xdg-utils")
 LIBDIR = "usr/lib/schullinux-client/"
 
 
@@ -160,6 +160,11 @@ def deb_payload():
     for pub in sorted(TRUST.glob("*.pub")):
         files[LIBDIR + "trust/" + pub.name] = (pub.read_bytes(), 0o644)
     files["usr/sbin/schullinux-client-setup"] = ((ROOT / "client" / "schullinux-client-setup").read_bytes(), 0o755)
+    files[LIBDIR + "schullinux_school.py"] = ((ROOT / "client" / "schullinux_school.py").read_bytes(), 0o644)
+    files["usr/bin/schullinux-setup-gui"] = ((ROOT / "client" / "schullinux-setup-gui").read_bytes(), 0o755)
+    files["usr/share/applications/schullinux-setup.desktop"] = ((ROOT / "client" / "desktop" / "schullinux-setup.desktop").read_bytes(), 0o644)
+    files["usr/share/polkit-1/actions/de.schullinux.setup.policy"] = ((ROOT / "client" / "desktop" / "de.schullinux.setup.policy").read_bytes(), 0o644)
+    files["usr/lib/systemd/system/schullinux-firstboot.service"] = ((ROOT / "client" / "desktop" / "schullinux-firstboot.service").read_bytes(), 0o644)
     return files
 
 
@@ -172,7 +177,7 @@ def build_deb(version):
     control = (f"Package: schullinux-client\nVersion: {version}\nSection: admin\nPriority: optional\nArchitecture: all\nInstalled-Size: {size}\n"
                f"Depends: {DEB_DEPENDS}\nMaintainer: SchulLinux <noreply@schullinux.invalid>\n"
                "Description: SchulLinux Client-Einrichtung\n Installiert den SchulLinux-Agenten samt Wartungs-, Update- und Dateiuebertragungskomponenten.\n"
-               " Einrichtung: sudo schullinux-client-setup\n").encode()
+               " Einrichtung: Menue Anwendungen, System, SchulLinux Einrichtung (oder sudo schullinux-client-setup)\n").encode()
     control_entries = [("./", b"", 0o755, True), ("./control", control, 0o644, False), ("./md5sums", md5, 0o644, False)]
     data = [("./" + n if not n.startswith("./") else n, d, m, dr) for n, d, m, dr in data_entries]
     return ar_archive([("debian-binary", b"2.0\n"), ("control.tar.gz", gz_tar(control_entries)), ("data.tar.gz", gz_tar(data))])

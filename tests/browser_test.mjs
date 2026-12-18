@@ -28,8 +28,8 @@ try {
  const evaluate=expression=>rpc("Runtime.evaluate",{expression,awaitPromise:true,returnByValue:true});
  let loaded=false; for(let i=0;i<200&&!loaded;i++){loaded=(await evaluate("document.readyState==='complete'&&!!document.querySelector('#login-form')")).result?.result?.value===true;if(!loaded)await sleep(100)}
  if(!loaded) throw Error("Anmeldeseite nicht geladen");
- const result=await evaluate(`(async()=>{const f=document.querySelector('#login-form');f.elements.username.value='admin';f.elements.password.value='SicheresTestpasswort!';f.requestSubmit();for(let i=0;i<40&&(document.querySelector('#dashboard-view').classList.contains('hidden')||!document.querySelector('.device-check'));i++)await new Promise(r=>setTimeout(r,100));document.querySelector('#select-all').click();document.querySelector('[data-view="files"]').click();const bar=document.querySelector('#selection-bar').textContent;return {bar:bar.includes('1 Gerät ausgewählt · Raum 1')&&!document.querySelector('#transfer-devices'),dashboard:!document.querySelector('#dashboard-view').classList.contains('hidden'),selected:document.querySelectorAll('.device-check:checked').length,view:!document.querySelector('#files').classList.contains('hidden'),upload:!!document.querySelector('#upload-files'),collect:!!document.querySelector('#collect-files'),css:[...document.styleSheets].some(x=>x.href.endsWith('/static/style.css')),script:!!document.querySelector('script[src="/static/app.js"]'),logout:!!document.querySelector('#logout'),error:document.querySelector('#login-error').textContent};})()`);
- const value=result.result?.result?.value;if(!value?.dashboard||!value.bar||value.selected!==1||!value.view||!value.upload||!value.collect||!value.css||!value.script||!value.logout)throw Error("Browser-Prüfung fehlgeschlagen: "+JSON.stringify(value??result.result?.exceptionDetails??result.error));
+ const result=await evaluate(`(async()=>{const f=document.querySelector('#login-form');f.elements.username.value='admin';f.elements.password.value='SicheresTestpasswort!';f.requestSubmit();for(let i=0;i<40&&(document.querySelector('#dashboard-view').classList.contains('hidden')||!document.querySelector('.device-check'));i++)await new Promise(r=>setTimeout(r,100));document.querySelector('#select-all').click();document.querySelector('[data-view="files"]').click();const bar=document.querySelector('#selection-bar').textContent;return {bar:bar.includes('2 Geräte ausgewählt · Raum 1')&&!document.querySelector('#transfer-devices'),dashboard:!document.querySelector('#dashboard-view').classList.contains('hidden'),selected:document.querySelectorAll('.device-check:checked').length,view:!document.querySelector('#files').classList.contains('hidden'),upload:!!document.querySelector('#upload-files'),collect:!!document.querySelector('#collect-files'),css:[...document.styleSheets].some(x=>x.href.endsWith('/static/style.css')),script:!!document.querySelector('script[src="/static/app.js"]'),logout:!!document.querySelector('#logout'),error:document.querySelector('#login-error').textContent};})()`);
+ const value=result.result?.result?.value;if(!value?.dashboard||!value.bar||value.selected!==2||!value.view||!value.upload||!value.collect||!value.css||!value.script||!value.logout)throw Error("Browser-Prüfung fehlgeschlagen: "+JSON.stringify(value??result.result?.exceptionDetails??result.error));
  const more=await evaluate(`(async()=>{const q=s=>document.querySelector(s),wait=async(f)=>{for(let i=0;i<40&&!f();i++)await new Promise(r=>setTimeout(r,100));};
   const buttons=['wake-selected','change-password'].every(i=>q('#'+i))&&['eingaben_sperren','eingaben_entsperren','abmelden'].every(a=>q('[data-action='+a+']'));
   q('[data-view=audit]').click();await wait(()=>q('#audit-table .state.loading')===null&&q('#audit-table').children.length>0);
@@ -40,19 +40,50 @@ try {
   return {buttons,auditView,macColumn,opened,mismatch,closed,noOverflow};})()`);
  const extra=more.result?.result?.value;if(!extra||Object.values(extra).some(v=>v!==true))throw Error("Browser-Prüfung (Protokoll, Passwort, neue Aktionen) fehlgeschlagen: "+JSON.stringify(extra??more));
  await rpc("Emulation.setDeviceMetricsOverride",{width:390,height:800,deviceScaleFactor:1,mobile:true});
- // 0.13: Agent-Verwaltung und Registrierungen (echter Server, kein Agent verbunden: Leerzustände, Code erzeugen, widerrufen).
- const mgmt=await evaluate(`(async()=>{const q=s=>document.querySelector(s),wait=async(f)=>{for(let i=0;i<50&&!f();i++)await new Promise(r=>setTimeout(r,100));};
-  q('[data-view=agentverwaltung]').click();await wait(()=>q('#au-table').children.length>0&&!q('#au-table .state.loading'));
-  const au=!q('#agentverwaltung').classList.contains('hidden')&&q('#page-title').textContent==='Agent-Verwaltung'&&q('#au-metrics').children.length===6&&q('#au-start-outdated').disabled&&q('#au-start-selected').disabled&&!q('#au-table .state.error');
-  q('[data-view=registrierungen]').click();await wait(()=>q('#enroll-table').children.length>0&&!q('#enroll-table .state.loading'));
-  const empty=!!q('#enroll-table .state.empty');
-  q('#enroll-open').click();const dialog=q('#enroll-dialog').open&&q('#enroll-features').querySelectorAll('input').length===6;
-  q('#enroll-name').value='Terra-Test';q('#enroll-form').requestSubmit();await wait(()=>q('#enroll-code').textContent.length>0||q('#enroll-error').textContent);
-  const code=/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/.test(q('#enroll-code').textContent)||q('#enroll-error').textContent.includes('nicht eingerichtet');
-  q('#enroll-close').click();const closed=!q('#enroll-dialog').open&&q('#enroll-code').textContent==='';
-  return {au,empty,dialog,code,closed};})()`);
- const mg=mgmt.result?.result?.value;if(!mg||Object.values(mg).some(v=>v!==true))throw Error("Browser-Prüfung (Agent-Verwaltung, Registrierungen) fehlgeschlagen: "+JSON.stringify(mg??mgmt));
- const mobile=await evaluate(`(async()=>{const bad=[];for(const v of ['dashboard','files','exam','internet','devices','rooms','maintenance','agentverwaltung','registrierungen','users','audit']){document.querySelector('[data-view='+v+']').click();await new Promise(r=>setTimeout(r,250));if(document.documentElement.scrollWidth>window.innerWidth+1)bad.push(v+':'+document.documentElement.scrollWidth);}return bad;})()`);
+ // 0.14: Geräteeinrichtung (echter Server, kein Client: Assistent bis zum Code, Serienanlage, vorbereiteter Datensatz für Schritt 5 und Diagnose).
+ await rpc("Emulation.setDeviceMetricsOverride",{width:820,height:1180,deviceScaleFactor:1,mobile:true});
+ const eg=await evaluate(`(async()=>{const q=s=>document.querySelector(s),qa=s=>[...document.querySelectorAll(s)],wait=async(f,n=80)=>{for(let i=0;i<n&&!f();i++)await new Promise(r=>setTimeout(r,100));return !!f();},o={};
+  window.confirm=()=>true;const noScroll=()=>document.documentElement.scrollWidth<=window.innerWidth+1;const codeRe=/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}$/;
+  q('[data-view=einrichtung]').click();await wait(()=>q('#eg-list table'));
+  o.hub=!q('#einrichtung').classList.contains('hidden')&&q('#page-title').textContent==='Geräteeinrichtung'&&qa('.eg-tab').length===7&&q('.eg-tab[aria-current=page]').dataset.pane==='overview'&&!q('[data-view=agentverwaltung]')&&!q('[data-view=registrierungen]');
+  o.overview=q('#eg-list').textContent.includes('Terra-Alt')&&q('#eg-list').textContent.includes('Eingerichtet')&&q('#eg-rooms').children.length>0;
+  q('#eg-start').click();await wait(()=>q('#eg-stage .eg-checks'));
+  const pre=await api('/api/onboarding/preflight');
+  o.step1=qa('#eg-steps li').length===5&&q('#eg-steps [aria-current=step]').textContent.includes('Voraussetzungen')&&qa('#eg-stage .eg-check').length===pre.checks.length&&pre.ready===true&&[...qa('#eg-stage button')].find(b=>b.textContent==='Weiter').disabled===false;
+  qa('#eg-stage button').find(b=>b.textContent==='Weiter').click();await wait(()=>q('#wiz-name'));
+  o.step2=!!q('#wiz-name')&&qa('#eg-stage input[type=checkbox]').length>=5;
+  const screen=q('input[name=screen]'),control=q('input[name=control]');screen.checked=true;screen.dispatchEvent(new Event('change'));
+  const controlFree=!control.disabled;screen.checked=false;screen.dispatchEvent(new Event('change'));o.dependency=controlFree&&control.disabled&&!control.checked;screen.checked=true;screen.dispatchEvent(new Event('change'));
+  o.unavailable=qa('#eg-stage input:disabled').length===0||qa('#eg-stage .choice-help.blocked').length>0;
+  q('#wiz-name').value='terra-alt';q('#eg-stage form').requestSubmit();await wait(()=>q('#eg-stage output.error').textContent);o.duplicate=/bereits vergeben/.test(q('#eg-stage output.error').textContent);
+  q('#wiz-name').value='Terra-Test';q('#eg-stage form').requestSubmit();await wait(()=>q('#eg-stage .eg-url'));
+  o.step3=q('#eg-stage .eg-url').textContent===location.origin+'/setup'&&!!q('#eg-stage .eg-qr svg[role=img]')&&q('#eg-stage').textContent.includes('Ausführungsort')&&!/curl[^\\n]*\\|\\s*(sudo\\s+)?bash/.test(q('#eg-stage').textContent);
+  qa('#eg-stage button').find(b=>b.textContent==='Das Paket ist installiert').click();await wait(()=>q('#wiz-ready'));
+  const mint=qa('#eg-stage button').find(b=>b.textContent==='Code erzeugen');o.gated=mint.disabled===true;q('#wiz-ready').click();o.ungated=mint.disabled===false;mint.click();await wait(()=>q('.eg-code'));
+  const first=q('.eg-code').textContent;o.code=codeRe.test(first)&&!location.href.includes(first)&&!JSON.stringify(sessionStorage).includes(first)&&!document.cookie.includes(first)&&q('#eg-stage [role=timer]').textContent.match(/^1?[0-9]:[0-9]{2}$/)!==null;
+  qa('#eg-stage button').find(b=>b.textContent==='Neuen Code erzeugen').click();await wait(()=>q('.eg-code')&&q('.eg-code').textContent!==first);o.renewed=codeRe.test(q('.eg-code').textContent)&&q('.eg-code').textContent!==first;
+  o.progress=qa('#eg-stage .eg-check').length===10&&q('#eg-stage').textContent.includes('Registrierungscode bestätigt');
+  const second=q('.eg-code').textContent;wizReset();await wizEnter();await wait(()=>q('#eg-stage'));o.noRecovery=!q('.eg-code')&&q('#eg-stage').textContent.includes('nicht erneut angezeigt')&&!q('#eg-stage').textContent.includes(second);
+  o.noOverflowWizard=noScroll();
+  qa('#eg-stage button').find(b=>b.textContent==='Neuen Code erzeugen').click();await wait(()=>q('.eg-code'));qa('#eg-stage button').find(b=>b.textContent.startsWith('Abbrechen')).click();await wait(()=>q('#eg-stage .eg-url'));
+  q('[data-pane=running]').click();await wait(()=>q('#run-list .state, #run-list table'));o.runningEmpty=!!q('#run-list .state.empty')||!q('#run-list').textContent.includes('Code aktiv');
+  q('[data-pane=overview]').click();await wait(()=>q('#eg-list').textContent.includes('Terra-Test'));o.prepared=q('#eg-list').textContent.includes('Terra-Test')&&q('#eg-list').textContent.includes('Vorbereitet');
+  const xss=await fetch('/api/onboarding/prepare',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':csrf},body:JSON.stringify({name:'<img src=x onerror=window.__xss=1>'})});q('#eg-reload').click();await new Promise(r=>setTimeout(r,500));o.xss=window.__xss===undefined&&!q('#eg-list img');
+  q('[data-pane=bulk]').click();await wait(()=>q('#bulk-features input'));q('#bulk-pattern').value='PC-{nummer}';q('#bulk-count').value='3';q('#bulk-check').click();await wait(()=>q('#bulk-preview').textContent||q('#bulk-error').textContent);o.bulkPreview=q('#bulk-preview').textContent.includes('PC-01')&&q('#bulk-preview').textContent.includes('PC-03');
+  q('#bulk-form').requestSubmit();await wait(()=>qa('#bulk-result tbody tr').length===3);o.bulkCreated=qa('#bulk-result tbody tr').length===3&&qa('#bulk-result tbody tr th').every(t=>t.textContent.startsWith('PC-'));
+  qa('#bulk-result button').find(b=>b.textContent==='Alle Codes erzeugen').click();await wait(()=>qa('#bulk-result .eg-codecell').filter(c=>/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4} /.test(c.textContent)).length===3);o.bulkCodes=qa('#bulk-result .eg-codecell').filter(c=>/^[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4} /.test(c.textContent)).length===3&&q('#bulk-result').textContent.includes('15 Minuten')&&qa('#bulk-result button').find(b=>b.textContent==='Liste drucken').disabled===false;
+  o.bulkStorage=!/[A-Z2-9]{4}-[A-Z2-9]{4}-[A-Z2-9]{4}/.test(JSON.stringify(sessionStorage)+JSON.stringify(localStorage));o.noOverflowBulk=noScroll();
+  q('[data-pane=packages]').click();await wait(()=>q('#pkg-info .eg-qr'));o.packages=!!q('#pkg-info .eg-qr svg')&&q('#pkg-info a[href="/setup"]')!==null&&q('#pkg-info').textContent.includes('Methode A')&&qa('#pkg-info .eg-help').length===3;
+  q('[data-pane=agents]').click();await wait(()=>q('#au-table').children.length>0&&!q('#au-table .state.loading'));o.agents=q('#au-metrics').children.length===6&&q('#au-start-outdated').disabled&&!q('#au-table .state.error');
+  q('[data-pane=diag]').click();await wait(()=>q('#diag-list .eg-diag-card, #diag-list .state.empty, #diag-list .state.error'));o.diag=q('#diag-list').textContent.includes('Terra-Alt')&&qa('#diag-list .eg-help').length>=3;
+  q('[data-pane=overview]').click();await wait(()=>q('#eg-list table'));qa('#eg-list button').find(b=>b.getAttribute('aria-label')==='Funktionen von Terra-Alt prüfen').click();await wait(()=>q('#eg-stage .eg-group'));
+  const t5=q('#eg-stage').textContent;o.step5=t5.includes('Stufe: konfiguriert')&&t5.includes('Verbindung abgelehnt')&&t5.includes('Der Sitzungsdienst wird nach der nächsten Anmeldung des Schülers verfügbar')&&qa('#eg-stage .chip.bad').length>0&&qa('#eg-stage .chip.warn').length>0&&['Erneut prüfen','Fehler beheben','Weiteren Computer einrichten','Fertigstellen'].every(l=>qa('#eg-stage button').some(b=>b.textContent===l));
+  for(const pane of ['overview','new','bulk','running','agents','packages','diag']){q('[data-pane='+pane+']').click();await new Promise(r=>setTimeout(r,500));if(!noScroll())o['overflow_'+pane]=false;}
+  q('[data-pane=overview]').click();
+  return o;})()`);
+ const egv=eg.result?.result?.value;if(!egv||Object.values(egv).some(v=>v!==true))throw Error("Browser-Prüfung (Geräteeinrichtung) fehlgeschlagen: "+JSON.stringify(egv??eg));
+ await rpc("Emulation.setDeviceMetricsOverride",{width:390,height:800,deviceScaleFactor:1,mobile:true});
+ const mobile=await evaluate(`(async()=>{const bad=[];for(const v of ['dashboard','files','exam','internet','devices','rooms','maintenance','einrichtung','users','audit']){document.querySelector('[data-view='+v+']').click();await new Promise(r=>setTimeout(r,250));if(document.documentElement.scrollWidth>window.innerWidth+1)bad.push(v+':'+document.documentElement.scrollWidth);}return bad;})()`);
  if(mobile.result?.result?.value?.length!==0)throw Error("Horizontaler Überlauf bei 390 px: "+JSON.stringify(mobile.result?.result?.value??mobile));
  const notices=await evaluate(`(async()=>{const out={};for(const [v,id] of [['files','#transfer-config'],['maintenance','#maint-config']]){document.querySelector('[data-view='+v+']').click();await new Promise(r=>setTimeout(r,400));const n=document.querySelector(id);out[v]=n.classList.contains('hidden')?'':n.textContent;}return out;})()`);
  const nv=notices.result?.result?.value||{};
@@ -194,7 +225,7 @@ try {
   status=new Map(devices.map(d=>[d.id,d.id!==2005]));agentsEnabled=true;controlMode='agent-first';
   agents=new Map(devices.map(d=>[d.id,{state:'verbunden',capabilities:['message','launch','screen-lock','input-lock'],report:null}]));
   q('[data-view=dashboard]').click();render();J.select(devices.map(d=>d.id));
-  return {defaults,nav:q('[data-view=steuerung]').classList.contains('admin'),power:['neustarten','herunterfahren'].every(a=>q('[data-action='+a+']').classList.contains('admin')),version:q('.brand small').textContent==='Management Center 0.13.2'};})()`);
+  return {defaults,nav:q('[data-view=steuerung]').classList.contains('admin'),power:['neustarten','herunterfahren'].every(a=>q('[data-action='+a+']').classList.contains('admin')),version:q('.brand small').textContent==='Management Center 0.14.0'};})()`);
  must("Auftragsansicht, Vorbereitung",jobSetup);
  // Ergebnisansicht: kein Erfolg vor "success", Zwischenzustände, Wiederholung über Veyon, Ende der Abfrage.
  const jobsA=await evaluate(`(async()=>{const {q,pause,until,evil}=J,J_=J;
