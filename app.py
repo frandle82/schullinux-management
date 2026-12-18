@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """SchulLinux Management Center – sichere WSGI-Anwendung für Veyon 4.11.7."""
-import http.client, ipaddress, threading, tempfile, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, shutil, socket, sqlite3, ssl, subprocess, time, unicodedata, uuid, zipfile
+import fcntl, http.client, ipaddress, threading, tempfile, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, shutil, socket, sqlite3, ssl, subprocess, time, unicodedata, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -73,11 +73,14 @@ class SharedPool:
  def __exit__(self,*error):return False
 POOL_ACT,POOL_PROBE,POOL_FILES=SharedPool(16,"sl-aktion"),SharedPool(8,"sl-pruefung"),SharedPool(8,"sl-dateien")
 # Getrennt, damit Sperren und Nachrichten (POOL_ACT) nie hinter Statusabfragen oder Bildarchiven (POOL_PROBE) und diese nie hinter Übertragungen (POOL_FILES) warten.
+class NoSpace(OSError):
+ """Zu wenig freier Speicherplatz (Antwort 507): lieber ablehnen als die Platte füllen."""
 class Busy(Exception):
  """Alle Übertragungsplätze belegt (Antwort 429); Unterrichtsaktionen haben eigene Plätze und warten nie darauf."""
 TRANSFER_LANES=4
 EXAM_LANE_WAIT=120  # Prüfungsende wartet auf einen freien Übertragungsplatz, statt das Einsammeln zu verlieren (die Prüfung ist dann längst beendet)
 TRANSFER_SLOTS=threading.BoundedSemaphore(TRANSFER_LANES)
+ACTIVE_TRANSFERS=[0]  # laufende Übertragungen dieses Prozesses; die Aufbewahrung löscht währenddessen nichts
 LANE_WAIT=threading.local()  # seconds: wie lange dieser Thread auf einen Übertragungsplatz warten darf (Prüfungsende)
 @contextmanager
 def transfer_lane(kind,wait=None):
@@ -86,7 +89,15 @@ def transfer_lane(kind,wait=None):
  wait=getattr(LANE_WAIT,"seconds",0) if wait is None else wait
  if not TRANSFER_SLOTS.acquire(timeout=wait) if wait else not TRANSFER_SLOTS.acquire(blocking=False):raise Busy(f"Es laufen bereits {TRANSFER_LANES} Dateiübertragungen. Bitte in einigen Sekunden erneut versuchen.")
  try:
-  with sysmon.activity(kind):yield
+  ACTIVE_TRANSFERS[0]+=1;handle=None
+  try:  # geteilte Sperre: die Aufbewahrung (auch aus manage.py) erkennt laufende Übertragungen anderer Prozesse; Fehler hier dürfen die Übertragung nie verhindern
+   DATA.mkdir(parents=True,exist_ok=True);handle=open(DATA/".transfer.lock","a");fcntl.flock(handle,fcntl.LOCK_SH|fcntl.LOCK_NB)
+  except OSError:pass
+  try:
+   with sysmon.activity(kind):yield
+  finally:
+   ACTIVE_TRANSFERS[0]-=1
+   if handle:handle.close()
  finally:TRANSFER_SLOTS.release()
 def con():
  c=sqlite3.connect(DB,timeout=15,factory=Connection); c.row_factory=sqlite3.Row; c.execute("PRAGMA foreign_keys=ON")
@@ -151,6 +162,7 @@ def migrate(c):
  c.execute("CREATE TABLE IF NOT EXISTS maintenance_runs(id TEXT PRIMARY KEY,device_id INTEGER NOT NULL,action TEXT NOT NULL,username TEXT NOT NULL,started_at INTEGER NOT NULL,finished_at INTEGER,status TEXT NOT NULL,result TEXT NOT NULL DEFAULT '{}')")
  c.execute("CREATE INDEX IF NOT EXISTS maintenance_runs_device ON maintenance_runs(device_id,action)")
  c.execute("CREATE TABLE IF NOT EXISTS device_selection(user_id INTEGER PRIMARY KEY,device_ids TEXT NOT NULL,updated_at INTEGER NOT NULL)")
+ c.execute("CREATE TABLE IF NOT EXISTS archive_meta(id TEXT PRIMARY KEY,exam_id TEXT,status TEXT NOT NULL DEFAULT 'unbekannt',created_at INTEGER NOT NULL,downloaded_at INTEGER)")  # 0.16.0, rein additiv
  agent_server.migrate(c)
  c.execute("INSERT OR REPLACE INTO schema_migrations(version,applied_at) VALUES('0.3.0',?)",(now(),))
 def password_hash(pw,salt=None):
@@ -487,6 +499,7 @@ def transfer_config():
 class SftpLost(RuntimeError):
  """Verbindung zum Gerät nicht (mehr) vorhanden; weitere Versuche sind zwecklos."""
 MAX_SKIPPED=200
+COMPRESSED_SUFFIXES=frozenset({".zip",".jpg",".jpeg",".png",".gif",".webp",".mp3",".mp4",".m4a",".ogg",".mkv",".webm",".pdf",".docx",".xlsx",".pptx",".odt",".ods",".odp",".gz",".7z",".xz",".bz2"})
 def sftp(host,commands):
  cfg=transfer_config(); key=Path(cfg["identity_file"]); known=Path(cfg["known_hosts"])
  if not key.is_file() or not known.is_file():raise RuntimeError("SFTP-Schlüssel oder known_hosts fehlt")
@@ -508,6 +521,7 @@ def collection_files(host):
   line=line.rstrip("\r")
   if not line or line.startswith("sftp> "):continue  # Echo des Stapelbefehls
   filename=line.rsplit("/",1)[-1]
+  if filename.startswith("."):continue  # Punktdateien (z. B. .manifest.json, .part-*) sind keine Abgaben
   try:files.add(submission_name(filename))
   except ValueError:
    LOG.warning("Ignoriere unsicheren SFTP-Dateinamen von %s: %r",host,line);skipped.append(printable(filename or line))
@@ -532,6 +546,7 @@ def save_upload(env):
  user=protect(env); length=int(env.get("CONTENT_LENGTH") or 0)
  if length<1 or length>MAX_UPLOAD:raise ValueError("Dateigröße ungültig")
  filename=safe_filename(env.get("HTTP_X_FILENAME","")); directory=DATA/"uploads";directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+ ensure_free_space(directory,length)
  target=directory/f"{uuid.uuid4().hex}-{filename}";remaining=length
  try:
   with transfer_lane("upload"),target.open("xb") as out:
@@ -563,31 +578,285 @@ def forget_device(c,device_id):
  for user_id,value in c.execute("SELECT user_id,device_ids FROM device_selection").fetchall():
   ids=json.loads(value)
   if device_id in ids:c.execute("UPDATE device_selection SET device_ids=? WHERE user_id=?",(json.dumps([x for x in ids if x!=device_id]),user_id))
+MIN_FREE=500*1024*1024  # Mindestreserve beim Einsammeln und Hochladen (0.16.0)
+def ensure_free_space(path,expected=0):
+ """Fehler statt halbvolle Platte: frei muss mindestens max(500 MB, 2 x erwartete Größe) sein."""
+ need=max(MIN_FREE,2*int(expected));free=shutil.disk_usage(path).free
+ if free<need:raise NoSpace(f"Zu wenig freier Speicherplatz auf dem Server ({free//2**20} MB frei, mindestens {need//2**20} MB nötig)")
+# ---- Prüfungsabschluss: Manifest des Clients (.manifest.json im Abgabeverzeichnis), siehe docs/API_VERTRAG_PRUEFUNGSABSCHLUSS.md ----
+COLLECT_CONTEXT=threading.local()  # exam={"id","since"}: gesetzt von finish_exam, damit collect_archive(user,devices) unverändert bleibt
+MANIFEST_NAME=".manifest.json";MANIFEST_WAIT=90;MANIFEST_POLL=5;MANIFEST_MISSING_GRACE=15;MANIFEST_SKEW=5;MANIFEST_MAX=2*1024*1024;MANIFEST_FILES=10000
+MANIFEST_SLEEP=time.sleep
+class ManifestError(ValueError):pass
+def parse_manifest(raw):
+ try:m=json.loads(raw)
+ except ValueError:raise ManifestError("Manifest ist kein gültiges JSON")
+ if not isinstance(m,dict) or m.get("version")!=1 or type(m.get("complete")) is not bool or isinstance(m.get("written_at"),bool) or not isinstance(m.get("written_at"),(int,float)) or not isinstance(m.get("files"),list) or len(m["files"])>MANIFEST_FILES:raise ManifestError("Manifest hat ein unbekanntes Format")
+ seen={};
+ for f in m["files"]:
+  if not isinstance(f,dict) or not isinstance(f.get("name"),str) or type(f.get("size")) is not int or f["size"]<0 or not isinstance(f.get("sha256"),str) or not re.fullmatch(r"[0-9a-fA-F]{64}",f["sha256"]):raise ManifestError("Manifest enthält einen ungültigen Dateieintrag")
+  key=unicodedata.normalize("NFC",f["name"])
+  if key in seen:raise ManifestError("Manifest enthält einen Namen doppelt")
+  seen[key]=(f["size"],f["sha256"].lower())
+ return {"written_at":m["written_at"],"complete":m["complete"],"files":seen}
+def fetch_manifest(host,work,device_id):
+ """Manifest laden: None, wenn es nicht existiert (alter Client); andere Fehler werden weitergereicht."""
+ local=work/f"{device_id}-manifest"
+ try:sftp(host,[f"get {shlex.quote('abgabe/'+MANIFEST_NAME)} {shlex.quote(str(local))}"])
+ except SftpLost:raise
+ except RuntimeError as e:
+  if re.search(r"not found|no such file",str(e),re.I):return None
+  raise
+ try:
+  if local.stat().st_size>MANIFEST_MAX:raise ManifestError("Manifest ist zu groß")
+  return parse_manifest(local.read_bytes())
+ finally:local.unlink(missing_ok=True)
+def gather_manifests(devices,work,ctx):
+ """Manifeste aller Geräte rundenweise und parallel abfragen, mit EINER gemeinsamen Frist (MANIFEST_WAIT ab Beginn) statt je Gerät.
+ Ergebnis {Geräte-ID: (Manifest|None, Zustand, Probleme)}; Zustand: complete | unvollstaendig | veraltet | fehlt | ungueltig | fehler."""
+ t0=time.monotonic();deadline=t0+MANIFEST_WAIT;last={};final={};pending={x["id"]:x for x in devices}
+ def one(device):
+  try:return device["id"],fetch_manifest(device["host"],work,device["id"]),None
+  except ManifestError as e:return device["id"],None,("ungueltig",str(e))
+  except Exception as e:return device["id"],None,("fehler",f"Manifest nicht lesbar: {printable(str(e))}")
+ while pending:
+  with ThreadPoolExecutor(max_workers=min(16,len(pending))) as pool:answers=list(pool.map(one,list(pending.values())))
+  for did,m,err in answers:
+   if err:final[did]=(None,err[0],[err[1]]);pending.pop(did,None);continue
+   if m is not None:last[did]=m
+   fresh=did in last and last[did]["written_at"]>=ctx["since"]-MANIFEST_SKEW
+   if m is not None and fresh and m["complete"]:final[did]=(m,"complete",[]);pending.pop(did,None)
+  now=time.monotonic()
+  for did in list(pending):  # Geräte ganz ohne Manifest geben nach der Karenzzeit auf (älterer Client)
+   if did not in last and now>=min(deadline,t0+MANIFEST_MISSING_GRACE):final[did]=(None,"fehlt",[]);pending.pop(did)
+  if not pending or now>=deadline:break
+  MANIFEST_SLEEP(min(MANIFEST_POLL,deadline-now))
+ for did in pending:
+  m=last[did];fresh=m["written_at"]>=ctx["since"]-MANIFEST_SKEW;final[did]=(m,"unvollstaendig" if fresh else "veraltet",[])
+ return final
+def file_sha256(path):
+ h=hashlib.sha256()
+ with open(path,"rb") as f:
+  for chunk in iter(lambda:f.read(1<<20),b""):h.update(chunk)
+ return h.hexdigest()
+def verify_manifest(manifest,state,received,failed,problems):
+ """Prüfergebnis je Gerät: ok | unvollstaendig | unverifiziert | fehler. 'ok' nur bei frischem, vollständigem und übereinstimmendem Manifest."""
+ mismatches=[];unlisted=0;checked=0
+ if manifest is not None and state in ("complete","unvollstaendig"):
+  local={unicodedata.normalize("NFC",n):p for n,p in received}
+  for name,(size,digest) in manifest["files"].items():
+   path=local.get(name)
+   if path is None:mismatches.append(f"{name}: fehlt");continue
+   checked+=1
+   try:
+    if path.stat().st_size!=size:mismatches.append(f"{name}: Größe weicht ab")
+    elif file_sha256(path)!=digest:mismatches.append(f"{name}: Prüfsumme weicht ab")
+   except OSError:mismatches.append(f"{name}: nicht lesbar")
+  unlisted=sum(1 for n in local if n not in manifest["files"])
+ if failed:status="fehler";problems.extend(failed[:5])
+ elif state in ("ungueltig","fehler"):status="fehler"
+ elif state=="fehlt":status="unverifiziert";problems.append("Kein Manifest vorhanden (älterer Client oder Profilreset): Vollständigkeit nicht prüfbar. Nach einem Profilreset liegen die Abgaben gesichert auf dem Gerät (schulprofil zurueckholen)")
+ elif state=="veraltet":status="unvollstaendig";problems.append("Manifest wurde nach dem Prüfungsende nicht erneuert")
+ elif mismatches and state=="complete":status="fehler"
+ elif state=="unvollstaendig":status="unvollstaendig";problems.append("Client meldet die Synchronisation als nicht abgeschlossen")
+ elif unlisted:status="unverifiziert";problems.append(f"{unlisted} Datei(en) nicht im Manifest aufgeführt")
+ else:status="ok"
+ problems.extend(mismatches[:20])
+ summary={"ok":"Vollständig und geprüft","fehler":"Fehler beim Abholen oder Prüfen","unvollstaendig":"Unvollständig","unverifiziert":"Nicht verifizierbar"}[status]
+ return {"status":status,"manifest":state,"complete":None if manifest is None else manifest["complete"],"checked":checked,"unlisted":unlisted,"problems":problems[:25],"summary":summary}
+def collect_verified(device,target,fetched):
+ """Wie collect_from_device, plus Manifestprüfung (fetched = Ergebnis von gather_manifests); was gesammelt werden konnte, wird immer gesichert."""
+ manifest,state,problems=fetched[0],fetched[1],list(fetched[2])
+ received,skipped,failed=collect_from_device(device,target)
+ return received,skipped,failed,verify_manifest(manifest,state,received,failed,problems)
+VERIFY_ORDER=("fehler","unvollstaendig","unverifiziert","ok")
+def collection_summary(results):
+ """Gesamtergebnis = schlechtestes Geräteergebnis; Geräte ohne Prüfung (kein Status) zählen als Fehler."""
+ counts={k:0 for k in VERIFY_ORDER}
+ for x in results:counts[x.get("status") if x.get("status") in counts else "fehler"]+=1
+ return {"status":next((k for k in VERIFY_ORDER if counts[k]),"ok"),"counts":counts}
 def collect_archive(user,devices):
  with transfer_lane("zip"):return _collect_archive(user,devices)
 def _collect_archive(user,devices):
- job=uuid.uuid4().hex; work=DATA/"collections"/job;work.mkdir(mode=0o700,parents=True,exist_ok=False);results=[];received={}
+ job=uuid.uuid4().hex; ctx=getattr(COLLECT_CONTEXT,"exam",None); work=DATA/"collections"/job;work.mkdir(mode=0o700,parents=True,exist_ok=False);results=[];received={}
  archive=DATA/"collections"/f"{job}.zip"; partial=DATA/"collections"/f"{job}.zip.part"
  try:
+  ensure_free_space(work)
+  fetched=gather_manifests(devices,work,ctx) if ctx else {}  # eine gemeinsame Wartefrist für alle Geräte, vor dem Abholen
   with POOL_FILES as pool:
-   futures={pool.submit(collect_from_device,x,work):x for x in devices}
+   futures={(pool.submit(collect_verified,x,work,fetched[x["id"]]) if ctx else pool.submit(collect_from_device,x,work)):x for x in devices}
    for future in as_completed(futures):
     device=futures[future];entry={"id":device["id"],"name":device["name"],"ok":False,"files":[],"skipped":[]};results.append(entry)
+    if ctx:entry["status"]="fehler"
     try:
-     files,entry["skipped"],failed=future.result();received[device["id"]]=files
+     outcome=future.result();files,entry["skipped"],failed=outcome[:3];received[device["id"]]=files
      entry["ok"]=not failed;entry["files"]=[x[0] for x in files]
      if failed:entry["error"]=f"{len(failed)} Datei(en) nicht abgeholt: "+"; ".join(failed)[:600]
+     if len(outcome)>3:
+      check=outcome[3];entry["verification"]=check;entry["status"]=check["status"];entry["ok"]=check["status"]=="ok"
+      if not entry["ok"] and "error" not in entry:entry["error"]=(check["summary"]+": "+"; ".join(check["problems"]))[:600]
     except Exception as e:
      LOG.warning("Abgabeabruf von %s fehlgeschlagen: %s",device["host"],e);entry["error"]=str(e)
+  ensure_free_space(work,sum(p.stat().st_size for files in received.values() for _,p in files if p.exists()))
   # Erst das vollständige Archiv bekommt den Namen; jeder Fehler beim Schreiben bricht den Auftrag ab.
-  with zipfile.ZipFile(partial,"w",zipfile.ZIP_DEFLATED) as z:
+  # Stufe 1 und ohne erneutes Packen bereits komprimierter Formate: deutlich weniger CPU, kaum größere Archive (0.16.0).
+  with zipfile.ZipFile(partial,"w",zipfile.ZIP_DEFLATED,compresslevel=1) as z:
    for result in results:
-    for filename,source in received.get(result["id"],[]):z.write(source,f"{folder_name(result['name'])}-{result['id']}/{filename}")
+    for filename,source in received.get(result["id"],[]):
+     z.write(source,f"{folder_name(result['name'])}-{result['id']}/{filename}",compress_type=zipfile.ZIP_STORED if Path(filename).suffix.lower() in COMPRESSED_SUFFIXES else None)
   os.chmod(partial,0o600);partial.replace(archive)
  finally:
   partial.unlink(missing_ok=True);shutil.rmtree(work,ignore_errors=True)
- with con() as c:c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)",(job,now(),user["username"],"collect","abgaben.zip","completed",json.dumps(results)))
+ overall=collection_summary(results)["status"] if ctx else None
+ archive_status="vollstaendig" if overall in (None,"ok") else "teilweise" if overall in ("fehler","unvollstaendig") else "unverifiziert"
+ with con() as c:
+  c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)",(job,now(),user["username"],"collect","abgaben.zip","completed" if archive_status=="vollstaendig" else "partial",json.dumps(results)))
+  c.execute("INSERT OR REPLACE INTO archive_meta(id,exam_id,status,created_at,downloaded_at) VALUES(?,?,?,?,NULL)",(job,ctx["id"] if ctx else None,archive_status,int(time.time())))
  return job,results
+# ---- Aufbewahrung (0.16.0): Fristen, Löschlauf, Ablaufliste ----
+RETENTION_KEYS=("uploads_days","collections_days","exams_days");RETENTION_DEFAULTS={"uploads_days":30,"collections_days":30,"exams_days":90}
+RETENTION_MIN,RETENTION_MAX,RETENTION_WARN_DAYS,RETENTION_INTERVAL,LEFTOVER_AGE=1,3650,7,86400,86400
+UPLOAD_RE=re.compile(r"[0-9a-f]{32}-[A-Za-z0-9._ -]{1,120}");ARCHIVE_RE=re.compile(r"[0-9a-f]{32}\.zip");LEFTOVER_RE=re.compile(r"[0-9a-f]{32}(\.zip\.part)?")
+def retention_config(c):
+ values={}
+ for key,default in RETENTION_DEFAULTS.items():
+  try:v=int(agent_server.get_setting(c,"retention_"+key,default))
+  except (TypeError,ValueError):v=default
+  values[key]=v if RETENTION_MIN<=v<=RETENTION_MAX else default
+ return values
+def retention_validate(d):
+ """Nur bekannte Schlüssel, ganze Zahlen von 1 bis 3650 Tagen; mindestens ein Wert."""
+ if not isinstance(d,dict):raise ValueError("Aufbewahrungsfristen ungültig")
+ unknown=set(d)-set(RETENTION_KEYS)
+ if unknown or not d:raise ValueError("Erlaubt sind: "+", ".join(RETENTION_KEYS))
+ for k,v in d.items():
+  if type(v) is not int or not RETENTION_MIN<=v<=RETENTION_MAX:raise ValueError(f"{k}: ganze Zahl von {RETENTION_MIN} bis {RETENTION_MAX} Tagen erforderlich")
+ return dict(d)
+def retention_save(c,d,username):
+ for k,v in retention_validate(d).items():agent_server.set_setting(c,"retention_"+k,str(v),username)
+ return retention_config(c)
+def retention_status(c):
+ try:last=json.loads(agent_server.get_setting(c,"retention_last_result","null"))
+ except ValueError:last=None
+ return {**retention_config(c),"defaults":dict(RETENTION_DEFAULTS),"min_days":RETENTION_MIN,"max_days":RETENTION_MAX,"warn_days":RETENTION_WARN_DAYS,"last_run":int(agent_server.get_setting(c,"retention_last_run","0") or 0) or None,"last_result":last}
+def mark_downloaded(archive_id):
+ with con() as c:
+  c.execute("INSERT OR IGNORE INTO archive_meta(id,exam_id,status,created_at,downloaded_at) VALUES(?,NULL,'unbekannt',?,NULL)",(archive_id,int(time.time())))
+  c.execute("UPDATE archive_meta SET downloaded_at=? WHERE id=? AND downloaded_at IS NULL",(int(time.time()),archive_id))
+class Tracked:
+ """Antwort-Iterator, der nach vollständigem Senden einen Callback ausführt (Download-Vermerk)."""
+ def __init__(self,body,done):self.body,self.done=body,done
+ def __iter__(self):
+  for chunk in self.body:yield chunk
+  self.done()
+ def close(self):
+  close=getattr(self.body,"close",None)
+  if close:close()
+def download_tracked(start,path,filename,env,archive_id):
+ """download() plus Vermerk 'heruntergeladen' bei vollständiger Auslieferung (200 oder Range bis zum Ende)."""
+ seen=[]
+ def wrapped(status,headers):seen.append((status,dict(headers)));return start(status,headers)
+ body=download(wrapped,path,filename,env);status,headers=seen[0]
+ if status.startswith("200"):full=True
+ else:
+  m=re.fullmatch(r"bytes 0-(\d+)/(\d+)",headers.get("Content-Range",""))
+  full=status.startswith("206") and bool(m) and int(m[1])+1==int(m[2])  # nur Byte 0 bis Dateiende
+ if not full:return body
+ if headers.get("Content-Length") is None:mark_downloaded(archive_id);return body  # Nginx liefert aus: Auslieferung nicht beobachtbar
+ return Tracked(body,lambda:mark_downloaded(archive_id))
+def retention_items(c,now_ts):
+ """Alle löschbaren Elemente in DATA/uploads und DATA/collections (nur reguläre Dateien/Ordner, nie Symlinks)."""
+ cfg=retention_config(c);day=86400;items=[]
+ exam_of={r["id"]:r["exam_id"] for r in c.execute("SELECT id,exam_id FROM archive_meta WHERE exam_id IS NOT NULL")}
+ running=set();running_files=set()
+ for r in c.execute("SELECT id,status,results FROM exams"):
+  try:end=json.loads(r["results"]).get("end",{}).get("collection",{}).get("id")
+  except (ValueError,AttributeError):end=None
+  if end:exam_of.setdefault(end,r["id"])
+  if r["status"]=="running":
+   running.add(r["id"])
+   try:running_files|=set(json.loads(r["results"]).get("start",{}).get("files",[]))
+   except (ValueError,AttributeError):pass
+ meta={r["id"]:r for r in c.execute("SELECT * FROM archive_meta")}
+ owners={r["id"]:r["username"] for r in c.execute("SELECT id,username FROM transfers WHERE kind='collect'")}
+ def scan(root):
+  if root.is_symlink() or not root.is_dir():return []
+  with os.scandir(root) as it:return list(it)
+ for e in scan(DATA/"uploads"):
+  if UPLOAD_RE.fullmatch(e.name) and e.is_file(follow_symlinks=False):
+   st=e.stat(follow_symlinks=False)
+   items.append({"id":e.name,"category":"uploads","kind":"upload","path":Path(e.path),"size":st.st_size,"created":int(st.st_mtime),"expires_at":int(st.st_mtime)+cfg["uploads_days"]*day,"exam_id":None,"owner":None,"downloaded":False,"protected":"laufende_pruefung" if e.name.split("-",1)[1] in running_files else None})
+ for e in scan(DATA/"collections"):
+  if not LEFTOVER_RE.fullmatch(e.name) and not ARCHIVE_RE.fullmatch(e.name):continue
+  if e.is_symlink():continue
+  st=e.stat(follow_symlinks=False)
+  if ARCHIVE_RE.fullmatch(e.name) and e.is_file(follow_symlinks=False):
+   aid=e.name[:-4];exam=exam_of.get(aid);m=meta.get(aid)
+   items.append({"id":aid,"category":"exams" if exam else "collections","kind":"archive","path":Path(e.path),"size":st.st_size,"created":int(st.st_mtime),"expires_at":int(st.st_mtime)+cfg["exams_days" if exam else "collections_days"]*day,"exam_id":exam,"owner":owners.get(aid),"status":m["status"] if m else None,"downloaded":bool(m and m["downloaded_at"]),"protected":"laufende_pruefung" if exam in running else None})
+  elif LEFTOVER_RE.fullmatch(e.name) and (e.is_dir(follow_symlinks=False) or e.is_file(follow_symlinks=False)):
+   items.append({"id":e.name,"category":"collections","kind":"leftover","path":Path(e.path),"size":0,"created":int(st.st_mtime),"expires_at":int(st.st_mtime)+LEFTOVER_AGE,"exam_id":None,"owner":None,"downloaded":True,"protected":None})
+ return items
+def retention_run(dry_run=False,now_ts=None,actor="system"):
+ """Löscht abgelaufene Elemente. Prüfungsabgaben nur nach mindestens einem Download; laufende Prüfungen/Übertragungen bleiben unberührt."""
+ now_ts=int(time.time()) if now_ts is None else now_ts
+ result={"dry_run":dry_run,"deleted":{k:0 for k in ("uploads","collections","exams")},"bytes":{k:0 for k in ("uploads","collections","exams")},"unsecured_overdue":[],"protected":0,"errors":0,"deferred":False}
+ DATA.mkdir(parents=True,exist_ok=True)
+ with open(DATA/".retention.lock","a") as lock:
+  try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
+  except OSError:result["deferred"]="läuft bereits";return result
+  with EXAM_LOCK:busy=bool(EXAM_ENDING or EXAM_STARTING)
+  if busy or ACTIVE_TRANSFERS[0]:result["deferred"]="Prüfung oder Übertragung läuft";return result
+  try:transfers=open(DATA/".transfer.lock","a");fcntl.flock(transfers,fcntl.LOCK_EX|fcntl.LOCK_NB)  # gehalten bis zum Ende des Laufs
+  except OSError:result["deferred"]="Übertragung in einem anderen Prozess läuft";return result
+  with con() as c:items=retention_items(c,now_ts)
+  for it in items:
+   if it["expires_at"]>now_ts:continue
+   if it["protected"]:result["protected"]+=1;continue
+   if it["category"]=="exams" and not it["downloaded"]:
+    result["unsecured_overdue"].append({"id":it["id"],"exam":it["exam_id"],"status":it.get("status"),"expired_at":it["expires_at"],"message":"ungesichert, Ablauf überschritten"});continue
+   if dry_run:result["deleted"][it["category"]]+=1;result["bytes"][it["category"]]+=it["size"];continue
+   try:
+    path=it["path"]
+    if path.is_symlink():continue
+    if path.is_dir():shutil.rmtree(path)
+    else:os.unlink(path)
+    result["deleted"][it["category"]]+=1;result["bytes"][it["category"]]+=it["size"]
+   except FileNotFoundError:pass
+   except OSError as e:result["errors"]+=1;LOG.warning("Aufbewahrung: %s nicht gelöscht: %s",it["kind"],e.__class__.__name__)
+  if not dry_run:
+   user={"username":actor}
+   for category,n in result["deleted"].items():
+    if n:audit(user,"aufbewahrung_loeschung",[],{"category":category,"count":n,"bytes":result["bytes"][category]})
+   if result["unsecured_overdue"]:audit(user,"aufbewahrung_ungesichert",[],{"count":len(result["unsecured_overdue"])})
+ return result
+def retention_tick(now_ts=None):
+ """Einmal täglich aus dem Hintergrundthread. Die erste Ausführung nach der Aktualisierung folgt 24 h nach dem ersten Start."""
+ now_ts=int(time.time()) if now_ts is None else now_ts
+ with con() as c:
+  last=agent_server.get_setting(c,"retention_last_run",None)
+  if last is None:agent_server.set_setting(c,"retention_last_run",str(now_ts),"system");return None
+ if now_ts-int(last or 0)<RETENTION_INTERVAL:return None
+ try:result=retention_run(now_ts=now_ts)
+ except Exception:
+  with con() as c:agent_server.set_setting(c,"retention_last_run",str(now_ts-RETENTION_INTERVAL+3600),"system")  # Wiederholung in einer Stunde
+  raise
+ if not result["deferred"]:
+  with con() as c:
+   agent_server.set_setting(c,"retention_last_run",str(now_ts),"system")
+   agent_server.set_setting(c,"retention_last_result",json.dumps({"at":now_ts,"deleted":result["deleted"],"unsecured_overdue":len(result["unsecured_overdue"]),"errors":result["errors"]}),"system")
+ return result
+def retention_expiring(user,now_ts=None):
+ """Elemente, die in den nächsten RETENTION_WARN_DAYS Tagen ablaufen oder bereits abgelaufen, aber noch vorhanden sind."""
+ now_ts=int(time.time()) if now_ts is None else now_ts;limit=now_ts+RETENTION_WARN_DAYS*86400;admin=user["role"]=="administrator";out=[]
+ with con() as c:items=retention_items(c,now_ts);titles={r["id"]:r["title"] for r in c.execute("SELECT id,title FROM exams")}
+ for it in items:
+  if it["kind"]=="leftover" or it["expires_at"]>limit:continue
+  if it["kind"]=="upload" and not admin:continue
+  if it["kind"]=="archive" and not admin and it["owner"]!=user["username"]:continue
+  secured=it["downloaded"] if it["category"]=="exams" else None
+  out.append({"id":it["id"],"category":it["category"],"kind":it["kind"],"size":it["size"],"expires_at":it["expires_at"],"expired":it["expires_at"]<=now_ts,"exam":it["exam_id"],"exam_title":titles.get(it["exam_id"]),"archive_status":it.get("status"),"downloaded":it["downloaded"] if it["kind"]=="archive" else None,
+   "blocked_until_downloaded":bool(it["category"]=="exams" and not it["downloaded"]),"download":f"/api/files/collections/{it['id']}.zip" if it["kind"]=="archive" else None})
+ return sorted(out,key=lambda x:x["expires_at"])
 def distribute_files(devices,files):
  with transfer_lane("verteilen"):return _distribute_files(devices,files)
 def _distribute_files(devices,files):
@@ -781,26 +1050,44 @@ def download(start,path,filename,env=None):
  headers=[("Content-Type","application/zip"),("Content-Disposition",f'attachment; filename="{filename}"'),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff")]
  if os.getenv("SCHULLINUX_NGINX_ACCEL")=="1" and path.parent==(DATA/"collections").resolve() and re.fullmatch(r"[0-9a-f]{32}\.zip",path.name):
   start("200 OK",headers+[("X-Accel-Redirect","/_protected/collections/"+path.name)]);return [b""]
- start("200 OK",headers+[("Content-Length",str(path.stat().st_size))]); return FileWrapper(path.open("rb"),65536)
+ size=path.stat().st_size;headers.append(("Accept-Ranges","bytes"))
+ # Wiederaufnahme eines unterbrochenen Downloads (0.16.0): eine einzelne Bytespanne; mehrere Spannen werden wie eine volle Anfrage behandelt.
+ match=re.fullmatch(r"bytes=(\d*)-(\d*)",(env or {}).get("HTTP_RANGE","").strip())
+ if match and (match[1] or match[2]):
+  first,last=(int(match[1]),min(int(match[2]),size-1) if match[2] else size-1) if match[1] else (max(0,size-int(match[2])),size-1)
+  if first>=size or first>last:
+   start("416 Range Not Satisfiable",[("Content-Range",f"bytes */{size}"),("Content-Length","0")]);return [b""]
+  def part():
+   with path.open("rb") as handle:
+    handle.seek(first);left=last-first+1
+    while left:
+     chunk=handle.read(min(65536,left))
+     if not chunk:return
+     left-=len(chunk);yield chunk
+  start("206 Partial Content",headers+[("Content-Range",f"bytes {first}-{last}/{size}"),("Content-Length",str(last-first+1))]);return part()
+ start("200 OK",headers+[("Content-Length",str(size))]); return FileWrapper(path.open("rb"),65536)
 def finish_exam(u,d,row,auto=False):
  ids=json.loads(row["devices"]);devices=selected_devices(ids);end={};collect_error=None
+ ended=int(time.time());since=min(ended,row["ends_at"]) if "ends_at" in row.keys() else ended  # Manifeste müssen nach diesem Zeitpunkt geschrieben sein
  if devices:
   end["message_results"]=device_action(u,devices,"nachricht",{"text":f"Die Prüfung „{row['title']}“ ist beendet."})
+  # Sicherheit zuerst: Sperre vor dem Einsammeln (0.16.0). Die Wartezeit auf das Abschlussmanifest darf kein Weiterarbeiten erlauben.
+  if d.get("lock"):end["lock_results"]=device_action(u,devices,"sperren",{"text":f"Die Prüfung „{row['title']}“ ist beendet."})
   if d.get("collect"):
-   LANE_WAIT.seconds=EXAM_LANE_WAIT
+   LANE_WAIT.seconds=EXAM_LANE_WAIT;COLLECT_CONTEXT.exam={"id":row["id"],"since":since}
    try:job,collected=collect_archive(u,devices)
    except Exception as e:
-    collect_error=e  # das Sperren gehört zur Prüfungssicherheit und darf nicht am Einsammeln scheitern; der Fehler wird danach gemeldet
+    collect_error=e  # Nachricht und Sperre sind bereits ausgeführt; der Fehler wird danach gemeldet
     LOG.exception("Einsammeln beim Prüfungsende fehlgeschlagen")
-   else:end["collection"]={"id":job,"download":f"/api/files/collections/{job}.zip","results":collected}
-   finally:LANE_WAIT.seconds=0
-  if d.get("lock"):end["lock_results"]=device_action(u,devices,"sperren",{"text":f"Die Prüfung „{row['title']}“ ist beendet."})
-  if collect_error:  # Prüfung bleibt offen (Lehrkraft kann erneut einsammeln); Sperre und Nachricht sind bereits ausgeführt
+   else:end["collection"]={"id":job,"download":f"/api/files/collections/{job}.zip","results":collected,**collection_summary(collected)}
+   finally:LANE_WAIT.seconds=0;COLLECT_CONTEXT.exam=None
+  if collect_error:  # Prüfung bleibt offen (Lehrkraft kann erneut einsammeln)
    audit(u,"pruefung_ende_einsammeln_fehlgeschlagen",ids,{"exam":row["id"],"locked":bool(d.get("lock"))});raise collect_error
  if auto:end["auto"]=True
  results=json.loads(row["results"]);results["end"]=end
  with con() as c:c.execute("UPDATE exams SET status='ended',ended_at=?,results=? WHERE id=? AND status='running'",(int(time.time()),json.dumps(results),row["id"]))
- audit(u,"pruefung_ende",ids,{"exam":row["id"],"auto":auto,"collect":bool(d.get("collect")),"lock":bool(d.get("lock")),"collection_errors":sum(1 for x in end.get("collection",{}).get("results",[]) if not x["ok"] or x.get("skipped"))})
+ collection=end.get("collection",{})
+ audit(u,"pruefung_ende",ids,{"exam":row["id"],"auto":auto,"collect":bool(d.get("collect")),"lock":bool(d.get("lock")),"collection_errors":sum(1 for x in collection.get("results",[]) if not x["ok"] or x.get("skipped")),"collection_status":collection.get("status"),"collection_counts":collection.get("counts")})
  with con() as c:return c.execute("SELECT * FROM exams WHERE id=?",(row["id"],)).fetchone()
 def claim_exam(exam_id):
  """Reserviert das Beenden, damit Handabschluss und Automatik sich nicht überlappen."""
@@ -828,6 +1115,8 @@ def watch_exams(interval=10):
  while True:
   try:end_due_exams()
   except Exception:LOG.exception("Prüfungsüberwachung fehlgeschlagen")
+  try:retention_tick()
+  except Exception:LOG.exception("Aufbewahrungslauf fehlgeschlagen")
   time.sleep(interval)
 def valid_offer(offer,mode):
  "Ansehen/Vorschau: genau ein Video. Steuern: Video, danach der DataChannel, beide in einer BUNDLE-Gruppe."
@@ -1481,7 +1770,12 @@ def api(env,start):
   if not entry or (user["role"]!="administrator" and entry["username"]!=user["username"]): return respond(start,"404 Not Found",{"error":"Archiv nicht gefunden"})
   archive=(DATA/"collections"/f"{m.group(1)}.zip").resolve(); root=(DATA/"collections").resolve()
   if root not in archive.parents or not archive.is_file():return respond(start,"404 Not Found",{"error":"Archiv nicht gefunden"})
-  return download(start,archive,"schullinux-abgaben.zip",env)
+  return download_tracked(start,archive,"schullinux-abgaben.zip",env,m.group(1))
+ if path=="/api/retention" and method=="GET":
+  u=protect_read(env)
+  with con() as c:return respond(start,"200 OK",{**retention_status(c),"editable":u["role"]=="administrator"})
+ if path=="/api/retention/expiring" and method=="GET":
+  u=protect_read(env);return respond(start,"200 OK",{"now":int(time.time()),"days":RETENTION_WARN_DAYS,"items":retention_expiring(u)})
  d=body(env) if method in ("POST","PUT","DELETE") else {}
  if path=="/api/device-selection" and method=="PUT":
   u=protect(env);ids=d.get("device_ids")
@@ -1490,6 +1784,10 @@ def api(env,start):
    known={r[0] for r in c.execute("SELECT id FROM devices")};ids=[x for x in dict.fromkeys(ids) if x in known]
    c.execute("INSERT OR REPLACE INTO device_selection VALUES(?,?,?)",(u["id"],json.dumps(ids),int(time.time())))
   return respond(start,"200 OK",{"device_ids":ids})
+ if path=="/api/retention" and method=="PUT":
+  u=protect(env,True)
+  with con() as c:values=retention_save(c,d,u["username"])
+  audit(u,"aufbewahrung_fristen",[],values);return respond(start,"200 OK",values)
  if path=="/api/control-mode" and method=="PUT":
   u=protect(env,True);mode=d.get("mode")
   if mode not in agent_server.CONTROL_MODES:raise ValueError("Betriebsart ungültig")
@@ -1822,6 +2120,7 @@ def application(env,start):
   return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
  except PermissionError as e:return respond(start,"403 Forbidden",{"error":str(e)})
  except Busy as e:return respond(start,"429 Too Many Requests",{"error":str(e)},[("Retry-After","5")])
+ except NoSpace as e:return respond(start,"507 Insufficient Storage",{"error":str(e)})
  except sqlite3.IntegrityError:return respond(start,"400 Bad Request",{"error":"Eintrag existiert bereits oder verweist auf ungültige Daten"})
  except (ValueError,sqlite3.IntegrityError,json.JSONDecodeError) as e:return respond(start,"400 Bad Request",{"error":str(e)})
  except Exception:

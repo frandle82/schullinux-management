@@ -6,6 +6,8 @@ h=/home/schueler
 m=/opt/schule/musterprofil
 # Gesicherte Abgaben: nur für root. Namen wie 20261216T080000Z-Ab12Cd (UTC).
 backups=/var/lib/schulprofil/abgaben
+# Zustand des Dateiabgleichs (verteilte Originale, Prüfsummen); gehört zu den Schülerdaten des Profils.
+abgleich_zustand=/var/lib/schullinux-transfer/state.json
 name_re='^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9]{6}$'
 aufbewahrung=$((14*86400))
 # Grenzen der Sicherung: Schüler dürfen die Platte nicht über "Abgaben" füllen.
@@ -120,50 +122,61 @@ aufraeumen() {
  done
 }
 
-# Verschiebt noch vorhandene Abgaben in eine neue Sicherung. Nur Umbenennen: keine Kopie
-# über Pfade, die der Schüler bestimmt, und keinem Link folgen. Scheitert etwas, endet der Reset.
+# Verschiebt noch vorhandene Abgaben und Arbeitsdateien in eine neue Sicherung. Nur Umbenennen:
+# keine Kopie über Pfade, die der Schüler bestimmt, und keinem Link folgen. Scheitert etwas, endet der Reset.
+# Das Manifest (.manifest.json) im Austauschordner ist abgeleitet und wird weder gesichert noch gezählt.
 abgaben_sichern() {
  local fehler='Abgaben nicht gesichert; Profil nicht zurückgesetzt, nichts gelöscht'
- local austausch=/srv/schullinux-transfer/abgabe eigene='' geholt='' inhalt ziel
+ local austausch=/srv/schullinux-transfer/abgabe eigene='' geholt='' arbeit='' inhalt ziel
  if [[ -L $h/Abgabe ]]; then
   echo 'Warnung: ~/Abgabe ist ein Link und wird nicht gesichert' >&2
  elif [[ -e $h/Abgabe ]]; then
   inhalt=$(find "$h/Abgabe" ! -type d -print -quit) || die "$fehler"
   [[ -z $inhalt ]] || eigene=$h/Abgabe
  fi
+ if [[ -L $h/Arbeitsdateien ]]; then
+  echo 'Warnung: ~/Arbeitsdateien ist ein Link und wird nicht gesichert' >&2
+ elif [[ -e $h/Arbeitsdateien ]]; then
+  inhalt=$(find "$h/Arbeitsdateien" ! -type d -print -quit) || die "$fehler"
+  [[ -z $inhalt ]] || arbeit=$h/Arbeitsdateien
+ fi
  # Ohne Dateitransfer gibt es den Austauschordner nicht.
  if [[ -d $austausch && ! -L $austausch ]]; then
-  inhalt=$(find "$austausch" -mindepth 1 ! -type d -print -quit) || die "$fehler"
+  inhalt=$(find "$austausch" -mindepth 1 ! -type d ! -path "$austausch/.manifest*" -print -quit) || die "$fehler"
   [[ -z $inhalt ]] || geholt=$austausch
  fi
- [[ -n $eigene$geholt ]] || return 0
+ [[ -n $eigene$geholt$arbeit ]] || return 0
  install -d -m 700 /var/lib/schulprofil "$backups" || die "$fehler"
  ziel=$(mktemp -d "$backups/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX") || die "$fehler"
  date +%s >"$ziel/gesehen" || die "$fehler"
- python3 -I - "$eigene" "$geholt" "$ziel" "$max_sicherung" "$max_dateien" <<'PY' || die "$fehler"
+ python3 -I - "$eigene" "$geholt" "$arbeit" "$ziel" "$max_sicherung" "$max_dateien" <<'PY' || die "$fehler"
 import os, sys
-eigene, geholt, ziel = sys.argv[1:4]
-grenze, anzahl = int(sys.argv[4]), int(sys.argv[5])
+eigene, geholt, arbeit, ziel = sys.argv[1:5]
+grenze, anzahl = int(sys.argv[5]), int(sys.argv[6])
 # Erst alles prüfen, dann verschieben: kein halber Stand bei getrennten Dateisystemen.
-if any(q and os.lstat(q).st_dev != os.stat(ziel).st_dev for q in (eigene, geholt)):
+if any(q and os.lstat(q).st_dev != os.stat(ziel).st_dev for q in (eigene, geholt, arbeit)):
     sys.exit("Abgaben liegen auf einem anderen Dateisystem als die Sicherung")
 # os.rename kopiert nie; über Dateisystemgrenzen scheitert es.
 if eigene:
     os.rename(eigene, ziel + "/home")
+if arbeit:
+    os.rename(arbeit, ziel + "/arbeit")
 if geholt:
     os.mkdir(ziel + "/austausch", 0o700)
     for name in os.listdir(geholt):
-        os.rename(os.path.join(geholt, name), os.path.join(ziel, "austausch", name))
+        if not name.startswith(".manifest"):
+            os.rename(os.path.join(geholt, name), os.path.join(ziel, "austausch", name))
 # Über der Grenze: flach liegende und kleine Dateien bleiben, der Rest wird gemeldet und entfernt.
+# Arbeitsdateien weichen zuerst: sie dürfen Abgaben nie verdrängen.
 gefunden = []
 for ordner, unter, namen in os.walk(ziel):
     links = [n for n in unter if os.path.islink(os.path.join(ordner, n))]
     for name in namen + links:
         pfad = os.path.join(ordner, name)
         if pfad != ziel + "/gesehen":
-            gefunden.append((pfad.count(os.sep), os.lstat(pfad).st_size, pfad))
+            gefunden.append((pfad.startswith(ziel + "/arbeit/"), pfad.count(os.sep), os.lstat(pfad).st_size, pfad))
 summe = behalten = verworfen = 0
-for _, groesse, pfad in sorted(gefunden):
+for _, _, groesse, pfad in sorted(gefunden):
     if behalten < anzahl and summe + groesse <= grenze:
         summe, behalten = summe + groesse, behalten + 1
     else:
@@ -194,7 +207,7 @@ case ${1:-} in
   ! laeuft || die 'Schueler abmelden'
   keine_mounts
   rm -f /opt/schule/profil-bereit
-  rsync -ax --delete --delete-excluded --exclude='/.cache/' --exclude='/.local/share/Trash/' --exclude='/.ssh/' --exclude='/.gnupg/' --exclude='/.local/share/keyrings/' --exclude='/Downloads/' --exclude='/Abgabe/' --exclude='/Unterricht/' --exclude='/.Xauthority' --exclude='/.ICEauthority' "$h/" "$m/"
+  rsync -ax --delete --delete-excluded --exclude='/.cache/' --exclude='/.local/share/Trash/' --exclude='/.ssh/' --exclude='/.gnupg/' --exclude='/.local/share/keyrings/' --exclude='/Downloads/' --exclude='/Abgabe/' --exclude='/Arbeitsdateien/' --exclude='/Unterricht/' --exclude='/.Xauthority' --exclude='/.ICEauthority' "$h/" "$m/"
   touch /opt/schule/profil-bereit;;
  reset)
   # Serialize reset and synchronization; local exchange cache must not leak into the next session.
@@ -211,9 +224,15 @@ case ${1:-} in
   if [[ -d "$d" && ! -L "$d" ]]; then
    runuser -u slmc-transfer -- find "$d" -mindepth 1 -maxdepth 1 -type f -delete
   fi
+  # Das Manifest beschreibt die gerade gesicherten Abgaben nicht mehr; der Zustand des Abgleichs gehört zum alten Profil.
+  d=/srv/schullinux-transfer/abgabe
+  if [[ -d "$d" && ! -L "$d" ]]; then
+   runuser -u slmc-transfer -- find "$d" -mindepth 1 -maxdepth 1 -type f -name '.manifest*' -delete
+  fi
+  rm -f "$abgleich_zustand"
   rsync -ax --delete --chown="$u:$(id -gn "$u")" "$m/" "$h/"
   chown "$u:$(id -gn "$u")" "$h"; chmod 700 "$h"
-  install -d -o "$u" -g "$(id -gn "$u")" -m 700 "$h/Unterricht" "$h/Abgabe";;
+  install -d -o "$u" -g "$(id -gn "$u")" -m 700 "$h/Unterricht" "$h/Abgabe" "$h/Arbeitsdateien";;
  abgaben)
   gefunden=''
   for d in "$backups"/*; do

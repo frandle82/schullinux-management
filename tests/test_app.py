@@ -105,6 +105,31 @@ class AppTest(unittest.TestCase):
   with patch.object(app,'collect_archive',boom),patch.object(app,'device_action',lambda u,d,a,p:calls.append(a) or []):
    with self.assertRaises(OSError):app.finish_exam({'username':'admin'},{'collect':True,'lock':True},row)
   self.assertEqual(calls,['nachricht','sperren'],'Nachricht und Sperre laufen trotz Fehler beim Einsammeln')
+ def test_download_supports_resuming_with_byte_ranges(self):
+  path=Path(tempfile.mkdtemp())/'a.zip';data=bytes(range(256))*10;path.write_bytes(data)
+  def get(rng=None):
+   out=[];env={'HTTP_RANGE':rng} if rng else {}
+   body=b''.join(app.download(lambda status,h:out.extend([status,dict(h)]),path,'x.zip',env))
+   return out[0],out[1],body
+  status,headers,body=get();self.assertEqual((status,body,headers['Accept-Ranges']),('200 OK',data,'bytes'))
+  status,headers,body=get('bytes=100-199');self.assertEqual((status,body,headers['Content-Range']),('206 Partial Content',data[100:200],f'bytes 100-199/{len(data)}'))
+  status,headers,body=get('bytes=2000-');self.assertEqual((status,body,headers['Content-Length']),('206 Partial Content',data[2000:],str(len(data)-2000)))
+  status,headers,body=get('bytes=-50');self.assertEqual((status,body),('206 Partial Content',data[-50:]))
+  status,headers,body=get('bytes=0-99999');self.assertEqual((status,len(body)),('206 Partial Content',len(data)))
+  self.assertEqual(get('bytes=5000-')[0],'416 Range Not Satisfiable')
+  self.assertEqual(get('bytes=0-1,5-6')[0],'200 OK','mehrere Spannen: volle Antwort')
+  self.assertEqual(get('bytes=-')[0],'200 OK')
+ def test_collected_archive_stores_compressed_formats_without_recompressing(self):
+  devices=[{'id':98,'name':'Z-PC','host':'z98'}]
+  def fake_collect(device,work):
+   (work/'x').mkdir(parents=True,exist_ok=True)
+   for name,content in (('text.txt',b'a'*5000),('bild.png',b'\x89PNG'+b'b'*5000)):(work/'x'/name).write_bytes(content)
+   return [('text.txt',work/'x'/'text.txt'),('bild.png',work/'x'/'bild.png')],[],[]
+  with patch.object(app,'collect_from_device',fake_collect):
+   job,_=app._collect_archive({'username':'admin'},devices)
+  with zipfile.ZipFile(app.DATA/'collections'/f'{job}.zip') as z:
+   kinds={i.filename.split('/')[-1]:i.compress_type for i in z.infolist()}
+  self.assertEqual(kinds,{'text.txt':zipfile.ZIP_DEFLATED,'bild.png':zipfile.ZIP_STORED})
  def test_collect_creates_authenticated_zip(self):
   with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(99,'Test-PC','10.1.1.195',1)")
   _,h,login=self.call('/api/login','POST',{'username':'admin','password':'SicheresTestpasswort!'})

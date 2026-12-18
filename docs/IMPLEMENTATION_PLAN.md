@@ -84,3 +84,30 @@ Ziel: 50 Clients und drei Lehrkräfte auf 4 Kernen und 4 GB RAM, ohne Funktions-
 - [x] P6.6 Architektur- und Sicherheitsprüfung, Regressionstests (661 OK), simulierte Lasttests 10–200 Clients (LASTTEST_0.15.0.md).
 - [ ] P6.7 Praxisabnahme auf echter Hardware, danach Entscheidung über Hardware-Mindestanforderungen und async als Standard (PRAXISABNAHME_0.15.0.md).
 - [ ] P6.8 Zurückgestellt auf 0.16: persistente Agentenverbindung, ASGI, SSE.
+
+## Phase 7 – Stabilisierung und persistenter Agentenkanal (0.15.1 / 0.16.0)
+Ziel: zuverlässige und schnelle Agentenkommunikation bei weniger Serverlast (50 Clients, drei Lehrkräfte, 4 Kerne, 4 GB RAM), ohne Funktions-, Sicherheits- oder Bildqualitätsverlust; vollständig Veyon-freier Betrieb in `agent-only` bleibt erhalten; Präsentationsmodus bleibt zurückgestellt. Branch `fix/v0.15.1-stabilisierung` (Ausgang `ebbbde9`, 0.15.0), **nichts committet**.
+
+**Entscheidung 0.15.1:** Ja, die Stabilisierung ist als eigene Version sinnvoll, weil sie weder Protokoll noch Datenbank noch das Agent-Paket berührt (Ausnahme: zwei Diagnosepunkte im Client-Setup, die nur das .deb betreffen) und sich allein zurückrollen lässt. Der Quellstand enthält beides; die Aufteilung in zwei Veröffentlichungen ist beim Commit möglich (Trennung nach den Abschnitten im CHANGELOG). Die Entscheidung über zwei Tags liegt bei Andreas.
+
+### Stabilisierung (0.15.1)
+- [x] **P7.1** Doppelte offene Agentenanfragen und Generationszähler (`agent_server.new_generation`, Test `test_aeltere_offene_meldung_stellt_nichts_zu_und_endet_sofort`).
+- [x] **P7.2** Auftragsverlust bei Verbindungswechsel: Zurücklegen vor dem Senden (`settle`, `requeue_undelivered`).
+- [x] **P7.3** Blockierende Datenbankoperationen im asynchronen Server: getrennte Pools für Abfragen, Schreibvorgänge, Dateien.
+- [x] **P7.4** Abgleich der `update_keys` am Client (`schullinux-client-setup`, Code `update_keys_mismatch`, nie stille Übernahme).
+- [x] **P7.5** Prozessdiagnose über `/proc` statt `pgrep -f` (Benutzer, Interpreter, Pfad, Besitzer der Datei).
+- [x] **P7.6** Begrenzung der Registrierung je Adresse (`X-Real-IP` von Nginx, IPv6 je /64), Signierprozesse begrenzt, Protokoll gedrosselt mit Zählung.
+- [x] **P7.7** Sichere Dateiübertragung: Prüfungsende sperrt trotz Einsammelfehler, atomare Verteilung, Upload ohne Reste, ZIP-Optimierung, Download mit `Range`.
+- [x] **P7.8** Dateiübertragung (SICHERHEITSPRUEFUNG_0.16.0.md, Abschnitt C/F): Aufbewahrung 30/30/90 Tage (konfigurierbar, ohne Oberfläche), Mindestreserve, Überschreibschutz mit getrennten Verzeichnissen (Original/Arbeit/Abgabe), Prüfungsabschluss mit Manifest und Vollständigkeitsprüfung umgesetzt; **offen:** Praxisprüfung, Oberfläche (REA), Besitzer von Uploads (0.17.0).
+
+### Persistenter Kanal (0.16.0)
+- [x] **P7.9** Vergleich Langabfrage, HTTP-Keep-Alive, WebSocket mit `tools/loadtest_tls.py --transport` (LASTTEST_0.16.0.md). Ergebnis: WebSocket.
+- [x] **P7.10** Server: `agent_channel.py` (Codec, Kanal, Registry), Einbindung in `agent_async.py`, Empfangsbestätigung (`apply_ack`), Widerruf, Ablösung, Ratenbegrenzung, Gegendruck, Sendefrist.
+- [x] **P7.11** Agent 0.8.0: Kanal-Client mit Rückfall, dauerhaft gemerkte Auftrags-IDs, Empfangsbestätigung.
+- [x] **P7.12** Neues signiertes Agentenpaket 0.8.0 und .deb (mit dem Entwicklungsschlüssel, siehe HANDOVER.md; Freigabe des Schlüssels durch Andreas offen).
+- [x] **P7.13** Architektur- und Sicherheitsprüfung (SICHERHEITSPRUEFUNG_0.16.0.md), Befunde behoben oder dokumentiert.
+- [ ] **P7.14** Zertifikatserneuerung der Clients: geprüft, **nicht vorhanden**, Entwurf liegt vor (SICHERHEITSPRUEFUNG_0.16.0.md, Abschnitt E), nicht implementiert (Zertifikate gelten 825 Tage). **Entscheidung Andreas: spätestens vor der Produktivfreigabe umzusetzen** (Ziel 0.17.0, Blocker).
+- [ ] **P7.15** ASGI und Server-Sent Events: geprüft, nicht umgesetzt (kein nachgewiesener Nutzen, siehe PERFORMANCE_OPTIMIZATION.md und LASTTEST_0.16.0.md).
+- [ ] **P7.17** Release-Schlüssel: Entwicklungsschlüssel `5ea374e86d65911c` ist kein produktiver Vertrauensschlüssel; Werkzeugsperren sind umgesetzt (UPDATE_SECURITY.md), Erzeugung und Freigabe des Release-Schlüssels sowie Übergang stehen vor der Produktivfreigabe an.
+- [ ] **P7.16** Praxisabnahme auf x86-64 und Raspberry Pi 5 (PRAXISABNAHME_0.16.0.md), danach Entscheidung über `async` + Kanal als Standard und über die Hardware-Mindestanforderungen.
+- [ ] **P7.17** Dateiverwaltung: Übertragungswarteschlange mit Fortschritt und Wiederaufnahme von Uploads (asynchrones Auftragsmodell, Upload in Stücken) – für 0.17 vorgesehen; Download-Wiederaufnahme ist umgesetzt.

@@ -1,0 +1,88 @@
+{
+ "architectures": [
+  "all"
+ ],
+ "files": [
+  {
+   "mode": "0755",
+   "path": "schullinux-agent",
+   "sha256": "5dd68d5c527ce2157397d2422745735658bf61d9addf90656e9d56312bcc2d1e",
+   "size": 52137
+  },
+  {
+   "mode": "0644",
+   "path": "schullinux-agent.service",
+   "sha256": "de8eeecb94732f831168df5648ff159ab9b6c8a248e6db4635f5b5a27bc468a9",
+   "size": 414
+  },
+  {
+   "mode": "0755",
+   "path": "schullinux-helper",
+   "sha256": "b9b49d9f7c826ddb154942b97b45e2262d129e6128483be9529cd999f63965be",
+   "size": 6070
+  },
+  {
+   "mode": "0644",
+   "path": "schullinux-helper.socket",
+   "sha256": "70bcd49b42812b7b787d17e9b0ef083b7eae0298ed86e29ae61dc89822cd3950",
+   "size": 224
+  },
+  {
+   "mode": "0644",
+   "path": "schullinux-helper@.service",
+   "sha256": "d134db659a48d75791c2aed822fd23f8b23f9d4b3767024df96c2828da6c11d2",
+   "size": 182
+  },
+  {
+   "mode": "0755",
+   "path": "schullinux-internet",
+   "sha256": "fd1db0974495bf425225691d7f842706ce78cca22dfc3cd3ba51850f78f575ba",
+   "size": 18662
+  },
+  {
+   "mode": "0755",
+   "path": "schullinux-session-agent",
+   "sha256": "d38a95976a9bc9cd8f8fd1c8ca62cf97dbb34f792d7db7dc0f396b4bba0d6b8e",
+   "size": 72630
+  },
+  {
+   "mode": "0750",
+   "path": "schullinux-unlock",
+   "sha256": "5b5a343b6da3211c2823ca4a4e11c72e4077eaf213b270847a395392ee8ed9e5",
+   "size": 1291
+  },
+  {
+   "mode": "0755",
+   "path": "schullinux-updater",
+   "sha256": "11cf8e1a025db625af232ebc85895993a3c55f8c914ed5511066b5d4868a1b84",
+   "size": 30565
+  },
+  {
+   "mode": "0644",
+   "path": "trust-5ea374e86d65911c.pub",
+   "sha256": "d1a598255e07cbd624afaa8df73f62f4a2e64804142f3170a6adce99a640ad79",
+   "size": 178
+  }
+ ],
+ "format": 1,
+ "key_id": "5ea374e86d65911c",
+ "max_server": "0.114.0",
+ "min_agent": "0.6.0",
+ "min_server": "0.15.0",
+ "product": "schullinux-agent",
+ "released": "2026-12-18",
+ "requires": [
+  "python3",
+  "openssl",
+  "systemd"
+ ],
+ "revoke_keys": [],
+ "supported_os": [
+  "debian >= 12.00",
+  "linuxmint >= 21.00",
+  "ubuntu >= 22.04",
+  "zorin >= 16.00"
+ ],
+ "total_sha256": "4e4029bd60a42b4513e63c9d2fa45cebf9ac8c4c29d6b460ca7c24482ef5c95d",
+ "version": "0.8.0"
+}

@@ -7,8 +7,9 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [[ -f "$here/schullinux-transfer-sync" ]] || { echo "Fehlt: $here/schullinux-transfer-sync" >&2; exit 1; }
 # Die Datei läuft später als root: nichts übernehmen, was Schüler ablegen oder ändern können.
 [[ -z $(find "$here" "$here/schullinux-transfer-sync" -maxdepth 0 \( -user schueler -o -perm -002 -o -type l \)) ]] || { echo "Unsicherer Ablageort: $here (nicht /tmp oder Schülerverzeichnisse verwenden)" >&2; exit 1; }
-# Reset und Synchronisation müssen dieselbe Sperre benutzen; ältere Profilwerkzeuge löschen außerdem Abgaben ohne Sicherung.
-if [[ -e /usr/local/sbin/schulprofil ]] && ! { grep -q '/run/schullinux-transfer/lock' /usr/local/sbin/schulprofil && grep -q 'zurueckholen' /usr/local/sbin/schulprofil; }; then
+# Reset und Synchronisation müssen dieselbe Sperre benutzen; ältere Profilwerkzeuge löschen außerdem Abgaben
+# ohne Sicherung bzw. ~/Arbeitsdateien und das Manifest ohne Rücksicht.
+if [[ -e /usr/local/sbin/schulprofil ]] && ! { grep -q '/run/schullinux-transfer/lock' /usr/local/sbin/schulprofil && grep -q 'zurueckholen' /usr/local/sbin/schulprofil && grep -q 'Arbeitsdateien' /usr/local/sbin/schulprofil; }; then
  echo 'Zuerst das Profilwerkzeug aktualisieren: cd deployment/client && sudo bash setup.sh profil' >&2
  exit 1
 fi
@@ -25,7 +26,7 @@ install -d -m 750 -o slmc-transfer -g slmc-transfer /srv/schullinux-transfer/unt
  useradd --system --home /srv/schullinux-transfer --shell /usr/sbin/nologin slmc-transfer
  install -d -m 750 -o slmc-transfer -g slmc-transfer /srv/schullinux-transfer/unterricht /srv/schullinux-transfer/abgabe
 }
-[[ ! -L /home/schueler && ! -L /home/schueler/Unterricht && ! -L /home/schueler/Abgabe ]] || { echo "Unsichere Verzeichnisse"; exit 1; }
+[[ ! -L /home/schueler && ! -L /home/schueler/Unterricht && ! -L /home/schueler/Abgabe && ! -L /home/schueler/Arbeitsdateien ]] || { echo "Unsichere Verzeichnisse"; exit 1; }
 # Der Profilreset verschiebt Abgaben nur durch Umbenennen; über Dateisystemgrenzen scheiterte jeder Reset.
 [[ ! -e /usr/local/sbin/schulprofil ]] || [[ $(stat -c %d /srv/schullinux-transfer/abgabe) == $(stat -c %d /home) ]] \
  || { echo '/srv und /home liegen auf verschiedenen Dateisystemen; Abgaben könnten nicht gesichert werden.' >&2; exit 1; }
@@ -34,8 +35,13 @@ install -d -m 700 /run/schullinux-transfer
 exec 9>/run/schullinux-transfer/lock
 flock -x 9
 ! pgrep -u schueler >/dev/null || { echo "Schüler vor Installation abmelden"; exit 1; }
+# Bestehende Ordner und Dateien bleiben unverändert; Arbeitsdateien kommt neu hinzu. Der Abgleich schützt
+# Unterricht danach selbst (0555) und legt Schülerkopien nur an, wo noch keine Datei liegt (idempotent).
 install -d -m 755 /home/schueler/Unterricht /home/schueler/Abgabe
-chown -h schueler:schueler /home/schueler/Unterricht /home/schueler/Abgabe
+install -d -m 700 /home/schueler/Arbeitsdateien
+chown -h schueler:schueler /home/schueler/Unterricht /home/schueler/Abgabe /home/schueler/Arbeitsdateien
+# Zustand des Abgleichs (erkennt bearbeitete Dateien): nur für root, bleibt bei erneuter Installation erhalten.
+install -d -m 700 -o root -g root /var/lib/schullinux-transfer
 install -d -m 755 -o root -g root /etc/ssh/authorized_keys
 if [[ -n "$key_file" ]]; then
  install -m 600 -o slmc-transfer -g slmc-transfer "$key_file" /etc/ssh/authorized_keys/slmc-transfer
@@ -49,10 +55,25 @@ chmod 600 /etc/ssh/authorized_keys/slmc-transfer
 install -d -m 755 /usr/local/libexec
 install -m 750 -o root -g root "$here/schullinux-transfer-sync" /usr/local/libexec/schullinux-transfer-sync
 cat >/etc/systemd/system/schullinux-transfer-sync.service <<'EOF'
+[Unit]
+# Viele schnelle Auslösungen durch den Abgabeordner dürfen den Dienst nicht sperren.
+StartLimitIntervalSec=0
 [Service]
 Type=oneshot
 TimeoutStartSec=10min
+# Fasst mehrere Speichervorgänge kurz hintereinander zu einem Lauf zusammen.
+ExecStartPre=/bin/sleep 2
 ExecStart=/usr/local/libexec/schullinux-transfer-sync
+EOF
+# Abgaben sofort bereitstellen (und das Manifest erneuern), nicht erst beim nächsten Minutentakt. Der Zeitgeber bleibt Rückfall.
+cat >/etc/systemd/system/schullinux-transfer-sync.path <<'EOF'
+[Unit]
+Description=SchulLinux Abgabeordner beobachten
+[Path]
+PathChanged=/home/schueler/Abgabe
+Unit=schullinux-transfer-sync.service
+[Install]
+WantedBy=paths.target
 EOF
 cat >/etc/systemd/system/schullinux-transfer-sync.timer <<'EOF'
 [Timer]
@@ -74,7 +95,7 @@ Match User slmc-transfer
 Match all
 EOF
 systemctl daemon-reload
-systemctl enable --now schullinux-transfer-sync.timer
+systemctl enable --now schullinux-transfer-sync.timer schullinux-transfer-sync.path
 sshd -t
 systemctl reload ssh
 if [[ -z "$key_file" ]]; then

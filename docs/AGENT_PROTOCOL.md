@@ -55,7 +55,7 @@ Der Server nimmt den Agenten, wenn er verbunden ist und `internet-lock` meldet, 
 
 ## Zertifikate
 
-CA und Serverzertifikat liegen in `agent-pki/` im Datenverzeichnis (nur Dienstbenutzer, in der Update-Sicherung enthalten). CA 10 Jahre, Zertifikate 825 Tage. Das Serverzertifikat erneuert sich beim Dienststart; **Client-Zertifikate erneuern sich noch nicht** (Neuregistrierung nötig). Wer den Dienstbenutzer übernimmt, kann Agent-Zertifikate ausstellen.
+CA und Serverzertifikat liegen in `agent-pki/` im Datenverzeichnis (nur Dienstbenutzer, in der Update-Sicherung enthalten). CA 10 Jahre, Zertifikate 825 Tage. Das Serverzertifikat erneuert sich beim Dienststart; **Client-Zertifikate erneuern sich noch nicht** (Neuregistrierung nötig; Prüfung und Entwurf: SICHERHEITSPRUEFUNG_0.16.0.md). Wer den Dienstbenutzer übernimmt, kann Agent-Zertifikate ausstellen.
 
 ## Stand der Phasen
 Umgesetzt: Registrierung, Lebenszeichen, Internetsperre (0.7.0), Live-Ansicht `/api/live-sessions` (0.9.0), bewegte Vorschauen (0.10.0), Fernsteuerung über den Sitzungs-Agenten (0.11.0). Seit 0.12.0: Bildschirmsperre, Eingabesperre, Nachricht, Programmstart, Webseite, Benutzer, Abmelden, Neustart und Herunterfahren über den Agenten mit gemeinsamer Auftragsverwaltung; Vertrag in [AGENT_JOBS.md](AGENT_JOBS.md). Veyon wird nie automatisch deinstalliert.
@@ -68,3 +68,34 @@ Der Auftrag `live-start` trägt `mode` (`ansehen` oder `vorschau`). Die Fähigke
 
 ## Ergänzung 0.13.0
 Heartbeat-Meldung zusätzlich `update` ({job, state, version, error, code}); Befehle `agent-update` ({id, version, manifest_sha256, server_version}) und `agent-restore` ({id}). Fähigkeiten `agent-update`, `agent-restore` (Helfer, Updater, Vertrauensschlüssel vorhanden) und `screenshot` (Sitzungs-Agent bestätigt). Download: `GET /v1/update/VERSION/{manifest.json|manifest.sig|package.tar.gz}` (nur Gerät mit zugestelltem Auftrag), Bild: `POST /v1/screenshot/AUFTRAG` (nur für den offenen Bildauftrag des Geräts, höchstens 2 MB, JPEG oder PNG mit Dateikopfprüfung). Registrierung: Feld `code` (neben `token`), `hostname`, `ssh_host_keys`; HTTP 429 mit `Retry-After` bei gehäuften Fehlversuchen. Einzelheiten: AGENT_UPDATE.md, CLIENT_REGISTRATION.md.
+
+## Ergänzung 0.15.1 (Zustellung bei Verbindungswechsel)
+- **Generationszähler je Gerät** (`agent_server.new_generation`): Jede geprüfte Meldung erhält eine höhere Nummer. Nur die jüngste offene Meldung eines Geräts darf Aufträge zustellen; eine ältere (WLAN-Wechsel, Neustart des Agenten, doppelte Abfrage) endet sofort mit `{"commands": [], "superseded": true}`. Vorher konnte eine tote ältere Verbindung den Auftrag übernehmen, der dann `unknown` wurde. Der Zähler liegt nur im Speicher und ist nie Teil der Client-Meldung (ein mitgesendetes `_generation` wird verworfen).
+- **Zurücklegen:** Stellt der Server einen Auftrag zu und ist die Verbindung vor dem Senden bereits geschlossen (Thread-Server: lesbarer Socket, async: EOF beobachtet), geht der Auftrag von `delivered` zurück auf `pending` (`requeue_undelivered`) und wird bei der nächsten Verbindung genau einmal zugestellt. Nach dem ersten gesendeten Byte gilt wie bisher: ohne Ergebnis wird der Auftrag `unknown`, nie wiederholt.
+- **Registrierung:** Fehlversuche zählen zusätzlich je Adresse (10 in 5 Minuten, dann 5 Minuten Sperre nur für diese Adresse). Die Adresse kommt aus `X-Real-IP`, aber nur bei Verbindungen von Nginx (Loopback); die mitgelieferte `nginx/schullinux.conf` setzt den Header (bei bestehenden Installationen von Hand ergänzen, sonst gilt nur die Begrenzung für alle). Höchstens zwei Signierprozesse gleichzeitig; Fehlversuche erscheinen höchstens einmal je Sekunde im Sicherheitsprotokoll.
+- **Asynchroner Server:** getrennte Pools für Abfragen (8), Schreibvorgänge (4) und Dateien (2); eine Sperre auf einem Schreibvorgang hält Abfragen anderer Geräte nicht mehr auf.
+
+## Ergänzung 0.16.0 (persistenter Kanal)
+**Wirkung:** Ein Agent hält eine einzige mTLS-Verbindung (WebSocket, RFC 6455) zum Server, statt alle 25 s eine neue TLS-Verbindung aufzubauen. Aufträge werden ungefragt zugestellt (Push); der 5-Sekunden-Rückfragetakt der Langabfrage entfällt. Nur im asynchronen Server (`"engine": "async"`); `"channel": false` in `agent.json` schaltet ihn ab. Messung: LASTTEST_0.16.0.md.
+
+**Verbindung:** `GET /v2/channel` mit `Upgrade: websocket` auf Port 8444, TLS 1.3 und Client-Zertifikat Pflicht. Antworten: 101 (Kanal), 403 (Zertifikat nicht zugelassen), 400 (ungültiger Upgrade), sonst 404 (älterer Server, Thread-Engine, `channel: false`). Identität ist das Zertifikat (Fingerabdruck → Gerät); je Verbindung eine zufällige Kennung `conn`. Je Gerät höchstens ein Kanal: ein neuer löst den alten ab (Close 4409).
+
+**Nachrichten** (Textframes, JSON, höchstens 32 KiB; keine Fragmentierung, keine Erweiterungen, Clientframes maskiert):
+| Richtung | Nachricht | Bedeutung |
+| --- | --- | --- |
+| Server → Client | `{"t":"hello","conn","interval":30,"idle":90}` | Kanal offen |
+| Client → Server | `{"t":"beat","seq":N,"body":{…}}` | wie `POST /v1/heartbeat` (ohne `wait`); mindestens alle 25 s |
+| Server → Client | `{"t":"answer","re":N,"status":200,"body":{…}}` | Antwort auf `beat` N; `body` wie die HTTP-Antwort |
+| Server → Client | `{"t":"answer","status":200,"body":{…}}` (ohne `re`) | ungefragte Zustellung (Push) eines Auftrags oder einer Live-Änderung |
+| Client → Server | `{"t":"ack","ids":[…]}` | Empfangsbestätigung vor der Ausführung (setzt `agent_jobs.ack_at`, nur für eigene zugestellte Aufträge, einmal) |
+Close-Codes: 1000 still (90 s ohne Nachricht), 1002/1009 Protokollverstoß/zu groß, 4403 Zertifikat gesperrt oder ersetzt, 4409 abgelöst, 4429 mehr als 20 Meldungen in 10 s.
+
+**Zustellsicherheit:** Aufträge laufen unverändert über `heartbeat_poll`/`deliver_job` (jede ID höchstens einmal, nie wiederholt). Vor dem Senden prüft der Server, ob der Kanal noch offen ist; sonst geht der Auftrag zurück auf `pending`. Der Agent bestätigt den Empfang (`ack`) und merkt sich behandelte Auftrags-IDs dauerhaft (`seen.json`, 256 Einträge), damit auch ein Absturz oder die Wiederherstellung einer Serversicherung nicht zu einer zweiten Ausführung führt. Fehlt das Ergebnis, bleibt der Auftrag sichtbar `unknown`; mit `ack_at` lässt sich unterscheiden, ob der Agent ihn erhalten hatte.
+
+**Widerruf:** `POST /api/agents/revoke` weckt alle Kanäle; der Server prüft das Zertifikat und schließt mit 4403 binnen Sekunden. Ein neuer Verbindungsversuch erhält 403.
+
+**Migration und Kompatibilität:** Agenten bis 0.7.2 melden weiter per Langabfrage (HTTP/1.0) und laufen unverändert. Agent 0.8.0 versucht zuerst den Kanal; antwortet der Server mit 400/404/405/501, bleibt er bei der Langabfrage und fragt erst nach zehn Minuten erneut. Läuft gleichzeitig eine Langabfrage derselben Identität, weicht der Kanal (4409), damit nie zwei Verbindungen Aufträge zustellen. Update und Rollback des Agent-Pakets bleiben der zentrale Mechanismus (AGENT_UPDATE.md); `SCHULLINUX_NO_CHANNEL=1` in der Umgebung des Agenten erzwingt die Langabfrage.
+
+**Grenzen:** Zeitgesteuerte Änderungen (geplante Agent-Updates `not_before`, Ablauf von Live-Sitzungen) erreichen den Agenten im Kanalbetrieb mit der nächsten Meldung, also nach höchstens 25 s (Langabfrage: 5 s). Die Zustellung nach `systemctl restart schullinux` verlangt eine Wiederverbindung des Agenten (Wartezeit bis 5 s, danach wachsend bis 300 s).
+
+**HTTP-Keep-Alive (nur Messvariante):** `"keepalive": true` in `agent.json` erlaubt HTTP/1.1-Meldungen auf einer offenen Verbindung; ausschließlich für den Vergleich in `tools/loadtest_tls.py --transport`, nicht empfohlen und vom Agenten nicht verwendet.

@@ -61,4 +61,21 @@ class ReleaseTest(unittest.TestCase):
   for needle in ('keine Release-Assets','refs/heads/main','accepted_sha','veröffentlichen','environment: release','--verify-tag','existiert bereits','bash scripts/test.sh'):
    self.assertIn(needle,wf)
   self.assertEqual(wf.count('contents: write'),1)
+ def test_every_local_module_the_service_imports_is_in_the_installer_file_list(self):
+  """0.16.0: agent_channel.py fehlte zunächst in der Dateiliste; ein Update hätte den asynchronen Agentenserver beschädigt."""
+  import ast,re
+  root=pathlib.Path(__file__).resolve().parents[1]
+  listed=set(re.search(r'SL_CODE_FILES=\((.*?)\)',(root/'scripts/lib-files.sh').read_text()).group(1).split())
+  pending,seen=['app.py','manage.py'],set()
+  while pending:
+   name=pending.pop()
+   if name in seen:continue
+   seen.add(name)
+   for node in ast.walk(ast.parse((root/name).read_text())):
+    names=[a.name for a in node.names] if isinstance(node,ast.Import) else [node.module] if isinstance(node,ast.ImportFrom) and node.module else []
+    for module in names:
+     file=module.split('.')[0]+'.py'
+     if (root/file).is_file():pending.append(file)
+  self.assertTrue({'agent_channel.py','agent_async.py'}<=seen,seen)
+  self.assertEqual(sorted(x for x in seen if x not in listed),[],'Module fehlen in scripts/lib-files.sh')
 if __name__=='__main__': unittest.main()

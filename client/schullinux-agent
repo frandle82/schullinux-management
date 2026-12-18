@@ -10,7 +10,7 @@ import argparse, base64, collections, hashlib, hmac, http.client, importlib.mach
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION, PROTOCOL = "0.7.2", 1
+VERSION, PROTOCOL = "0.8.0", 1
 # Der Sitzungs-Agent darf zum Aushandeln etwa 12 s brauchen; der Server wartet 17 s (LIVE_WAIT).
 START_TIMEOUT = 15
 SESSION_SOCKET = os.getenv("SCHULLINUX_SESSION_SOCKET", "/run/schullinux-agent/session.sock")
@@ -74,6 +74,226 @@ def post(url, path, data, context, pin=None):
         return response.status, value
     finally:
         connection.close()
+
+
+INBOX = collections.deque(maxlen=64)  # einzelne zugestellte Aufträge, die noch auf ihren Umlauf warten; die Grenze dient nur dem Speicher (der Server hält nicht mehr als wenige Aufträge unbestätigt)
+
+
+class ChannelUnavailable(Exception):
+    """Der Server kennt den persistenten Kanal nicht (älterer Server oder Thread-Engine): Rückfall auf die Langabfrage."""
+
+
+class Channel:
+    """Persistenter Kanal (WebSocket über denselben mTLS-Port, docs/AGENT_PROTOCOL.md, Abschnitt 0.16.0). Nur Standardbibliothek.
+    Antworten auf eine Meldung tragen "re" (deren Nummer); ungefragte Zustellungen (Push) nicht und landen in inbox."""
+    GUID_OK = True
+
+    def __init__(self, tls):
+        self.tls, self.buffer, self.seq, self.conn, self.idle = tls, b"", 0, None, 90
+
+    inbox = INBOX  # ungefragt zugestellte Antworten; überlebt den Neuaufbau der Verbindung (ein zugestellter Auftrag geht nicht verloren)
+
+    @classmethod
+    def connect(cls, url, context):
+        target = urlsplit(url)
+        if target.scheme != "https" or not target.hostname:
+            raise ValueError("Die Serveradresse muss mit https:// beginnen")
+        raw = socket.create_connection((target.hostname, target.port or 443), timeout=15)
+        try:
+            tls = context.wrap_socket(raw, server_hostname=target.hostname)
+        except BaseException:
+            raw.close()
+            raise
+        channel = cls(tls)
+        try:
+            key = base64.b64encode(os.urandom(16)).decode()
+            tls.sendall(f"GET /v2/channel HTTP/1.1\r\nHost: {target.hostname}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+                        f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
+            head = b""
+            while b"\r\n\r\n" not in head:
+                chunk = tls.recv(4096)
+                if not chunk or len(head) > 8192:
+                    raise OSError("Kanal: Antwort unvollständig")
+                head += chunk
+            head, _, channel.buffer = head.partition(b"\r\n\r\n")
+            lines = head.decode("latin-1").split("\r\n")
+            status = int(lines[0].split(" ")[1]) if len(lines[0].split(" ")) > 1 and lines[0].split(" ")[1].isdigit() else 0
+            if status == 403:
+                raise ValueError("Zertifikat ist nicht (mehr) zugelassen")
+            if status in (400, 404, 405, 501):
+                raise ChannelUnavailable(status)
+            headers = {l.split(":", 1)[0].strip().lower(): l.split(":", 1)[1].strip() for l in lines[1:] if ":" in l}
+            expected = base64.b64encode(hashlib.sha1(key.encode() + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest()).decode()
+            if status != 101 or not hmac.compare_digest(headers.get("sec-websocket-accept", ""), expected):
+                raise OSError(f"Kanal: Antwort {status} ungültig")
+            hello = channel.receive(15)
+            if not isinstance(hello, dict) or hello.get("t") != "hello":
+                raise OSError("Kanal: keine Begrüßung")
+            channel.conn, channel.idle = str(hello.get("conn", ""))[:32], int(hello.get("idle", 90)) if str(hello.get("idle", "")).isdigit() else 90
+            return channel
+        except BaseException:
+            channel.close()
+            raise
+
+    def close(self):
+        try:
+            self.tls.close()
+        except OSError:
+            pass
+
+    def send(self, value):
+        payload, mask = json.dumps(value).encode(), os.urandom(4)
+        head = bytearray([0x81])
+        size = len(payload)
+        head += bytes([0x80 | size]) if size < 126 else bytes([0x80 | 126]) + struct.pack(">H", size)
+        self.tls.settimeout(15)
+        self.tls.sendall(bytes(head) + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
+
+    def need(self, count, deadline):
+        while len(self.buffer) < count:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                raise TimeoutError("Kanal: Zeitüberschreitung")
+            if not self.tls.pending():
+                if not select.select([self.tls], [], [], left)[0]:
+                    raise TimeoutError("Kanal: Zeitüberschreitung")
+            chunk = self.tls.recv(65536)
+            if not chunk:
+                raise OSError("Kanal: vom Server geschlossen")
+            self.buffer += chunk
+        data, self.buffer = self.buffer[:count], self.buffer[count:]
+        return data
+
+    def receive(self, timeout):
+        """Nächste JSON-Nachricht; beantwortet Ping, wertet Close aus. TimeoutError, wenn nichts kommt."""
+        deadline = time.monotonic() + timeout
+        while True:
+            first, second = self.need(2, deadline)
+            deadline = max(deadline, time.monotonic() + 10)
+            opcode, size = first & 0x0F, second & 0x7F
+            if first & 0x70 or not first & 0x80 or second & 0x80:
+                raise OSError("Kanal: ungültiger Frame")
+            if size == 126:
+                size = struct.unpack(">H", self.need(2, deadline))[0]
+            elif size == 127:
+                size = struct.unpack(">Q", self.need(8, deadline))[0]
+            if size > 65536:
+                raise OSError("Kanal: Frame zu groß")
+            deadline = max(deadline, time.monotonic() + 10)  # ein begonnener Frame wird zu Ende gelesen, sonst geriete der Strom durcheinander
+            payload = self.need(size, deadline) if size else b""
+            if opcode == 0x9:
+                self.tls.sendall(bytes([0x8A, 0x80 | len(payload[:125])]) + b"\0\0\0\0" + payload[:125])
+                continue
+            if opcode == 0xA:
+                continue
+            if opcode == 0x8:
+                code = struct.unpack(">H", payload[:2])[0] if len(payload) >= 2 else 1005
+                if code == 4403:
+                    raise ValueError("Zertifikat ist nicht (mehr) zugelassen")
+                raise OSError(f"Kanal vom Server beendet ({code})")
+            if opcode != 0x1:
+                raise OSError("Kanal: unerwarteter Frame")
+            return json.loads(payload)
+
+    def exchange(self, body):
+        """Meldung senden und auf die zugehörige Antwort warten. Ungefragte Zustellungen davor werden vorgemerkt (inbox)."""
+        self.seq += 1
+        self.send({"t": "beat", "seq": self.seq, "body": body})
+        deadline = time.monotonic() + 30
+        while True:
+            message = self.receive(max(0.1, deadline - time.monotonic()))
+            if not isinstance(message, dict) or message.get("t") != "answer" or not isinstance(message.get("body"), dict):
+                continue
+            if message.get("status") != 200:
+                raise ValueError(message["body"].get("error") or f"HTTP {message.get('status')}")
+            if message.get("re") == self.seq:
+                return message["body"]
+            self.inbox.append(message["body"])
+
+    def wait(self, seconds):
+        """Wartet bis zu seconds auf eine ungefragte Zustellung (True) oder die Zeit (False)."""
+        try:
+            message = self.receive(max(0.0, seconds))
+        except TimeoutError:
+            return False
+        if isinstance(message, dict) and message.get("t") == "answer" and isinstance(message.get("body"), dict):
+            self.inbox.append(message["body"])
+            return True
+        return False
+
+    def acknowledge(self, commands):
+        ids = [c["id"] for c in commands if isinstance(c, dict) and isinstance(c.get("id"), str) and len(c["id"]) <= 64]
+        if ids:
+            self.send({"t": "ack", "ids": ids[:8]})
+
+
+CHANNEL, CHANNEL_RETRY, CHANNEL_FAILS = None, 0.0, 0  # offener Kanal; frühester neuer Versuch (monotonic); Fehlschläge in Folge
+
+
+def merge(answer):
+    """Antwort auf die jüngste Meldung plus ungefragt zugestellte Aufträge: der erste Auftrag zuerst, weitere bleiben für den nächsten Umlauf.
+    Die übrigen Angaben (live, interval) stammen immer aus der jüngsten Antwort."""
+    queue, seen = [], set()
+    for item in list(INBOX) + [answer]:
+        for command in item.get("commands") or []:
+            key = command.get("id") if isinstance(command, dict) else None
+            if key is not None and key in seen:
+                continue  # derselbe Auftrag, erneut zugestellt (zum Beispiel ein offenes Live-Angebot)
+            seen.add(key)
+            queue.append(command)
+    INBOX.clear()
+    if not queue:
+        return answer
+    for command in queue[1:]:
+        INBOX.append({"commands": [command]})  # jeder Auftrag einzeln: nichts davon geht verloren, solange der Speicher reicht
+    return {**answer, "commands": [queue[0]]}
+
+
+def channel_beat(settings, context, body):
+    """Antwort über den persistenten Kanal oder None, wenn er nicht verfügbar ist (dann gilt die HTTP-Langabfrage)."""
+    global CHANNEL, CHANNEL_RETRY, CHANNEL_FAILS
+    if os.getenv("SCHULLINUX_NO_CHANNEL") or (CHANNEL is None and time.monotonic() < CHANNEL_RETRY):
+        return None
+    if CHANNEL is None:
+        try:
+            CHANNEL = Channel.connect(settings["agent_url"], context)
+            CHANNEL_FAILS = 0
+        except ChannelUnavailable:
+            CHANNEL_RETRY = time.monotonic() + 600  # älterer Server: nach zehn Minuten erneut prüfen (Serverupdate)
+            return None
+        except ValueError:
+            raise  # Zertifikat nicht zugelassen: wie bei der Langabfrage melden
+        except OSError:
+            CHANNEL_FAILS += 1
+            if CHANNEL_FAILS >= 3:  # Kanal nicht aufbaubar (Verbindungsgrenze, Proxy, Filter): zur Langabfrage zurückkehren, später erneut versuchen
+                CHANNEL_RETRY, CHANNEL_FAILS = time.monotonic() + 300, 0
+                return None
+            raise
+    try:
+        # Die Meldung wird immer gesendet (Ereignisse, Ergebnis, Update-Fortschritt); wartende Zustellungen werden danach zusammengeführt.
+        return merge(CHANNEL.exchange({**body, "wait": 0}))
+    except BaseException:
+        close_channel()
+        raise
+
+
+def idle(seconds):
+    """Pause zwischen zwei Meldungen; über den Kanal endet sie früher, sobald der Server einen Auftrag zustellt."""
+    if CHANNEL is None:
+        time.sleep(seconds)
+    elif not CHANNEL.inbox:
+        try:
+            CHANNEL.wait(seconds)
+        except (OSError, ValueError):
+            close_channel()  # die nächste Meldung baut ihn neu auf und meldet einen Fehler
+            time.sleep(min(seconds, 1))
+
+
+def close_channel():
+    global CHANNEL
+    if CHANNEL is not None:
+        CHANNEL.close()
+        CHANNEL = None
 
 
 def fetch(url, path, limit, context):
@@ -459,6 +679,18 @@ def clean_params(action, raw):
     return {}  # screen-unlock, input-unlock, user-info, logout, reboot, shutdown
 
 
+def load_seen():
+    """Bereits behandelte Aufträge überleben einen Absturz oder Neustart des Agenten (0.16.0): eine zweite Zustellung nach Wiederherstellung
+    einer Serversicherung oder nach einem Fehler wird nicht noch einmal ausgeführt."""
+    try:
+        values = json.loads((STATE / "seen.json").read_text())
+    except (OSError, ValueError):
+        return
+    for value in values[-SEEN_LIMIT:] if isinstance(values, list) else []:
+        if isinstance(value, str) and len(value) <= 64:
+            SEEN[value] = True
+
+
 def remember(job_id):
     """False, wenn die ID schon behandelt wurde (zweite Zustellung); es zählen die letzten SEEN_LIMIT."""
     if job_id in SEEN:
@@ -466,6 +698,10 @@ def remember(job_id):
     SEEN[job_id] = True
     while len(SEEN) > SEEN_LIMIT:
         SEEN.popitem(last=False)
+    try:
+        write("seen.json", json.dumps(list(SEEN)))  # vor der Ausführung: ein Absturz währenddessen führt nicht zur Wiederholung
+    except OSError:
+        pass  # ohne beschreibbaren Zustand bleibt der Schutz im Speicher
     return True
 
 
@@ -705,9 +941,13 @@ def beat(result=None, wait=0):
     progress = update_report()
     if progress:
         body["update"] = progress
-    status, answer = post(settings["agent_url"], "/v1/heartbeat", body, context)
-    if status != 200:
-        raise ValueError(answer.get("error") or f"HTTP {status}")
+    answer = channel_beat(settings, context, body)
+    if answer is None:
+        status, answer = post(settings["agent_url"], "/v1/heartbeat", body, context)
+        if status != 200:
+            raise ValueError(answer.get("error") or f"HTTP {status}")
+    elif CHANNEL is not None:
+        CHANNEL.acknowledge(answer.get("commands") or [])  # Empfangsbestätigung vor der Ausführung
     write_health()
     if events:
         LINK.delivered(len(events))  # erst nach der Annahme: ein Fehlversuch behält sie für den nächsten
@@ -749,7 +989,10 @@ def step(result, wait=25):
         if LINK and ("steuern" in MODES.values() or commands[0].get("action") in SESSION_OPS):
             STREAMS = [x for x in LINK.sync(STREAMS) if x in STREAMS]
         return result, 0
-    return None, min(max(int(answer.get("interval", 30)), 1), 300)
+    pause = min(max(int(answer.get("interval", 30)), 1), 300)
+    if CHANNEL is not None:
+        pause = min(pause, wait)  # über den Kanal gibt es keine Langabfrage: die Meldung folgt im selben Takt (25 s; 5 s bei Steuerung, 3 s bei Klick-Wartezeit)
+    return None, pause
 
 
 def run():
@@ -758,6 +1001,7 @@ def run():
         LINK = SessionLink(SESSION_SOCKET)
     except OSError as error:
         print("Live-Ansicht nicht verfügbar:", error, file=sys.stderr, flush=True)
+    load_seen()
     result, delay, last_error = None, 5, None
     while True:
         try:
@@ -771,7 +1015,7 @@ def run():
             if str(error) != last_error:
                 last_error = str(error)
                 print("Server nicht erreicht:", error, file=sys.stderr, flush=True)
-        time.sleep(pause)
+        idle(pause)
 
 
 def main(argv):

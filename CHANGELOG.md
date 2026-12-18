@@ -1,5 +1,20 @@
 # Änderungsprotokoll
 
+## v0.16.0 (in Vorbereitung, nicht veröffentlicht)
+
+**Persistenter Agentenkanal, Aufbewahrung und sichere Dateiverwaltung, Testversion.** Baut auf 0.15.1 auf (siehe unten; getrennt vorbereitet, `docs/VERSIONSTRENNUNG.md`). Neues signiertes Agent-Paket 0.8.0 (mit dem Entwicklungsschlüssel signiert, Testartefakt); Agenten bis 0.7.2 laufen unverändert weiter. Hardware-Mindestanforderungen bleiben unverändert (nur simuliert gemessen). Der asynchrone Agentenserver ist **nicht** Standard (erst nach Praxisabnahme).
+
+- **Persistenter mTLS-Kanal** (`agent_channel.py`, WebSocket über Port 8444, nur `engine: async`): eine Verbindung je Agent statt einer neuen TLS-Verbindung alle 25 s; Aufträge per Push, Empfangsbestätigung, Ablösung alter Verbindungen, Widerruf schließt den Kanal sofort, strenger Frame-Codec, Ratenbegrenzung. Rückfall des Agenten auf die Langabfrage bei älterem Server. Abschalten: `"channel": false`. Kein Veyon-Fallback.
+- **Agent 0.8.0:** Kanal-Client (Standardbibliothek), dauerhaft gemerkte Auftrags-IDs (`seen.json`) gegen doppelte Ausführung nach Absturz, Empfangsbestätigung vor Ausführung, Eingang für bis zu 64 zugestellte Aufträge ohne Verlust.
+- **Aufbewahrung** (Entscheidung Andreas): Uploads 30 Tage, eingesammelte Abgaben/ZIP 30 Tage, Prüfungsabgaben 90 Tage; administrativ konfigurierbar (`GET/PUT /api/retention`, `manage.py retention-show|retention-set|retention-run`); nie Löschen laufender Aufträge oder ungesicherter Prüfungsabgaben; Liste der bald ablaufenden Elemente mit Download (Export); Mindestreserve an freiem Platz (HTTP 507). Oberfläche folgt in 0.17.0 (REA).
+- **Prüfungsabschluss:** Nachricht, Sperre, dann Einsammeln; der Client schreibt ein Abgabe-Manifest (Name, Größe, SHA-256); der Server wartet gemeinsam bis 90 s auf ein frisches, vollständiges Manifest und prüft jede Datei; Ergebnis je Gerät `ok`/`unvollstaendig`/`unverifiziert`/`fehler`; Teilergebnisse werden lokal gesichert und nie automatisch gelöscht (`docs/API_VERTRAG_PRUEFUNGSABSCHLUSS.md`).
+- **Bearbeitete Schülerdateien werden nie überschrieben:** getrennte Verzeichnisse Original (`~/Unterricht`), Arbeit (`~/Arbeitsdateien`), Abgabe (`~/Abgabe`); neuere Originale erscheinen als „Name (neu von Lehrkraft).ext“; Profilreset sichert `~/Arbeitsdateien` zusätzlich (`docs/DATEIVERZEICHNISKONZEPT.md`). Wirkt erst mit neuem Client-Paket.
+- **Dateien:** Download des Einsammelarchivs unterstützt Wiederaufnahme (`Range`, 206/416); ZIP mit Stufe 1 und ohne erneutes Packen bereits komprimierter Formate.
+- **Systemzustand:** `agenten.kanaele` (Anzahl offener Kanäle) in `/api/system`, `channel` je Gerät in `/api/agents`. Keine Oberflächenänderung.
+- **Messung:** `tools/loadtest_tls.py --transport longpoll,keepalive,channel` (Vergleich Langabfrage, HTTP-Keep-Alive, WebSocket), Ergebnisse in LASTTEST_0.16.0.md (simuliert).
+- **Sicherheitsprüfung:** unabhängige Prüfung und Nachprüfung aller behobenen hohen und mittleren Befunde (SICHERHEITSPRUEFUNG_0.16.0.md, Abschnitte A–F).
+- **Nicht umgesetzt (Begründung in den Dokumenten):** ASGI/SSE (kein nachgewiesener Nutzen, zurückgestellt), **Client-Zertifikatserneuerung (Blocker für die Produktivfreigabe, Ziel 0.17.0; Entwurf in SICHERHEITSPRUEFUNG_0.16.0.md)**, Wiederaufnahme von Uploads und Fortschrittsanzeige (0.17.0, `docs/KONZEPT_0.17.0_ADVANCED_FILE_MANAGEMENT.md`), Präsentationsmodus (zurückgestellt).
+
 ## v0.15.1 (in Vorbereitung, nicht veröffentlicht)
 
 **Stabilisierung und Sicherheit, Testversion.** Keine Änderung am Agentenprotokoll, am Agent-Paket (bleibt 0.7.2) und an der Datenbank; bereits registrierte Clients bleiben kompatibel. Hardware-Mindestanforderungen unverändert. Nur der Server wird aktualisiert; die Client-Korrekturen wirken erst mit einem neuen Client-Paket (.deb, bei `/prepare-release`).
