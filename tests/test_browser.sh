@@ -11,7 +11,20 @@ for i in {1..50}; do [[ -s "$root/port" ]] && break; sleep .1; done; [[ -s "$roo
 port=$(<"$root/port")
 printf '{"api_url":"http://127.0.0.1:%s/api/v1","service_port":%s,"key_name":"users","key_file":"%s/kein-schluessel"}\n' "$port" "$port" "$root" >"$root/veyon.json"
 export SCHULLINUX_CONFIG="$root/veyon.json"
-SCHULLINUX_DATA_DIR="$root" SCHULLINUX_DB="$root/db.sqlite" SCHULLINUX_INITIAL_PASSWORD='SicheresTestpasswort!' python3 -c 'import app; app.init_db(); c=app.con(); c.execute("INSERT INTO rooms(name,created_at) VALUES(?,?)",("Raum 1",app.now())); c.execute("INSERT INTO devices(name,host,room_id,created_at) VALUES(?,?,1,?)",("Testgerät","127.0.0.1",app.now())); c.commit()'
+# Geräteeinrichtung (0.14): Agentendienst mit eigener Konfiguration und ein selbst signiertes Web-Zertifikat, nur im Prüfordner.
+agent_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
+printf '{"enabled":true,"server_names":["10.1.1.26"],"bind":"127.0.0.1","port":%s}\n' "$agent_port" >"$root/agent.json"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$root/tls.key" -out "$root/tls.crt" -days 30 -subj /CN=10.1.1.26 -addext subjectAltName=IP:10.1.1.26 >/dev/null 2>&1
+export SCHULLINUX_AGENT_CONFIG="$root/agent.json" SCHULLINUX_TLS_CERT="$root/tls.crt"
+SCHULLINUX_DATA_DIR="$root" SCHULLINUX_DB="$root/db.sqlite" SCHULLINUX_INITIAL_PASSWORD='SicheresTestpasswort!' python3 -c 'import app; app.init_db(); c=app.con(); c.execute("INSERT INTO rooms(name,created_at) VALUES(?,?)",("Raum 1",app.now())); c.execute("INSERT INTO devices(name,host,room_id,created_at) VALUES(?,?,1,?)",("Testgerät","127.0.0.1",app.now()))
+# Ein bereits eingerichtetes Gerät mit gemeldeten Prüfungen (Schritt 5 und Diagnose), ohne echten Client.
+d=c.execute("INSERT INTO devices(name,host,room_id,created_at) VALUES(?,?,1,?)",("Terra-Alt","10.1.1.77",app.now())).lastrowid
+import time; t=int(time.time())
+c.execute("INSERT INTO agents(device_id,certificate_fingerprint,enrolled_at,last_seen_at,version,report) VALUES(?,?,?,?,?,?)",(d,"ab"*32,t,t,"0.13.2","{\"graphical\":false}"))
+import onboarding
+for step in ("code","cert","mtls","agent","verify"): onboarding.set_step(c,d,step,"ok","")
+for cid,grp,state,level,detail in (("device_cert","system","ok","functional","Zertifikat gültig"),("sftp","files","error","configured","Verbindung abgelehnt"),("lesson_dir","files","needs","installed","Ordner fehlt")): c.execute("INSERT INTO onboarding_checks(device_id,check_id,grp,state,level,detail,at) VALUES(?,?,?,?,?,?,?)",(d,cid,grp,state,level,detail,t))
+c.commit()'
 SCHULLINUX_TEST_INSECURE_COOKIE=1 SCHULLINUX_DATA_DIR="$root" SCHULLINUX_DB="$root/db.sqlite" python3 manage.py serve --bind 127.0.0.1 --port "$SLMC_TEST_PORT" >"$root/server.log" 2>&1 & server=$!
 ready=0; for i in {1..30}; do if curl -fsS --max-time 2 "http://127.0.0.1:$SLMC_TEST_PORT/api/health" >/dev/null 2>&1; then ready=1; break; fi; sleep .1; done; [[ $ready == 1 ]]
 # Genau ein Lauf: ein Fehler wird nicht durch Wiederholungen verdeckt.

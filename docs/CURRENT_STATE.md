@@ -21,6 +21,7 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 | Steuerungsfunktionen über den eigenen Agenten statt Veyon (0.12.0: Sperren, Eingabesperre, Nachricht, Programm, Webseite, Benutzer, Abmelden, Neustart, Herunterfahren; Auftragsverwaltung; Betriebsarten) | ja | ja (Attrappen; simulierter Lasttest) | nein | 0.12.0 (Testversion) |
 | Zentrale Agent-Updates, Agent-Verwaltung, Registrierung per Code, Client-Setup, .deb (0.13.0) | ja | ja (Attrappen) | nein | 0.13.0 |
 | Sicherheitskorrekturen N1–N4, N8, B1–B4 (0.13.2): Updater, Widerruf von Schlüsseln, `known_hosts`, Installer, Zertifikatserneuerung | ja | ja (Attrappen, 478 Tests) | nein | 0.13.2 |
+| Geräteeinrichtung (0.14.0): Dashboard-Assistent in fünf Schritten, Serienanlage, Diagnose, öffentliche Seite `/setup`, Schulkonfiguration (Methode A/B/C), GTK-Programm „SchulLinux Einrichtung“, Fortschritts- und Prüfmeldungen, Reparatur, Image-Vorbereitung | ja | ja (Attrappen; Browsertest nur Chrome; GTK-Oberfläche nie ausgeführt, nur ihre Logik) | nein | nein |
 | Benutzeranzeige, Online-Status, Screenshots, Prüfungsnachrichten ohne Veyon (0.13.0) | ja | ja | Testclient Terra: Screenshot, Vorschau, Live-Ansicht nach Korrektur laufend (0.13.1 behebt den Fehler `try_pull_sample` dauerhaft) | 0.13.1 |
 
 ## Praktisch bestätigt
@@ -30,6 +31,7 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 - SFTP-Verteilung und Abgabeabruf mit einem Xubuntu-Testclient (frühere Version).
 
 ## Nicht praktisch bestätigt
+- Alles aus 0.14.0 (Geräteeinrichtung): echtes Xubuntu, .deb mit `dpkg`, GTK-Programm, Polkit, Firefox, Safari am iPad, QR mit Kamera, Raspberry Pi (PRAXISABNAHME_0.14.0.md).
 - Alle Veyon-Aktionen (die WebAPI liefert für Befehle kein Ergebnis; „erfolgreich“ heißt nur „angenommen“), Präsentations- und Prüfungsmodus, Wake-on-LAN im Schulnetz.
 - Profilreset, Abgabensicherung, bewegte Vorschauen, Fernsteuerung, Internetsperre am echten Client, Safari am iPad für alles ab 0.10.0.
 - Last mit 20–50 Geräten auf Raspberry Pi 5 (LASTTEST.md).

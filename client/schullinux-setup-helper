@@ -1,0 +1,58 @@
+#!/usr/bin/python3 -I
+"""Privilegierter Helfer des grafischen Einrichtungsassistenten (über pkexec, Polkit-Aktion de.schullinux.setup.run).
+
+Nur fest definierte Aktionen; kein Parameter wird als Befehl, Pfad oder Optionsliste weitergegeben. Eingaben kommen als JSON über die Standardeingabe
+(Code, Schulkonfiguration oder Fingerabdruck): Der Helfer liest nie eine vom Benutzer benannte Datei als root.
+  schullinux-setup-helper status | diagnose | repair | enroll | reenroll
+"""
+import json, os, re, subprocess, sys, tempfile
+from pathlib import Path
+
+SETUP = "/usr/sbin/schullinux-client-setup"
+RUN_DIR = "/run"
+FIXED = {"status": ["--status"], "diagnose": ["--diagnose", "--report"], "repair": ["--repair"], "enroll": ["--code-stdin"], "reenroll": ["--code-stdin", "--reenroll"]}
+CODE = re.compile(r"[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}-[A-HJKMNP-Z2-9]{4}")
+HEX64 = re.compile(r"[0-9a-fA-F]{64}")
+HOST = re.compile(r"[A-Za-z0-9.:-]{1,253}")
+
+
+def main():
+    if os.geteuid() != 0 or len(sys.argv) != 2 or sys.argv[1] not in FIXED:
+        print(json.dumps({"event": "result", "ok": False, "message": "Unzulässiger Aufruf", "code": "bad-call"}))
+        return 2
+    action = sys.argv[1]
+    try:
+        request = json.loads(sys.stdin.read(300000) or "{}")
+    except ValueError:
+        request = {}
+    if not isinstance(request, dict):
+        request = {}
+    args = [SETUP, "--json", *FIXED[action]]
+    code = ""
+    if "--code-stdin" in FIXED[action]:
+        code = str(request.get("code", "")).strip().upper()
+        if not CODE.fullmatch(code):
+            print(json.dumps({"event": "result", "ok": False, "message": "Der Code hat nicht das Format XXXX-XXXX-XXXX", "code": "code-format"}))
+            return 2
+    server, fingerprint = request.get("server"), request.get("fingerprint")
+    if isinstance(server, str) and HOST.fullmatch(server) and action in ("enroll", "reenroll"):
+        args += ["--server", server]
+    if isinstance(fingerprint, str) and HEX64.fullmatch(fingerprint) and action in ("enroll", "reenroll"):
+        args += ["--fingerprint", fingerprint.lower()]
+    env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
+    with tempfile.TemporaryDirectory(prefix="slmc-setup-", dir=RUN_DIR) as work:
+        document = request.get("config")
+        if isinstance(document, dict) and action in ("enroll", "reenroll"):
+            path = Path(work, "schulkonfiguration.json")
+            path.write_text(json.dumps(document))
+            os.chmod(path, 0o600)
+            args += ["--config", str(path)]
+            confirmed = request.get("config_fingerprint")
+            if isinstance(confirmed, str) and HEX64.fullmatch(confirmed):
+                args += ["--config-fingerprint", confirmed.lower()]  # wird vom Einrichtungsprogramm vollständig geprüft (Signatur, Gültigkeit, Fingerabdruck der CA)
+        done = subprocess.run(args, input=(code + "\n") if code else "", text=True, env=env, stdout=sys.stdout, stderr=subprocess.DEVNULL)
+    return done.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

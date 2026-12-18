@@ -1,6 +1,6 @@
-# Agent-Verwaltung (ab 0.13.0)
+# Agenten und Updates (ab 0.13.0, seit 0.14.0 im Bereich Geräteeinrichtung)
 
-Dashboard → **Agent-Verwaltung** (nur Administratoren; die API erzwingt Rolle und CSRF-Token zusätzlich). Hier werden alle SchulLinux-Agenten zentral aktualisiert. Ablauf, Zustände und Sicherheit: [AGENT_UPDATE.md](AGENT_UPDATE.md), [UPDATE_SECURITY.md](UPDATE_SECURITY.md).
+Dashboard → **Geräteeinrichtung → Agenten und Updates** (nur Administratoren; die API erzwingt Rolle und CSRF-Token zusätzlich). Hier werden alle SchulLinux-Agenten zentral aktualisiert. Ablauf, Zustände und Sicherheit: [AGENT_UPDATE.md](AGENT_UPDATE.md), [UPDATE_SECURITY.md](UPDATE_SECURITY.md).
 
 ## Bedienung (Dashboard im Browser, jede Lehrkraft-/Administratoransicht, kein Installieren am Lehrergerät)
 1. **Pakete prüfen**: liest `agent-packages/` auf dem Server ein, prüft Signatur und Prüfsummen. Ein neues Paket ist erst nach **Freigeben** verteilbar.

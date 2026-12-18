@@ -4,7 +4,7 @@ Ohne agent.json mit "enabled": true ist alles abgeschaltet: kein Port, keine Reg
 Die Identität eines Clients ist allein der Fingerabdruck seines Zertifikats in der Tabelle agents;
 Angaben aus dem Zertifikatsantrag oder aus Meldungen ordnen nie ein Gerät zu.
 """
-import agent_update
+import agent_update, onboarding
 import hashlib, ipaddress, json, logging, os, re, secrets, socket, ssl, subprocess, tempfile, threading, time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -256,6 +256,7 @@ def migrate(c):
     c.execute("CREATE INDEX IF NOT EXISTS agent_jobs_batch ON agent_jobs(batch_id)")
     c.execute("CREATE INDEX IF NOT EXISTS agent_jobs_state ON agent_jobs(status,finished_at)")
     agent_update.migrate(c)
+    onboarding.ensure_schema(c)
     c.execute("CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY,value TEXT NOT NULL,updated_at INTEGER,updated_by TEXT)")
     c.execute("CREATE TABLE IF NOT EXISTS app_catalog(id TEXT PRIMARY KEY,name TEXT NOT NULL,enabled INTEGER NOT NULL DEFAULT 1)")
     c.executemany("INSERT OR IGNORE INTO app_catalog(id,name,enabled) VALUES(?,?,1)", DEFAULT_APPS)
@@ -456,6 +457,8 @@ def forget(c, device_id):
     c.execute("DELETE FROM enrollment_tokens WHERE device_id=?", (device_id,))
     c.execute("DELETE FROM agents WHERE device_id=?", (device_id,))
     c.execute("DELETE FROM internet_lock_states WHERE device_id=?", (device_id,))
+    for table in ("onboarding_steps", "onboarding_checks", "onboarding_devices"):
+        c.execute(f"DELETE FROM {table} WHERE device_id=?", (device_id,))
 
 
 def list_agents(c, admin=False):
@@ -873,6 +876,7 @@ def pending_commands(c, device_id):
 
 
 ADDRESS_HOOK = None  # setzt app.py: Gerät nimmt die beobachtete Adresse an (known_hosts)
+EXTRAS_HOOK = None  # setzt app.py: nicht geheime Einrichtungsangaben eines Geräts (öffentliche SSH-Schlüssel, Funktionen, Schulnetze)
 
 
 def note_address(c, device_id, peer, previous_seen, now):
@@ -908,6 +912,7 @@ def heartbeat(connect, print_, data, authenticated=lambda: None, peer=None):
         c.execute("UPDATE agents SET last_seen_at=?,version=?,capabilities=?,report=COALESCE(?,report) WHERE device_id=?",
                   (int(clock()), data["version"], json.dumps(data["capabilities"]), None if report is None else json.dumps(report), device_id))
         note_return(c, device_id, previous, int(clock()))
+        onboarding.note_heartbeat(c, device_id)
         note_address(c, device_id, peer, previous, int(clock()))
         sweep(c)
         if result:
@@ -1031,6 +1036,9 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200 if ok else 403, {"ok": ok})
         try:
             length = int(self.headers.get("Content-Length", ""))
+            if self.path == "/v1/setup-report" and 0 < length <= MAX_BODY:
+                data = json.loads(self.rfile.read(length))
+                return self.answer(*onboarding.store_report(self.server.connect_db, fingerprint(self.connection.getpeercert(binary_form=True)), data))
             if self.path != "/v1/heartbeat" or not 0 < length <= MAX_BODY:
                 return self.answer(404, {"error": "Nicht gefunden"})
             data = json.loads(self.rfile.read(length))
@@ -1041,7 +1049,14 @@ class Handler(BaseHTTPRequestHandler):
         self.answer(*heartbeat(self.server.connect_db, print_, data, self.timer.cancel, self.client_address[0]))
 
     def do_GET(self):
-        """Update-Paket für genau den Agenten, dem ein Auftrag für diese Version zugestellt wurde (mTLS, Port 8444)."""
+        """Update-Paket für genau den Agenten, dem ein Auftrag für diese Version zugestellt wurde (mTLS, Port 8444); /v1/setup-extras für Reparaturen."""
+        if self.path == "/v1/setup-extras":
+            print_ = fingerprint(self.connection.getpeercert(binary_form=True))
+            with self.server.connect_db() as c:
+                row = c.execute("SELECT device_id FROM agents WHERE certificate_fingerprint=? AND status='active'", (print_,)).fetchone()
+            if not row or not EXTRAS_HOOK:
+                return self.answer(403, {"error": "Zertifikat ist nicht (mehr) zugelassen"})
+            return self.answer(200, EXTRAS_HOOK(row["device_id"]))
         match = re.fullmatch(r"/v1/update/([0-9.]{5,20})/(manifest\.json|manifest\.sig|package\.tar\.gz)", self.path)
         if not match:
             return self.answer(404, {"error": "Nicht gefunden"})

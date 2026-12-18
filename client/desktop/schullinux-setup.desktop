@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=SchulLinux Einrichtung
+Name[de]=SchulLinux Einrichtung
+Comment=Diesen Computer beim SchulLinux-Management registrieren
+Comment[de]=Diesen Computer beim SchulLinux-Management registrieren
+Exec=/usr/bin/schullinux-setup-gui
+Icon=preferences-system-network
+Terminal=false
+Categories=System;Settings;
+StartupNotify=true

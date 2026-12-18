@@ -1,40 +1,81 @@
 #!/usr/bin/python3 -I
-"""SchulLinux Client-Einrichtung: ein Befehl für Ersteinrichtung, Übernahme bestehender Clients und Image-Vorbereitung.
+"""SchulLinux Client-Einrichtung: Ersteinrichtung, Reparatur, Übernahme bestehender Clients, Diagnose und Image-Vorbereitung.
 
-  sudo schullinux-client-setup                       Ersteinrichtung (fragt Server, Fingerabdruck und Code ab)
+  sudo schullinux-client-setup                       Ersteinrichtung (Schulkonfiguration, sonst Server und Fingerabdruck; Code wird verdeckt abgefragt)
+  sudo schullinux-client-setup --config DATEI        Schulkonfiguration von einem Datenträger (vorbereitete Schulinstallation)
+  sudo schullinux-client-setup --repair              Einrichtung vervollständigen; Geräteidentität bleibt erhalten
+  sudo schullinux-client-setup --diagnose            nur prüfen (ändert nichts, startet nichts neu), --report meldet das Ergebnis dem Dashboard
   sudo schullinux-client-setup --migrate             bestehenden Client auf die neue Agent-Generation bringen (keine neue Registrierung)
+  sudo schullinux-client-setup --reenroll            bestehende Registrierung bewusst durch eine neue ersetzen (neuer Code nötig)
   sudo schullinux-client-setup --prepare-image       Registrierung und Schlüssel vor dem Klonen eines Basisimages entfernen
 
 Jeder Schritt wertet sein tatsächliches Ergebnis aus: Ein Fehler wird als FEHLER angezeigt und nie als Erfolg gezählt.
 Der private Geräteschlüssel entsteht auf diesem Gerät und verlässt es nie. Der Registrierungscode wird erst gesendet, nachdem
-das Serverzertifikat dem angegebenen Fingerabdruck entspricht. Vertrauensmodell: docs/CLIENT_REGISTRATION.md.
+das Serverzertifikat der Schulkonfiguration (oder dem angegebenen Fingerabdruck) entspricht. Vertrauensmodell: docs/ONBOARDING.md.
+Mit --json schreibt das Programm Zeilen mit JSON statt Text (für den grafischen Assistenten).
 """
-import argparse, getpass, hashlib, hmac, json, os, pwd, re, shutil, socket, ssl, subprocess, sys, tempfile, time
+import argparse, getpass, hashlib, hmac, http.client, importlib.machinery, importlib.util, json, os, pwd, re, shutil, socket, ssl, subprocess, sys, tempfile, time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 LIB = Path(os.getenv("SCHULLINUX_CLIENT_LIB", "/usr/lib/schullinux-client"))
-STATE = Path("/var/lib/schullinux-agent")
+STATE = Path(os.getenv("SCHULLINUX_AGENT_STATE", "/var/lib/schullinux-agent"))
+SCHOOL = Path(os.getenv("SCHULLINUX_SCHOOL_CONFIG", "/etc/schullinux/school.json"))
+SERVER_CERT = Path("/etc/schullinux-agent-server.crt")
+SSH_DIR = Path("/etc/ssh")
+MACHINE_ID = Path("/etc/machine-id")
 AGENT_USER = "slmc-agent"
 SUPPORTED = {"ubuntu": (22, 4), "debian": (12, 0), "linuxmint": (21, 0), "zorin": (16, 0)}
 TOOLS = ("openssl", "systemctl", "systemd-run", "loginctl", "runuser", "python3", "sshd", "useradd")
+CODE = re.compile(r"[A-HJKMNP-Z2-9]{4}-?[A-HJKMNP-Z2-9]{4}-?[A-HJKMNP-Z2-9]{4}")
 results = []
+JSON = False
 
 
-def say(name, ok, detail=""):
+def emit(**event):
+    print(json.dumps(event, ensure_ascii=False), flush=True)
+
+
+def say(name, ok, detail="", state=None):
     results.append((name, ok))
-    mark = "OK" if ok else "FEHLER"
-    print(f"{name:<44}{mark}" + (f"   {detail}" if detail else ""), flush=True)
+    if JSON:
+        emit(event="step", name=name, ok=bool(ok), detail=detail, state=state or ("ok" if ok else "error"))
+    else:
+        print(f"{name:<44}{'OK' if ok else 'FEHLER'}" + (f"   {detail}" if detail else ""), flush=True)
     return ok
 
 
-def fail(name, detail):
+def finish(ok, message, code=None):
+    if JSON:
+        emit(event="result", ok=bool(ok), message=message, code=code or ("ok" if ok else "error"))
+    else:
+        print("\n" + message, file=sys.stdout if ok else sys.stderr)
+    return 0 if ok else 1
+
+
+def fail(name, detail, code="error"):
     say(name, False, detail)
-    print("\nEinrichtung abgebrochen. Es wurde nichts als Erfolg gemeldet.", file=sys.stderr)
+    finish(False, "Einrichtung abgebrochen. Es wurde nichts als Erfolg gemeldet.", code)
     sys.exit(1)
 
 
 def run(args, **kw):
-    return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=kw.pop("timeout", 300), **kw)
+    try:
+        return subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=kw.pop("timeout", 300), **kw)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return subprocess.CompletedProcess(args, 127, stdout=f"{args[0]}: {error}")
+
+
+def school_module():
+    """client/schullinux_school.py: installiert unter LIB, im Quellbaum neben diesem Skript."""
+    for base in (LIB, Path(__file__).resolve().parent):
+        path = base / "schullinux_school.py"
+        if path.is_file():
+            loader = importlib.machinery.SourceFileLoader("schullinux_school", str(path))
+            module = importlib.util.module_from_spec(importlib.util.spec_from_loader("schullinux_school", loader))
+            loader.exec_module(module)
+            return module
+    raise RuntimeError("schullinux_school.py fehlt (Paket neu installieren)")
 
 
 def normalize(value):
@@ -45,7 +86,7 @@ def normalize(value):
 
 
 def server_certificate(host, port):
-    """(DER, PEM) des vom Server vorgewiesenen Zertifikats. Geprüft wird später nur der Fingerabdruck."""
+    """(DER, PEM) des vom Server vorgewiesenen Zertifikats. Geprüft wird danach gegen die Pins der Schulkonfiguration oder den Fingerabdruck."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
@@ -72,6 +113,8 @@ def os_ok():
             return False, "Systemversion zu alt: " + values.get("VERSION_ID", "")
     except ValueError:
         return False, "Systemversion unbekannt"
+    if os.getenv("XDG_SESSION_TYPE") == "wayland":
+        return False, "Wayland-Sitzung: bitte an der Anmeldung die X11-Sitzung (Xfce) wählen"
     return True, values.get("PRETTY_NAME", ident)
 
 
@@ -95,6 +138,119 @@ def registered():
     return all((STATE / name).is_file() and (STATE / name).stat().st_size for name in ("agent.json", "client.crt", "client.key", "ca.crt"))
 
 
+def device_id():
+    try:
+        return int(json.loads((STATE / "agent.json").read_text())["device_id"])
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+# Vertrauen: Schulkonfiguration oder Fingerabdruck
+
+class Trust:
+    """Ergebnis der Vertrauensbildung: Serveradresse, Port und Prüfung des vorgewiesenen Zertifikats."""
+    def __init__(self, server, port, method, config=None, fingerprint=None):
+        self.server, self.port, self.method, self.config, self.fingerprint = server, port, method, config, fingerprint
+
+    def matches(self, der):
+        if self.config is not None:
+            return school_module().identity_matches(self.config, der)
+        return hmac.compare_digest(hashlib.sha256(der).hexdigest(), self.fingerprint)
+
+
+def read_config_file(path):
+    raw = Path(path).read_text(encoding="utf-8")
+    if len(raw) > 200000:
+        raise ValueError("Die Datei ist zu groß für eine Schulkonfiguration")
+    return school_module().verify(json.loads(raw))
+
+
+def fetch_config(server, port):
+    """Schulkonfiguration über HTTPS mit der Zertifikatsprüfung des Systems. Gelingt sie, ist der Weg selbst der Vertrauensanker.
+    Rückgabe: (geprüfte Konfiguration, Dokument). Wirft ssl.SSLError, wenn dem Serverzertifikat nicht vertraut wird (dann gilt Verfahren B oder C)."""
+    context = ssl.create_default_context()
+    connection = http.client.HTTPSConnection(server, port, context=context, timeout=15)
+    try:
+        connection.request("GET", "/setup/school-config.json", headers={"Accept": "application/json"})
+        response = connection.getresponse()
+        raw = response.read(200001)
+        if response.status != 200:
+            raise ValueError(f"Der Server liefert keine Schulkonfiguration (HTTP {response.status})")
+        document = json.loads(raw)
+        return school_module().verify(document), document
+    finally:
+        connection.close()
+
+
+def stored_config():
+    try:
+        return read_config_file(SCHOOL)
+    except (OSError, ValueError):
+        return None
+
+
+def write_school(document):
+    SCHOOL.parent.mkdir(parents=True, exist_ok=True)
+    temporary = SCHOOL.with_name(SCHOOL.name + ".new")
+    temporary.write_text(json.dumps(document, indent=1))
+    os.chmod(temporary, 0o644)
+    os.replace(temporary, SCHOOL)
+
+
+def establish_trust(args):
+    """Liefert (Trust, Dokument oder None). Reihenfolge: --config, gespeicherte Schulkonfiguration, verifiziertes HTTPS, Fingerabdruck (Experten)."""
+    document = None
+    if args.config:
+        try:
+            document = json.loads(Path(args.config).read_text(encoding="utf-8"))
+            config = school_module().verify(document)
+        except (OSError, ValueError) as error:
+            fail("Schulkonfiguration prüfen", f"{args.config}: {error}", "config-invalid")
+        say("Schulkonfiguration prüfen", True, "Signatur und Gültigkeit geprüft (Datenträger); die Signatur belegt nur die Unversehrtheit, nicht die Herkunft")
+        shown = config["server"]["tls_sha256"]
+        try:
+            confirmed = normalize(args.config_fingerprint) if args.config_fingerprint else None
+        except ValueError as error:
+            fail("Fingerabdruck prüfen", str(error), "fingerprint-invalid")
+        if confirmed != shown:
+            fail("Herkunft der Schulkonfiguration bestätigen",
+                 "Die Datei beweist ihre Herkunft nicht selbst. Vergleichen Sie den Fingerabdruck des Servers im Dashboard (Installationspakete) mit " + shown +
+                 " und geben Sie ihn mit --config-fingerprint an. Es wurde nichts gesendet und nichts gespeichert.", "config-unconfirmed")
+        say("Herkunft der Schulkonfiguration bestätigen", True, "Fingerabdruck stimmt mit der Eingabe des Administrators überein")
+        name = config["server"]["names"][0]
+        return Trust(args.server or name, args.port or int(config["server"]["https_port"]), "config", config), document
+    if args.fingerprint:
+        server = args.server or (None if JSON else input("Managementserver (IP oder Name): ").strip())
+        try:
+            return Trust(server, args.port or 8443, "fingerprint", fingerprint=normalize(args.fingerprint)), None
+        except ValueError as error:
+            fail("Fingerabdruck prüfen", str(error), "fingerprint-invalid")
+    saved = None if args.server else stored_config()
+    if saved:
+        say("Schulkonfiguration", True, "gespeicherte Konfiguration von " + saved["server"]["names"][0])
+        return Trust(saved["server"]["names"][0], int(saved["server"]["https_port"]), "stored", saved), json.loads(SCHOOL.read_text())
+    server = args.server or (None if JSON else input("Managementserver (IP oder Name): ").strip())
+    if not server or not re.fullmatch(r"[A-Za-z0-9.:-]{1,253}", server):
+        fail("Serveradresse prüfen", "Keine Schulkonfiguration vorhanden und keine gültige Serveradresse angegeben", "no-config")
+    port = args.port or 8443
+    try:
+        config, document = fetch_config(server, port)
+        say("Schulkonfiguration laden", True, "über gesichertes HTTPS von " + server)
+        return Trust(server, port, "https", config), document
+    except ssl.SSLError as error:
+        say("Schulkonfiguration laden", False, "Dem Zertifikat des Servers wird auf diesem Gerät nicht vertraut (" + (error.reason or "TLS") + ")")
+    except (OSError, ValueError) as error:
+        say("Schulkonfiguration laden", False, str(error))
+    if JSON:
+        finish(False, "Serveridentität nicht bestätigt: Schulkonfiguration vom Datenträger verwenden (--config) oder den Fingerabdruck angeben.", "trust-missing")
+        sys.exit(1)
+    print("\nOhne vertrauenswürdige Schulkonfiguration bleibt nur die Erweiterte Einrichtung: Der Fingerabdruck des Servers steht im Dashboard (Geräte einrichten).")
+    try:
+        return Trust(server, port, "fingerprint", fingerprint=normalize(input("Fingerabdruck des Servers (SHA-256): ").strip())), None
+    except ValueError as error:
+        fail("Fingerabdruck prüfen", str(error), "fingerprint-invalid")
+
+
 def enroll(url, fingerprint, code):
     """Registrierung über den Agenten (erzeugt Schlüssel und Antrag im Konto slmc-agent, prüft den Fingerabdruck vor dem Senden)."""
     if not run(["id", AGENT_USER]).returncode == 0:
@@ -113,18 +269,83 @@ def enroll(url, fingerprint, code):
 SSH_KEY = re.compile(r"ssh-ed25519 [A-Za-z0-9+/=]{20,100}( [ -~]{0,60})?")
 
 
-def extras():
-    """Angaben der Registrierung. Die Datei gehört dem Konto slmc-agent und ist keine Vertrauensquelle für root: Schlüssel werden streng
-    geprüft, und bei --migrate werden aus ihr nie SSH-Schlüssel oder Funktionsschalter übernommen (nur frisch registrierte Geräte, direkt nach dem Empfang)."""
-    try:
-        value = json.loads((STATE / "enrollment.json").read_text())
-    except (OSError, ValueError):
-        return {}
+def clean_extras(value):
+    """Angaben des Servers: Schlüssel streng geprüft, Funktionsschalter nur Wahrheitswerte."""
     if not isinstance(value, dict):
         return {}
     ssh = value.get("ssh") if isinstance(value.get("ssh"), dict) else {}
     value["ssh"] = {k: ssh[k] for k in ("transfer_public_key", "maintenance_public_key") if isinstance(ssh.get(k), str) and SSH_KEY.fullmatch(ssh[k])}
+    value["features"] = {k: v for k, v in (value.get("features") if isinstance(value.get("features"), dict) else {}).items() if type(v) is bool}
+    value["school_networks"] = [n for n in value.get("school_networks") or [] if isinstance(n, str) and re.fullmatch(r"[0-9a-fA-F:./]{1,64}", n)]
     return value
+
+
+def extras():
+    """Angaben der Registrierung (Datei im Konto slmc-agent, direkt nach dem Empfang; keine Vertrauensquelle für spätere Läufe, siehe repair)."""
+    try:
+        return clean_extras(json.loads((STATE / "enrollment.json").read_text()))
+    except (OSError, ValueError):
+        return {}
+
+
+def trusted_target():
+    """Agentenadresse und Zertifizierungsstelle ausschließlich aus der root-eigenen Schulkonfiguration (/etc/schullinux/school.json).
+    Das Verzeichnis des Agenten gehört dem Dienstkonto slmc-agent und darf für Schritte mit root-Rechten nie Vertrauensanker sein."""
+    config = stored_config()
+    if not config:
+        raise ValueError("Keine geprüfte Schulkonfiguration vorhanden; zuerst mit --config oder --migrate einrichten")
+    ca_pem = config["agent_ca_pem"]
+    local = (STATE / "ca.crt").read_bytes() if (STATE / "ca.crt").is_file() else b""
+    if local and hashlib.sha256(ssl.PEM_cert_to_DER_cert(local.decode("ascii", "replace"))).hexdigest() != config["agent_ca_sha256"]:
+        raise ValueError("Die lokale Zertifizierungsstelle weicht von der Schulkonfiguration ab")
+    return config["server"]["names"][0], int(config["server"]["agent_port"]), ca_pem
+
+
+def mtls(method, path, data=None, timeout=20, trusted=False):
+    """Anfrage an den Agentenport mit dem Gerätezertifikat (nur root liest den Schlüssel). Wirft OSError/ValueError bei Fehlern.
+    trusted=True: Ziel und Zertifizierungsstelle kommen nur aus der root-eigenen Schulkonfiguration."""
+    if trusted:
+        host, port, ca_pem = trusted_target()
+        context = ssl.create_default_context(cadata=ca_pem)
+    else:
+        settings = json.loads((STATE / "agent.json").read_text())
+        context = ssl.create_default_context(cafile=str(STATE / "ca.crt"))
+        target = urlsplit(settings["agent_url"])
+        host, port = target.hostname, target.port or 443
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    context.load_cert_chain(STATE / "client.crt", STATE / "client.key")
+    connection = http.client.HTTPSConnection(host, port, context=context, timeout=timeout)
+    try:
+        raw = json.dumps(data).encode() if data is not None else None
+        connection.request(method, path, raw, {"Content-Type": "application/json"} if raw else {})
+        response = connection.getresponse()
+        body = response.read(65536)
+        if response.status != 200:
+            raise ValueError(f"HTTP {response.status}")
+        return json.loads(body)
+    finally:
+        connection.close()
+
+
+REPORT_FAILS = [0]
+
+
+def report(steps=None, checks=None):
+    """Fortschritt und Prüfergebnisse an das Dashboard. Ein Fehler hier ist nie ein Fehler der Einrichtung; nach zwei Fehlern in Folge
+    wird in diesem Lauf nicht weiter gemeldet (kein Warten auf einen nicht erreichbaren Server bei jedem Schritt)."""
+    if REPORT_FAILS[0] >= 2 or not registered():
+        return False
+    try:
+        mtls("POST", "/v1/setup-report", {"steps": steps or [], "checks": checks or []})
+        REPORT_FAILS[0] = 0
+        return True
+    except (OSError, ValueError, KeyError):
+        REPORT_FAILS[0] += 1
+        return False
+
+
+def step(step_id, state, detail=""):
+    report(steps=[{"id": step_id, "state": state, "detail": detail[:200]}])
 
 
 def wait_for_agent(since, seconds=90):
@@ -141,12 +362,17 @@ def wait_for_agent(since, seconds=90):
 
 
 def install_feature_scripts(features, data, server_url, cert_file, migrate):
-    """Die bestehenden, einzeln getesteten Installationsskripte; sie werden nur mit geprüften Eingaben gestartet."""
+    """Die bestehenden, einzeln getesteten Installationsskripte; sie werden nur mit geprüften Eingaben gestartet. Jeder Teil meldet seinen Schritt."""
     env = {**os.environ, "LC_ALL": "C.UTF-8", "SCHULLINUX_NO_UPDATER": "0" if features.get("auto_update", True) else "1",
            "FERNSTEUERUNG": "1" if features.get("control") else "0" if not migrate else ""}
     env = {k: v for k, v in env.items() if v != ""}
+    step("agent", "running")
     done = run(["bash", str(LIB / "install-agent-client.sh"), server_url, cert_file], env=env)
-    if not say("SchulLinux-Agent und Sitzungs-Agent installieren", done.returncode == 0, "" if done.returncode == 0 else done.stdout.strip()[-300:]):
+    ok = say("SchulLinux-Agent und Sitzungs-Agent installieren", done.returncode == 0, "" if done.returncode == 0 else done.stdout.strip()[-300:])
+    step("session", "ok" if ok else "error", "" if ok else "Installation fehlgeschlagen")
+    step("updates", ("ok" if features.get("auto_update", True) else "skipped") if ok else "error")
+    if not ok:
+        step("agent", "error", "Installation fehlgeschlagen")
         return False
     ssh = data.get("ssh") or {}
     if migrate:
@@ -154,100 +380,300 @@ def install_feature_scripts(features, data, server_url, cert_file, migrate):
         return True
     with tempfile.TemporaryDirectory() as work:
         if features.get("files", True):
+            step("files", "running")
             key = ssh.get("transfer_public_key", "")
             if not key:
-                say("Dateiübertragung einrichten", False, "Der Server hat keinen Transferschlüssel: auf dem Server `sudo bash /opt/schullinux/deployment/server/transfer-key.sh` ausführen, dann das Gerät neu registrieren")
+                say("Dateiübertragung einrichten", False, "Der Server hat keinen Transferschlüssel: auf dem Server `sudo bash /opt/schullinux/deployment/server/transfer-key.sh` ausführen, dann --repair")
+                step("files", "error", "Transferschlüssel fehlt auf dem Server")
             else:
                 Path(work, "transfer.pub").write_text(key + "\n")
                 done = run(["bash", str(LIB / "install-transfer-client.sh"), str(Path(work, "transfer.pub"))])
-                say("Dateiübertragung einrichten", done.returncode == 0, "" if done.returncode == 0 else done.stdout.strip()[-300:])
-        if features.get("maintenance", True) or features.get("internet", True):
+                good = say("Dateiübertragung einrichten", done.returncode == 0, "" if done.returncode == 0 else done.stdout.strip()[-300:])
+                step("files", "ok" if good else "error", "" if good else done.stdout.strip()[-150:])
+        else:
+            step("files", "skipped")
+        wants_maint, wants_internet = features.get("maintenance", True), features.get("internet", True)
+        if wants_maint or wants_internet:
             key = ssh.get("maintenance_public_key", "")
-            networks = [n for n in data.get("school_networks") or [] if isinstance(n, str)] if features.get("internet", True) else []
+            networks = [n for n in data.get("school_networks") or [] if isinstance(n, str)] if wants_internet else []
+            step("maintenance", "running" if wants_maint else "skipped")
             if not key:
                 say("Wartung einrichten", False, "Der Server hat keinen Wartungsschlüssel (deployment/server/maintenance-key.sh)")
+                step("maintenance", "error", "Wartungsschlüssel fehlt auf dem Server")
+                step("internet", "error" if wants_internet else "skipped")
             else:
                 Path(work, "maint.pub").write_text(key + "\n")
                 done = run(["bash", str(LIB / "install-maintenance-client.sh"), str(Path(work, "maint.pub")), *networks])
-                say("Wartung" + (" und Internetsperre" if networks else "") + " einrichten", done.returncode == 0, "" if done.returncode == 0 else done.stdout.strip()[-300:])
-            if features.get("internet", True) and not networks:
+                good = say("Wartung" + (" und Internetsperre" if networks else "") + " einrichten", done.returncode == 0, "" if done.returncode == 0 else done.stdout.strip()[-300:])
+                step("maintenance", ("ok" if good else "error") if wants_maint else "skipped", "" if good else done.stdout.strip()[-150:])
+                if wants_internet:
+                    step("internet", ("ok" if networks else "error") if good else "error", "" if networks else "Kein Schulnetz auf dem Server hinterlegt")
+            if wants_internet and not networks:
                 say("Internetsperre einrichten", False, "Der Server kennt kein Schulnetz (Administration: Internet, Schulnetze)")
+        else:
+            step("maintenance", "skipped")
+            step("internet", "skipped")
     return True
 
 
-def prepare_image(assume_yes):
-    print("Dieser Befehl entfernt die Registrierung und alle Schlüssel dieses Geräts, damit das Image geklont werden kann.")
-    if not assume_yes and input("Fortfahren? [ja/nein] ").strip().lower() != "ja":
+# Diagnose: nur Lesen und Prüfen. Keine Neustarts, Sperren oder Eingaben.
+
+def systemctl(*args):
+    return run(["systemctl", *args], timeout=20).stdout.strip()
+
+
+def check(cid, group, state, level, detail=""):
+    return {"id": cid, "group": group, "state": state, "level": level, "detail": detail[:200]}
+
+
+def diagnose():
+    checks = []
+    if registered():
+        end = run(["openssl", "x509", "-in", str(STATE / "client.crt"), "-noout", "-checkend", "0"])
+        soon = run(["openssl", "x509", "-in", str(STATE / "client.crt"), "-noout", "-checkend", str(30 * 86400)])
+        if end.returncode != 0:
+            checks.append(check("device_cert", "system", "error", "configured", "Das Gerätezertifikat ist abgelaufen: Gerät neu registrieren."))
+        elif soon.returncode != 0:
+            checks.append(check("device_cert", "system", "needs", "configured", "Das Gerätezertifikat läuft in weniger als 30 Tagen ab."))
+        else:
+            checks.append(check("device_cert", "system", "ok", "configured", "Zertifikat vorhanden und gültig"))
+    else:
+        checks.append(check("device_cert", "system", "error", "installed", "Dieses Gerät ist nicht registriert."))
+    active = systemctl("is-active", "schullinux-agent.service") == "active"
+    try:
+        health = json.loads((STATE / "health.json").read_text())
+        fresh = health.get("ok") is True and time.time() - int(health.get("at", 0)) < 180
+    except (OSError, ValueError):
+        fresh = False
+    if active and fresh:
+        checks.append(check("agent_service", "system", "ok", "functional", "Dienst läuft und meldet sich beim Server"))
+    elif active:
+        checks.append(check("agent_service", "system", "needs", "installed", "Dienst läuft, hat sich aber noch nicht erfolgreich gemeldet"))
+    else:
+        checks.append(check("agent_service", "system", "error", "installed", "Der Agentendienst läuft nicht (journalctl -u schullinux-agent)"))
+    updater_ok = Path("/usr/local/libexec/schullinux-updater").is_file() and bool(list(Path("/etc/schullinux-update/trust").glob("*.pub")))
+    checks.append(check("auto_updates", "system", "ok" if updater_ok else "error", "configured" if updater_ok else "installed",
+                        "Updater und Prüfschlüssel vorhanden" if updater_ok else "Updater oder Prüfschlüssel fehlen"))
+    gst = run(["python3", "-I", "-c", "import gi\ngi.require_version('Gst','1.0')\nfrom gi.repository import Gst\nGst.init(None)\nraise SystemExit(0 if all(Gst.ElementFactory.find(e) for e in ('ximagesrc','x264enc','webrtcbin')) else 1)"]).returncode == 0
+    session = run(["pgrep", "-f", "schullinux-session-agent"]).returncode == 0
+    installed = Path("/usr/local/libexec/schullinux-session-agent").is_file() and Path("/etc/xdg/autostart/schullinux-session-agent.desktop").is_file()
+    wait = "Der Sitzungsdienst wird nach der nächsten Anmeldung des Schülers verfügbar."
+    checks.append(check("screen_share", "teaching", ("ok" if session else "needs") if gst and installed else "error", "functional" if gst and installed and session else "installed",
+                        "Bildschirmübertragung vorbereitet" + ("" if session else ". " + wait) if gst and installed else "GStreamer-Pakete oder Sitzungs-Agent fehlen"))
+    control = Path("/etc/schullinux-remote-control").is_file()
+    checks.append(check("remote_control", "teaching", "ok" if control else "needs", "configured" if control else "installed",
+                        "Fernsteuerung am Client freigegeben" if control else "Am Client noch nicht freigegeben (bewusste Bestätigung nötig)"))
+    for cid in ("screen_lock", "messages"):
+        checks.append(check(cid, "teaching", ("ok" if session else "needs") if installed else "error", "functional" if session and installed else "installed",
+                            "Sitzungs-Agent läuft" if session and installed else (wait if installed else "Sitzungs-Agent fehlt")))
+    transfer_user = run(["id", "slmc-transfer"]).returncode == 0
+    sshd_conf = Path("/etc/ssh/sshd_config.d/schullinux-transfer.conf").is_file()
+    keys = Path("/etc/ssh/authorized_keys/slmc-transfer")
+    key_ok = keys.is_file() and keys.stat().st_size > 0
+    sftp_ok = bool(transfer_user and sshd_conf and key_ok and (systemctl("is-active", "ssh.service") == "active" or systemctl("is-active", "sshd.service") == "active"))
+    checks.append(check("sftp", "files", "ok" if sftp_ok else "error", "configured" if sftp_ok else "installed", "SFTP-Konto, Schlüssel und SSH-Dienst vorhanden" if sftp_ok else "SFTP-Konto, Schlüssel oder SSH-Dienst fehlen"))
+    lesson = Path("/srv/schullinux-transfer/unterricht").is_dir() and Path("/home/schueler/Unterricht").is_dir() and not Path("/home/schueler/Unterricht").is_symlink()
+    handin = Path("/srv/schullinux-transfer/abgabe").is_dir() and Path("/home/schueler/Abgabe").is_dir() and not Path("/home/schueler/Abgabe").is_symlink()
+    checks.append(check("lesson_dir", "files", "ok" if lesson else "error", "configured" if lesson else "installed", "Unterrichtsverzeichnis vorhanden" if lesson else "Unterrichtsverzeichnis fehlt"))
+    checks.append(check("handin_dir", "files", "ok" if handin else "error", "configured" if handin else "installed", "Abgabeverzeichnis vorhanden" if handin else "Abgabeverzeichnis fehlt"))
+    timer = systemctl("is-active", "schullinux-transfer-sync.timer") == "active"
+    checks.append(check("sync_service", "files", "ok" if timer else "error", "functional" if timer else "installed", "Synchronisation läuft im Minutentakt" if timer else "Der Synchronisationsdienst ist nicht aktiv"))
+    maint = Path("/usr/local/libexec/schullinux-maint").is_file() and Path("/etc/ssh/authorized_keys/slmc-maint").is_file() and Path("/etc/sudoers.d/schullinux-maint").is_file()
+    checks.append(check("maintenance", "admin", "ok" if maint else "error", "configured" if maint else "installed", "Wartungskonto und Schlüssel vorhanden" if maint else "Wartungskonto, Schlüssel oder sudo-Regel fehlen"))
+    internet = Path("/etc/schullinux-internet.conf").is_file() and Path("/usr/local/libexec/schullinux-internet").is_file() and shutil.which("nft") is not None
+    checks.append(check("internet_lock", "admin", "ok" if internet else "error", "configured" if internet else "installed", "Filter und Schulnetz hinterlegt (nicht aktiviert)" if internet else "Filter, Schulnetz oder nftables fehlen"))
+    profile = Path("/usr/local/sbin/schulprofil")
+    compat = profile.is_file() and "/run/schullinux-transfer/lock" in profile.read_text(errors="replace")
+    checks.append(check("profile_reset", "admin", "ok" if compat else "needs", "configured" if compat else "untested",
+                        "Profilreset verwendet dieselbe Sperre wie die Synchronisation" if compat else "Profilreset nicht eingerichtet oder veraltet (deployment/client/setup.sh profil)"))
+    return checks
+
+
+def run_diagnose(args):
+    checks = diagnose()
+    for c in checks:
+        mark = {"ok": "OK", "needs": "HINWEIS", "error": "FEHLER", "off": "AUS"}[c["state"]]
+        if JSON:
+            emit(event="check", **c)
+        else:
+            print(f"{c['id']:<18}{mark:<9}{c['level']:<12}{c['detail']}")
+    sent = False
+    if args.report and registered():
+        sent = report(steps=[{"id": "verify", "state": "ok"}], checks=checks)
+        say("Ergebnis an das Dashboard melden", sent, "" if sent else "Der Server war nicht erreichbar")
+    bad = [c for c in checks if c["state"] == "error"]
+    return finish(not bad, "Alle Prüfungen bestanden oder nur Hinweise." if not bad else f"{len(bad)} Prüfung(en) fehlgeschlagen: Reparatur mit sudo schullinux-client-setup --repair", "ok" if not bad else "checks-failed")
+
+
+def run_status():
+    config = stored_config()
+    info = {"registered": registered(), "device_id": device_id(), "school_config": None if not config else {"server": config["server"]["names"][0], "https_port": config["server"]["https_port"],
+            "config_id": config.get("config_id"), "not_after": config.get("not_after")}, "hostname": socket.gethostname()[:63]}
+    os_state, detail = os_ok()
+    info["os_ok"], info["os"] = os_state, detail
+    try:
+        info["agent_url"] = json.loads((STATE / "agent.json").read_text()).get("agent_url") if info["registered"] else None
+    except (OSError, ValueError):
+        info["agent_url"] = None
+    emit(event="status", **info) if JSON else print(json.dumps(info, indent=1, ensure_ascii=False))
+    return 0
+
+
+def run_repair(args):
+    if not registered():
+        fail("Registrierung prüfen", "Dieses Gerät ist nicht registriert; zuerst die Ersteinrichtung ausführen", "not-registered")
+    say("Geräteidentität", True, f"Gerät {device_id()} bleibt unverändert")
+    try:
+        data = clean_extras(mtls("GET", "/v1/setup-extras", trusted=True))
+        say("Einrichtungsangaben vom Server holen", True, "über den gesicherten Agentenkanal")
+    except (OSError, ValueError) as error:
+        fail("Einrichtungsangaben vom Server holen", f"Der Agentenkanal ist nicht erreichbar oder das Zertifikat wird abgelehnt: {error}. Gerät gegebenenfalls neu registrieren (--reenroll)", "server-unreachable")
+    features = data.get("features") or {}
+    settings = json.loads((STATE / "agent.json").read_text())
+    config = stored_config()
+    host = urlsplit(settings["agent_url"]).hostname or ""
+    url = f"https://{config['server']['names'][0] if config else host}:{config['server']['https_port'] if config else 8443}"
+    if SERVER_CERT.is_file():
+        cert_file = str(SERVER_CERT)
+    else:
+        fail("Serverzertifikat prüfen", "Das gespeicherte Serverzertifikat fehlt; Gerät neu registrieren (--reenroll)", "no-server-cert")
+    since = int(time.time())
+    if not install_feature_scripts({"control": None, **{k: features.get(k, True) for k in ("screen", "files", "internet", "maintenance", "auto_update")}}, data, url, cert_file, False):
+        return finish(False, "Reparatur unvollständig: siehe die mit FEHLER markierten Schritte.", "repair-incomplete")
+    alive = wait_for_agent(since)
+    say("Agent meldet sich beim Server", alive, "" if alive else "Keine erfolgreiche Meldung innerhalb von 90 Sekunden: journalctl -u schullinux-agent")
+    step("agent", "ok" if alive else "error")
+    return run_diagnose(argparse.Namespace(report=True)) if all(ok for _, ok in results) else finish(False, "Reparatur unvollständig: siehe die mit FEHLER markierten Schritte.", "repair-incomplete")
+
+
+def prepare_image(args):
+    """Entfernt alle gerätespezifischen Identitäten, damit das System als Image verteilt werden kann. Ein registriertes Gerät verliert dabei
+    dauerhaft seine Registrierung: Das verlangt die Eingabe des Rechnernamens, --yes allein genügt nicht."""
+    hostname = socket.gethostname()
+    if run(["pgrep", "-u", "schueler"]).returncode == 0:
+        fail("Schülersitzung prüfen", "Der Schüler ist angemeldet: erst abmelden", "student-active")
+    if registered():
+        print(f"ACHTUNG: Dieses Gerät ({hostname}) ist beim Server registriert (Gerät {device_id()}).\n"
+              "Wird es als Image vorbereitet, verliert es seine Registrierung und seinen Schlüssel dauerhaft. Das ist nur für ein Referenzgerät gedacht, nicht für einen Rechner im Betrieb.\n"
+              "Im Dashboard danach: Gerät widerrufen oder löschen.")
+        typed = args.confirm_hostname if args.confirm_hostname is not None else (None if JSON else input(f"Zur Bestätigung den Rechnernamen eingeben ({hostname}): ").strip())
+        if typed != hostname:
+            fail("Bestätigung", "Der Rechnername stimmt nicht überein. Es wurde nichts verändert.", "confirm-missing")
+    elif not args.yes and input("Dieser Befehl entfernt SSH-Hostschlüssel und die Maschinenkennung. Fortfahren? [ja/nein] ").strip().lower() != "ja":
         return 1
-    systemctl = shutil.which("systemctl")
-    run([systemctl, "stop", "schullinux-agent.service"])
+    run(["systemctl", "stop", "schullinux-agent.service"])
+    run(["systemctl", "disable", "schullinux-agent.service"])
     for name in ("client.key", "client.crt", "ca.crt", "agent.json", "health.json", "enrollment.json", "client.key.pending", "client.csr"):
         try:
             (STATE / name).unlink()
         except FileNotFoundError:
             pass
     shutil.rmtree(STATE / "update", ignore_errors=True)
-    for path in Path("/etc/ssh").glob("ssh_host_*"):
+    for path in list(STATE.glob("update*")) + list(STATE.glob("*.pending")) + list(STATE.glob("*.new")):
+        shutil.rmtree(path, ignore_errors=True) if path.is_dir() else path.unlink(missing_ok=True)
+    for path in SSH_DIR.glob("ssh_host_*"):
         path.unlink()
+    MACHINE_ID.write_text("")
+    run(["systemctl", "enable", "schullinux-firstboot.service"])
     say("Registrierung und Geräteschlüssel entfernt", not registered())
-    print("SSH-Hostschlüssel wurden entfernt; sie entstehen beim ersten Start neu (Ubuntu: sudo dpkg-reconfigure openssh-server).")
-    print("Zusätzlich vor dem Klonen: sudo truncate -s0 /etc/machine-id. Danach das Gerät herunterfahren und das Image erstellen.")
+    say("SSH-Hostschlüssel entfernt", not list(SSH_DIR.glob("ssh_host_*")), "entstehen beim ersten Start neu (schullinux-firstboot.service)")
+    say("Maschinenkennung zurückgesetzt", MACHINE_ID.stat().st_size == 0, "systemd erzeugt beim ersten Start eine neue")
+    say("Neuerzeugung beim ersten Start vorbereitet", systemctl("is-enabled", "schullinux-firstboot.service") == "enabled")
+    print("Die öffentliche Schulkonfiguration bleibt erhalten. Jetzt herunterfahren und das Image erstellen; nach dem ersten Start jedes Geräts: SchulLinux Einrichtung.")
     return 0 if all(ok for _, ok in results) else 1
 
 
 def main():
+    global JSON
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--server", help="Adresse des Managementservers (IP oder Name)")
-    parser.add_argument("--port", type=int, default=8443)
-    parser.add_argument("--fingerprint", help="SHA-256-Fingerabdruck des Serverzertifikats (im Dashboard unter Geräte angezeigt)")
-    parser.add_argument("--code", help="Registrierungscode (besser leer lassen: er wird dann verdeckt abgefragt)")
+    parser.add_argument("--port", type=int, help="HTTPS-Port des Dashboards (Standard 8443)")
+    parser.add_argument("--config", help="Schulkonfiguration (schulkonfiguration.json) von einem Datenträger")
+    parser.add_argument("--config-fingerprint", help="Fingerabdruck des Servers aus dem Dashboard; bei --config Pflicht, bestätigt die Herkunft der Datei")
+    parser.add_argument("--fingerprint", help="Erweiterte Einrichtung: SHA-256-Fingerabdruck des Serverzertifikats (im Dashboard angezeigt)")
+    parser.add_argument("--code", help="Registrierungscode (besser leer lassen oder --code-stdin: er wird sonst verdeckt abgefragt)")
+    parser.add_argument("--code-stdin", action="store_true", help="Code aus der ersten Zeile der Standardeingabe lesen")
     parser.add_argument("--migrate", action="store_true", help="vorhandene Registrierung behalten und nur die neue Agent-Generation installieren")
+    parser.add_argument("--repair", action="store_true", help="Einrichtung vervollständigen, Geräteidentität behalten")
+    parser.add_argument("--reenroll", action="store_true", help="bestehende Registrierung bewusst durch eine neue ersetzen")
+    parser.add_argument("--diagnose", action="store_true", help="nur prüfen")
+    parser.add_argument("--report", action="store_true", help="Prüfergebnis dem Dashboard melden")
+    parser.add_argument("--status", action="store_true", help="Zustand als JSON ausgeben")
+    parser.add_argument("--json", action="store_true", help="Ausgabe als JSON-Zeilen")
     parser.add_argument("--prepare-image", action="store_true")
-    parser.add_argument("--yes", action="store_true", help="keine Rückfragen bei --prepare-image")
+    parser.add_argument("--confirm-hostname", help="bei --prepare-image eines registrierten Geräts: Rechnername zur Bestätigung")
+    parser.add_argument("--yes", action="store_true", help="keine Rückfrage bei --prepare-image eines nicht registrierten Geräts")
     args = parser.parse_args()
+    JSON = args.json
     if os.geteuid() != 0:
         print("Bitte als root ausführen: sudo schullinux-client-setup", file=sys.stderr)
         return 1
-    print("SchulLinux Client-Einrichtung\n")
+    if not JSON:
+        print("SchulLinux Client-Einrichtung\n")
+    if args.status:
+        return run_status()
     if args.prepare_image:
-        return prepare_image(args.yes)
+        return prepare_image(args)
+    if args.diagnose:
+        return run_diagnose(args)
     ok, detail = os_ok()
     if not say("Betriebssystem prüfen", ok, detail):
-        return 1
+        return finish(False, "Das Betriebssystem wird nicht unterstützt.", "os-unsupported")
     ok, detail = prerequisites()
     if not say("Systemvoraussetzungen prüfen", ok, detail):
-        return 1
+        return finish(False, "Systemvoraussetzungen nicht erfüllt.", "prerequisites")
     if not (LIB / "install-agent-client.sh").is_file():
         fail("Installationsdateien prüfen", f"{LIB} ist unvollständig: Paket neu installieren")
+    if args.repair:
+        return run_repair(args)
     already = registered()
     if args.migrate and not already:
-        fail("Vorhandene Registrierung prüfen", "Dieses Gerät ist nicht registriert; --migrate gilt nur für bereits registrierte Clients")
-    server = args.server or input("Managementserver (IP oder Name): ").strip()
-    if not server or not re.fullmatch(r"[A-Za-z0-9.:-]{1,253}", server):
-        fail("Serveradresse prüfen", "ungültig")
-    fingerprint = args.fingerprint or input("Fingerabdruck des Servers (aus dem Dashboard): ").strip()
+        fail("Vorhandene Registrierung prüfen", "Dieses Gerät ist nicht registriert; --migrate gilt nur für bereits registrierte Clients", "not-registered")
+    if already and not (args.migrate or args.reenroll):
+        fail("Vorhandene Registrierung prüfen", f"Dieses Gerät ist bereits registriert (Gerät {device_id()}). Eine Neuregistrierung ersetzt Zertifikat und Schlüssel. "
+             "Fehlt etwas, genügt: --repair. Wirklich neu registrieren: --reenroll (der Code muss zu diesem Gerät passen).", "already-registered")
+    trust, document = establish_trust(args)
+    if not trust.server:
+        fail("Serveradresse prüfen", "ungültig", "no-config")
     try:
-        expected = normalize(fingerprint)
-    except ValueError as error:
-        fail("Fingerabdruck prüfen", str(error))
-    try:
-        der, pem = server_certificate(server, args.port)
+        der, pem = server_certificate(trust.server, trust.port)
     except (OSError, ssl.SSLError) as error:
-        fail("Serveridentität überprüfen", f"keine TLS-Verbindung zu {server}:{args.port}: {error}")
-    if not hmac.compare_digest(hashlib.sha256(der).hexdigest(), expected):
-        fail("Serveridentität überprüfen", "Das Serverzertifikat entspricht nicht dem angegebenen Fingerabdruck. Es wurde nichts gesendet.")
-    say("Serveridentität überprüfen", True)
-    url = f"https://{server if ':' not in server else '[' + server + ']'}:{args.port}"
+        fail("Serveridentität überprüfen", f"keine TLS-Verbindung zu {trust.server}:{trust.port}: {error}", "server-unreachable")
+    if not trust.matches(der):
+        fail("Serveridentität überprüfen", "Das Serverzertifikat entspricht nicht der Schulkonfiguration beziehungsweise dem Fingerabdruck. Es wurde nichts gesendet. "
+             "Wurde das Zertifikat erneuert, die neue Schulkonfiguration vom Administrator holen.", "identity-mismatch")
+    say("Serveridentität überprüfen", True, {"config": "Schlüssel entspricht der Schulkonfiguration", "stored": "Schlüssel entspricht der gespeicherten Schulkonfiguration",
+                                           "https": "Schlüssel entspricht der über gesichertes HTTPS geladenen Schulkonfiguration", "fingerprint": "Fingerabdruck stimmt"}[trust.method])
+    server = trust.server
+    url = f"https://{server if ':' not in server else '[' + server + ']'}:{trust.port}"
+    observed = hashlib.sha256(der).hexdigest()
     since = int(time.time())
     if args.migrate:
         say("Registrierung", True, "vorhanden, Gerätezertifikat bleibt unverändert")
-        data = {}  # keine Schlüssel oder Schalter aus einer vom Agenten-Konto beschreibbaren Datei (siehe extras)
+        data = {}  # keine Schlüssel oder Schalter aus einer vom Agenten-Konto beschreibbaren Datei (siehe clean_extras)
     else:
-        code = args.code or getpass.getpass("Registrierungscode: ").strip()
-        ok, detail = enroll(url, expected, code)
+        if args.code_stdin:
+            code = sys.stdin.readline().strip()
+        elif args.code:
+            code = args.code.strip()
+        elif JSON:
+            fail("Registrierungscode", "kein Code übergeben", "code-missing")
+        else:
+            code = getpass.getpass("Registrierungscode: ").strip()
+        if not (CODE.fullmatch(code.upper()) or re.fullmatch(r"[A-Za-z0-9_-]{43}", code)):
+            fail("Registrierungscode prüfen", "Der Code hat nicht das Format XXXX-XXXX-XXXX", "code-format")
+        ok, detail = enroll(url, observed, code.upper() if CODE.fullmatch(code.upper()) else code)
         if not say("Geräteschlüssel erzeugen, Gerätezertifikat beziehen", ok, detail):
-            return 1
+            return finish(False, "Registrierung abgelehnt. Prüfen Sie den Code (er gilt 15 Minuten und nur einmal) und erzeugen Sie im Dashboard bei Bedarf einen neuen.", "enroll-refused")
         data = extras()
+        step("code", "ok")
+        step("cert", "ok")
+    if document and trust.method in ("config", "https"):
+        try:
+            write_school(document)
+            say("Schulkonfiguration speichern", True, str(SCHOOL))
+        except OSError as error:
+            say("Schulkonfiguration speichern", False, str(error))
     with tempfile.NamedTemporaryFile("w", suffix=".crt") as handle:
         handle.write(pem)
         handle.flush()
@@ -255,16 +681,16 @@ def main():
         if args.migrate:
             features = {**{k: True for k in ("screen", "files", "internet", "maintenance", "auto_update")}, **features, "control": None}
         if not install_feature_scripts(features, data, url, handle.name, args.migrate):
-            return 1
+            return finish(False, "Einrichtung unvollständig: siehe die mit FEHLER markierten Schritte.", "install-failed")
     alive = wait_for_agent(since)
     say("Agent meldet sich beim Server", alive, "" if alive else "Keine erfolgreiche Meldung innerhalb von 90 Sekunden: journalctl -u schullinux-agent")
-    print()
+    step("agent", "ok" if alive else "error", "" if alive else "Keine Meldung innerhalb von 90 Sekunden")
+    if alive:
+        report(steps=[{"id": "verify", "state": "ok"}], checks=diagnose())
     if all(ok for _, ok in results):
-        print("Übernahme erfolgreich." if args.migrate else "Registrierung erfolgreich.")
-        print("Hinweis: Der Schüler muss sich am Client einmal ab- und wieder anmelden (neuer Sitzungs-Agent).")
-        return 0
-    print("Einrichtung unvollständig: siehe die mit FEHLER markierten Schritte.", file=sys.stderr)
-    return 2
+        return finish(True, ("Übernahme erfolgreich." if args.migrate else "Registrierung erfolgreich.") +
+                      "\nHinweis: Der Schüler muss sich am Client einmal ab- und wieder anmelden (neuer Sitzungs-Agent).")
+    return finish(False, "Einrichtung unvollständig: siehe die mit FEHLER markierten Schritte.", "install-incomplete")
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 "use strict";
-// Agent-Verwaltung und Registrierungen (nur Administratoren; die API erzwingt die Rolle zusätzlich). docs/AGENT_MANAGEMENT.md
-let au = null, auState = "idle", auChosen = new Set(), auTimer = null, enrollments = [], enrollState = "idle", serverInfo = null;
+// Agenten und Updates, ein Bereich der Geräteeinrichtung (nur Administratoren; die API erzwingt die Rolle zusätzlich). docs/AGENT_MANAGEMENT.md
+let au = null, auState = "idle", auChosen = new Set(), auTimer = null;
 const auStates = { current: "Aktuell", available: "Update verfügbar", scheduled: "Geplant", waiting: "Wartet", downloading: "Lädt herunter", verifying: "Prüft Signatur",
   backing_up: "Sichert", installing: "Installiert", restarting: "Startet neu", checking: "Prüft Funktion", success: "Erfolgreich", failed: "Fehlgeschlagen",
   rollback: "Setzt zurück", restored: "Zurückgesetzt", offline: "Offline (wartet)", revoked: "Gesperrt" };
@@ -77,7 +77,7 @@ async function loadAgentUpdates(quiet) {
 }
 function auSchedule() {
   clearTimeout(auTimer);
-  if (currentView === "agentverwaltung" && au && (au.summary.running || au.runs.some(r => ["running", "pilot", "pilot_ok"].includes(r.state)))) auTimer = setTimeout(() => loadAgentUpdates(true), 4000);
+  if (currentView === "einrichtung" && egPane === "agents" && au && (au.summary.running || au.runs.some(r => ["running", "pilot", "pilot_ok"].includes(r.state)))) auTimer = setTimeout(() => loadAgentUpdates(true), 4000);
 }
 async function auPost(path, body, done) {
   try { const r = await api("/api/agent-updates/" + path, { method: "POST", body: JSON.stringify(body) }); message(done(r)); await loadAgentUpdates(true); }
@@ -107,58 +107,5 @@ $("#au-history-open").addEventListener("click", async () => {
   } catch (e) { message(e.message, true); }
 });
 $("#au-history-close").addEventListener("click", () => $("#au-history-dialog").close());
-function showAgentUpdates(view, fresh) { if (view !== "agentverwaltung") { clearTimeout(auTimer); return; } if (fresh) loadAgentUpdates(false); else renderAgentUpdates(); }
-function resetAgentUpdates() { clearTimeout(auTimer); au = null; auChosen.clear(); auState = "idle"; enrollments = []; serverInfo = null; }
-
-// Registrierungen: Neues Gerät registrieren
-const featureList = [["screen", "Bildschirmübertragung", true], ["control", "Fernsteuerung (bleibt auf dem Client ausdrücklich zu bestätigen)", false], ["files", "Dateiverwaltung", true],
-  ["internet", "Internetsperre", true], ["maintenance", "Zentrale Wartung", true], ["auto_update", "Automatische Agent-Aktualisierung", true]];
-function renderEnrollments() {
-  const box = $("#enroll-table");
-  if (enrollState === "loading" && !enrollments.length) return stateLine(box, "loading", "Registrierungen werden geladen …");
-  if (enrollState.startsWith("error:")) return stateLine(box, "error", enrollState.slice(6));
-  if (!enrollments.length) return stateLine(box, "empty", "Keine offenen Registrierungscodes. „Neues Gerät registrieren“ erzeugt einen Code.");
-  const body = enrollments.map(x => el("tr", {}, el("td", {}, text(x.name)), el("td", {}, text(x.created_by)), el("td", {}, auTime(x.expires_at)),
-    el("td", { className: "actions-col" }, el("button", { type: "button", className: "quiet small danger-text", "aria-label": "Code für " + x.name + " widerrufen", onclick: () => revokeEnrollment(x) }, "Widerrufen"))));
-  box.replaceChildren(el("table", { className: "grid-table" }, el("thead", {}, el("tr", {}, ...["Gerät", "Erstellt von", "Gültig bis", ""].map(h => el("th", { scope: "col" }, h)))), el("tbody", {}, ...body)));
-}
-async function loadEnrollments(quiet) {
-  if (!quiet) { enrollState = "loading"; renderEnrollments(); }
-  try { enrollments = (await api("/api/enrollments")).enrollments; enrollState = "idle"; } catch (e) { enrollState = "error:" + e.message; }
-  try { serverInfo = await api("/api/server-info"); } catch (e) { serverInfo = null; }
-  renderEnrollments(); renderServerInfo();
-}
-function renderServerInfo() {
-  const p = serverInfo && serverInfo.client_package, f = $("#enroll-fingerprint");
-  f.textContent = serverInfo && serverInfo.tls_sha256 ? serverInfo.tls_sha256.match(/.{2}/g).join(":") : "nicht lesbar";
-  $("#enroll-package").textContent = p ? "Installationspaket " + p.file + ", Download " + location.origin + p.url + ", SHA-256: " + p.sha256 : "Auf dem Server liegt noch kein Installationspaket (agent-packages/client/).";
-}
-function showEnrollments(view, fresh) { if (view === "registrierungen" && fresh) loadEnrollments(false); }
-async function revokeEnrollment(x) {
-  if (!confirm("Registrierungscode für „" + x.name + "“ widerrufen? Das Gerät wird entfernt, solange es nicht registriert ist.")) return;
-  try { await api("/api/enrollments/revoke", { method: "POST", body: JSON.stringify({ device_id: x.device_id }) }); await load(); await loadEnrollments(true); message("Code widerrufen"); } catch (e) { message(e.message, true); }
-}
-function openEnroll() {
-  $("#enroll-form").classList.remove("hidden"); $("#enroll-result").classList.add("hidden"); $("#enroll-error").textContent = ""; $("#enroll-name").value = "";
-  $("#enroll-room").replaceChildren(new Option("Ohne Raum", ""), ...rooms.map(r => new Option(text(r.name), r.id)));
-  $("#enroll-features").replaceChildren(...featureList.map(([k, label, on]) => el("label", { className: "check-row" }, el("input", { type: "checkbox", name: k, checked: on }), " " + label)));
-  $("#enroll-dialog").showModal(); $("#enroll-name").focus();
-}
-$("#enroll-open").addEventListener("click", openEnroll);
-$("#enroll-cancel").addEventListener("click", () => $("#enroll-dialog").close());
-$("#enroll-close").addEventListener("click", () => $("#enroll-dialog").close());
-$("#enroll-dialog").addEventListener("close", () => { $("#enroll-code").textContent = ""; });
-$("#enroll-form").addEventListener("submit", async e => {
-  e.preventDefault(); const submit = $("#enroll-submit"); submit.disabled = true; $("#enroll-error").textContent = "";
-  try {
-    const features = Object.fromEntries([...$("#enroll-features").querySelectorAll("input")].map(i => [i.name, i.checked]));
-    const room = $("#enroll-room").value, r = await api("/api/enrollments", { method: "POST", body: JSON.stringify({ name: $("#enroll-name").value, room_id: room ? Number(room) : null, features }) });
-    $("#enroll-code").textContent = r.code;
-    $("#enroll-expires").textContent = "Gültig bis " + new Date(r.expires_at * 1000).toLocaleTimeString("de-DE") + ", nur einmal verwendbar.";
-    $("#enroll-print").textContent = r.tls_sha256 ? r.tls_sha256.match(/.{2}/g).join(":") : "nicht lesbar";
-    $("#enroll-command").textContent = "sudo schullinux-client-setup --server " + r.server + " --fingerprint " + r.tls_sha256;
-    $("#enroll-form").classList.add("hidden"); $("#enroll-result").classList.remove("hidden"); $("#enroll-close").focus();
-    await load(); loadEnrollments(true);
-  } catch (err) { $("#enroll-error").textContent = err.message; } finally { submit.disabled = false; }
-});
-$("#enroll-reload").addEventListener("click", () => loadEnrollments(false));
+function showAgentUpdates(view, fresh) { if (view !== "einrichtung" || egPane !== "agents") { clearTimeout(auTimer); return; } if (fresh) loadAgentUpdates(false); else renderAgentUpdates(); }
+function resetAgentUpdates() { clearTimeout(auTimer); au = null; auChosen.clear(); auState = "idle"; }
