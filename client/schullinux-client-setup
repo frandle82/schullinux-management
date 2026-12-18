@@ -197,26 +197,32 @@ def write_school(document):
     os.replace(temporary, SCHOOL)
 
 
+def load_config_file(args):
+    """Schulkonfiguration aus einer Datei prüfen. Die Signatur belegt nur die Unversehrtheit; die Herkunft bestätigt der Administrator mit dem Fingerabdruck des Servers (Dashboard)."""
+    try:
+        document = json.loads(Path(args.config).read_text(encoding="utf-8"))
+        config = school_module().verify(document)
+    except (OSError, ValueError) as error:
+        fail("Schulkonfiguration prüfen", f"{args.config}: {error}", "config-invalid")
+    say("Schulkonfiguration prüfen", True, "Signatur und Gültigkeit geprüft (Datenträger); die Signatur belegt nur die Unversehrtheit, nicht die Herkunft")
+    shown = config["server"]["tls_sha256"]
+    try:
+        confirmed = normalize(args.config_fingerprint) if args.config_fingerprint else None
+    except ValueError as error:
+        fail("Fingerabdruck prüfen", str(error), "fingerprint-invalid")
+    if confirmed != shown:
+        fail("Herkunft der Schulkonfiguration bestätigen",
+             "Die Datei beweist ihre Herkunft nicht selbst. Vergleichen Sie den Fingerabdruck des Servers im Dashboard (Installationspakete) mit " + shown +
+             " und geben Sie ihn mit --config-fingerprint an. Es wurde nichts gesendet und nichts gespeichert.", "config-unconfirmed")
+    say("Herkunft der Schulkonfiguration bestätigen", True, "Fingerabdruck stimmt mit der Eingabe des Administrators überein")
+    return config, document
+
+
 def establish_trust(args):
     """Liefert (Trust, Dokument oder None). Reihenfolge: --config, gespeicherte Schulkonfiguration, verifiziertes HTTPS, Fingerabdruck (Experten)."""
     document = None
     if args.config:
-        try:
-            document = json.loads(Path(args.config).read_text(encoding="utf-8"))
-            config = school_module().verify(document)
-        except (OSError, ValueError) as error:
-            fail("Schulkonfiguration prüfen", f"{args.config}: {error}", "config-invalid")
-        say("Schulkonfiguration prüfen", True, "Signatur und Gültigkeit geprüft (Datenträger); die Signatur belegt nur die Unversehrtheit, nicht die Herkunft")
-        shown = config["server"]["tls_sha256"]
-        try:
-            confirmed = normalize(args.config_fingerprint) if args.config_fingerprint else None
-        except ValueError as error:
-            fail("Fingerabdruck prüfen", str(error), "fingerprint-invalid")
-        if confirmed != shown:
-            fail("Herkunft der Schulkonfiguration bestätigen",
-                 "Die Datei beweist ihre Herkunft nicht selbst. Vergleichen Sie den Fingerabdruck des Servers im Dashboard (Installationspakete) mit " + shown +
-                 " und geben Sie ihn mit --config-fingerprint an. Es wurde nichts gesendet und nichts gespeichert.", "config-unconfirmed")
-        say("Herkunft der Schulkonfiguration bestätigen", True, "Fingerabdruck stimmt mit der Eingabe des Administrators überein")
+        config, document = load_config_file(args)
         name = config["server"]["names"][0]
         return Trust(args.server or name, args.port or int(config["server"]["https_port"]), "config", config), document
     if args.fingerprint:
@@ -523,6 +529,23 @@ def run_repair(args):
     if not registered():
         fail("Registrierung prüfen", "Dieses Gerät ist nicht registriert; zuerst die Ersteinrichtung ausführen", "not-registered")
     say("Geräteidentität", True, f"Gerät {device_id()} bleibt unverändert")
+    if args.config:
+        config, document = load_config_file(args)
+        try:
+            der, _pem = server_certificate(config["server"]["names"][0], int(config["server"]["https_port"]))
+        except (OSError, ssl.SSLError) as error:
+            fail("Serveridentität überprüfen", f"keine TLS-Verbindung zum Server: {error}", "server-unreachable")
+        if not school_module().identity_matches(config, der):
+            fail("Serveridentität überprüfen", "Das Serverzertifikat entspricht nicht der Schulkonfiguration. Es wurde nichts gespeichert.", "identity-mismatch")
+        say("Serveridentität überprüfen", True, "Schlüssel entspricht der Schulkonfiguration")
+        try:
+            write_school(document)
+            say("Schulkonfiguration speichern", True, str(SCHOOL))
+        except OSError as error:
+            fail("Schulkonfiguration speichern", str(error), "config-not-saved")
+    elif not stored_config():
+        fail("Schulkonfiguration prüfen", "Auf diesem Gerät ist keine Schulkonfiguration gespeichert (Registrierung vor 0.14 oder über den Fingerabdruck). "
+             "Schulkonfiguration vom Dashboard laden und mit --config und --config-fingerprint angeben; die Registrierung bleibt bestehen.", "config-needed")
     try:
         data = clean_extras(mtls("GET", "/v1/setup-extras", trusted=True))
         say("Einrichtungsangaben vom Server holen", True, "über den gesicherten Agentenkanal")

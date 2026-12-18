@@ -177,6 +177,10 @@ def summary(items):
 
 # Diagnose und Reparatur
 
+CHECK_FEATURE = {"auto_updates": "auto_update", "screen_share": "screen", "remote_control": "control", "sftp": "files", "lesson_dir": "files",
+                 "handin_dir": "files", "sync_service": "files", "maintenance": "maintenance", "internet_lock": "internet"}
+
+
 def diagnosis(c, device_id, latest_version=None, at=None):
     """Probleme eines Geräts aus Server-Beobachtung und der letzten Clientmeldung. Jedes Problem nennt eine zulässige Reparatur."""
     at = at or now()
@@ -206,7 +210,13 @@ def diagnosis(c, device_id, latest_version=None, at=None):
         add("outdated", "needs", f"Agentenversion {agent['version']} ist älter als die freigegebene {latest_version}.", "update")
     if report.get("graphical") is None and seen:
         add("old_agent", "needs", "Der Agent liefert noch keine Sitzungsdaten (veraltet oder Sitzungs-Agent fehlt).", "update")
+    try:
+        features = json.loads(agent["features"] or "{}")
+    except ValueError:
+        features = {}
     for row in c.execute("SELECT * FROM onboarding_checks WHERE device_id=? AND state IN ('error','needs')", (device_id,)):
+        if features.get(CHECK_FEATURE.get(row["check_id"])) is False:
+            continue  # bewusst nicht aktivierte Funktion: kein Fehler, die Funktionsprüfung zeigt sie als "Nicht aktiviert"
         add("check_" + row["check_id"], row["state"], row["detail"] or "Prüfung nicht bestanden", "client_repair")
     if "agent" in {r["step"] for r in c.execute("SELECT step FROM onboarding_steps WHERE device_id=? AND state='error'", (device_id,))}:
         add("install_incomplete", "error", "Die Einrichtung ist nicht vollständig abgeschlossen.", "client_repair")

@@ -529,6 +529,18 @@ class ProgressTest(Base):
         self.assertEqual(checks['screen_share']['state'], 'off')
         self.assertEqual(checks['remote_control']['state'], 'off')
 
+    def test_diagnosis_ignores_checks_of_features_that_are_switched_off(self):
+        did = self.prepare(features={'files': False})['devices'][0]['device_id']
+        self.enroll(self.code(did)['codes'][0]['code'])
+        with app.con() as c:
+            fp = c.execute('SELECT certificate_fingerprint FROM agents WHERE device_id=?', (did,)).fetchone()[0]
+        onboarding.store_report(app.con, fp, {'checks': [{'id': 'lesson_dir', 'group': 'files', 'state': 'error', 'level': 'installed', 'detail': 'Unterrichtsverzeichnis fehlt'},
+                                                         {'id': 'screen_share', 'group': 'teaching', 'state': 'needs', 'level': 'installed', 'detail': 'Test'}]})
+        with app.con() as c:
+            codes = {p['code'] for p in onboarding.diagnosis(c, did)['problems']}
+        self.assertNotIn('check_lesson_dir', codes)
+        self.assertIn('check_screen_share', codes, 'aktivierte Funktionen werden weiter gemeldet')
+
     def test_progress_survives_reload_and_never_shows_a_code(self):
         did, fp = self.register()
         onboarding.store_report(app.con, fp, {'steps': [{'id': 'agent', 'state': 'ok'}]})
@@ -602,7 +614,7 @@ class DiagnosisTest(Base):
     def test_failed_client_checks_become_repair_hints(self):
         did, fp = self.register()
         with app.con() as c:
-            c.execute('UPDATE agents SET last_seen_at=?', (int(time.time()),))
+            c.execute('UPDATE agents SET last_seen_at=?,features=?', (int(time.time()), '{"files": true}'))
         onboarding.store_report(app.con, fp, {'checks': [{'id': 'handin_dir', 'group': 'files', 'state': 'error', 'level': 'configured', 'detail': 'Abgabeverzeichnis fehlt'}]})
         p = self.problems()[did]['check_handin_dir']
         self.assertEqual((p['level'], p['repair'], p['text']), ('error', 'client_repair', 'Abgabeverzeichnis fehlt'))

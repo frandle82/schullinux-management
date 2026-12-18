@@ -42,7 +42,7 @@ def main():
     env = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
     with tempfile.TemporaryDirectory(prefix="slmc-setup-", dir=RUN_DIR) as work:
         document = request.get("config")
-        if isinstance(document, dict) and action in ("enroll", "reenroll"):
+        if isinstance(document, dict) and action in ("enroll", "reenroll", "repair"):
             path = Path(work, "schulkonfiguration.json")
             path.write_text(json.dumps(document))
             os.chmod(path, 0o600)

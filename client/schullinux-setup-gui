@@ -143,7 +143,7 @@ def main():
             check = Gtk.Button(label="Prüfen")
             check.connect("clicked", lambda *_: self.run_helper("diagnose"))
             repair = Gtk.Button(label="Reparieren")
-            repair.connect("clicked", lambda *_: self.run_helper("repair"))
+            repair.connect("clicked", lambda *_: self.repair())
             actions.pack_start(check, True, True, 0)
             actions.pack_start(repair, True, True, 0)
             self.registered_box.pack_start(actions, False, False, 0)
@@ -293,6 +293,17 @@ def main():
                 request["server"] = self.server_entry.get_text().strip()
                 request["fingerprint"] = self.fp_entry.get_text().strip().replace(":", "").replace(" ", "")
             self.run_helper("reenroll" if self.registered else "enroll", request)
+
+        def repair(self):
+            """Reparieren braucht eine geprüfte Schulkonfiguration als Vertrauensanker: die gespeicherte, sonst eine Datei mit bestätigtem Fingerabdruck."""
+            request = {}
+            if self.document is None:
+                return self.say("Zum Reparieren zuerst die Schulkonfiguration mit „Datei wählen …“ laden und den Fingerabdruck bestätigen.")
+            if self.from_file:
+                if not self.file_confirmed():
+                    return self.say("Bitte den Fingerabdruck aus dem Dashboard eingeben (Installationspakete).")
+                request = {"config": self.document, "config_fingerprint": self.confirm_entry.get_text().strip().replace(":", "").replace(" ", "")}
+            self.run_helper("repair", request)
 
         def run_helper(self, action, request=None):
             if self.busy:
