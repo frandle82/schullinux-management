@@ -1,5 +1,12 @@
 # Änderungsprotokoll
 
+## v0.14.2
+
+**Korrekturen zu 0.14.1, nur für den Testserver.** Keine Datenbankänderung, Agent 0.7.2; das Client-Paket ist neu (0.14.2), weil das Einrichtungsprogramm sich geändert hat.
+
+- **Reparatur ohne gespeicherte Schulkonfiguration:** Clients, die vor 0.14 oder nur über den Fingerabdruck registriert wurden, hatten keinen Vertrauensanker, und „Reparieren“ brach ab. Jetzt lädt der Administrator im Einrichtungsprogramm mit „Datei wählen …“ die Schulkonfiguration, bestätigt den Fingerabdruck aus dem Dashboard, und die Reparatur speichert sie nach Prüfung des Serverzertifikats. Die Registrierung bleibt bestehen. Auf der Kommandozeile: `--repair --config <Datei> --config-fingerprint <Wert>`.
+- **Diagnose:** Prüfungen bewusst abgeschalteter Funktionen (zum Beispiel Dateien) erscheinen nicht mehr als Fehler in den Reparaturhinweisen.
+
 ## v0.14.1
 
 **Korrektur zu 0.14.0, nur für den Testserver.** Das Dashboard zeigt unter Geräteeinrichtung → Installationspakete jetzt den Fingerabdruck des Serverzertifikats an. Er wird gebraucht, um eine Schulkonfiguration vom Datenträger am Computer zu bestätigen (Normalfall bei selbst signiertem Zertifikat), war aber nirgends sichtbar. Keine Datenbankänderung, Agent 0.7.2, Client-Paket 0.14.0 unverändert.

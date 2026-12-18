@@ -290,6 +290,46 @@ class MainFlowTest(Fixture):
         source = (ROOT / 'client/schullinux-client-setup').read_text()
         self.assertIn('mtls("GET", "/v1/setup-extras", trusted=True)', source)
 
+    def repair_env(self):
+        self.registered = True
+        (self.base / 'state').mkdir(exist_ok=True)
+        (self.base / 'state' / 'agent.json').write_text(json.dumps({'agent_url': 'https://127.0.0.1:8444'}))
+        server_cert = self.base / 'server-cert.pem'
+        server_cert.write_text(self.crt.read_text() if hasattr(self.crt, 'read_text') else Path(self.crt).read_text())
+        return patch.object(setup, 'SERVER_CERT', server_cert), patch.object(setup, 'mtls', lambda *a, **k: {})
+
+    def test_repair_without_any_stored_config_asks_for_one_and_changes_nothing(self):
+        env = self.repair_env()
+        with env[0], env[1]:
+            code, out = self.main('--json', '--repair')
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(out.splitlines()[-1])['code'], 'config-needed')
+        self.assertFalse(self.school_file.exists())
+        self.assertEqual(self.calls, [])
+
+    def test_repair_adopts_a_confirmed_config_file_and_keeps_the_registration(self):
+        port = self.serve()
+        env = self.repair_env()
+        with env[0], env[1]:
+            code, out = self.main('--json', '--repair', '--config', self.config_file(port))
+        self.assertEqual(code, 0, out)
+        self.assertTrue(self.school_file.is_file(), 'Vertrauensanker wurde gespeichert')
+        self.assertIn(('install',), self.calls)
+        self.assertEqual([c for c in self.calls if c[0] == 'enroll'], [])
+
+    def test_repair_refuses_an_unconfirmed_file_and_a_foreign_server(self):
+        port = self.serve()
+        env = self.repair_env()
+        with env[0], env[1]:
+            code, out = self.main('--json', '--repair', '--config', self.config_file(port), confirm=False)
+            self.assertEqual(json.loads(out.splitlines()[-1])['code'], 'config-unconfirmed')
+            foreign_key, foreign = make_cert(self.base, 'foreign')
+            port2 = self.serve(crt=foreign, key=foreign_key)
+            code, out = self.main('--json', '--repair', '--config', self.config_file(port2))  # Konfiguration pinnt self.crt, der Server weist ein fremdes Zertifikat vor
+            self.assertEqual(json.loads(out.splitlines()[-1])['code'], 'identity-mismatch')
+        self.assertFalse(self.school_file.exists())
+        self.assertEqual(self.calls, [])
+
     def test_unreachable_server_is_reported_without_sending(self):
         port = self.serve()
         config = self.config_file(port + 1 if port < 65000 else port - 1)
