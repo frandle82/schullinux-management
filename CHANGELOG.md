@@ -1,5 +1,11 @@
 # Änderungsprotokoll
 
+## v0.14.1
+
+**Korrektur zu 0.14.0, nur für den Testserver.** Das Dashboard zeigt unter Geräteeinrichtung → Installationspakete jetzt den Fingerabdruck des Serverzertifikats an. Er wird gebraucht, um eine Schulkonfiguration vom Datenträger am Computer zu bestätigen (Normalfall bei selbst signiertem Zertifikat), war aber nirgends sichtbar. Keine Datenbankänderung, Agent 0.7.2, Client-Paket 0.14.0 unverändert.
+
+**Update:** Server mit `sudo schullinux-update v0.14.1`. Voraussetzung für die Anzeige: Der Dienst `schullinux` kann `/etc/schullinux/tls.crt` lesen (nicht den Schlüssel).
+
 ## v0.14.0
 
 **Geräteeinrichtung für neue Schülercomputer, nur für den Testserver, ohne Praxisabnahme.** Neue Tabellen `onboarding_steps`, `onboarding_checks`, `onboarding_devices` (nur Ergänzungen, keine bestehende Tabelle wird geändert). Agent bleibt 0.7.2 (die signierten Agentenpakete bleiben gültig), Server und Client-Paket 0.14.0. Hintergrund und Vertrauensmodell: docs/ONBOARDING.md.
