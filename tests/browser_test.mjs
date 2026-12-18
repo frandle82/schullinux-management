@@ -223,7 +223,7 @@ try {
   S.mk=(n,over)=>Object.assign({zeit:1766000000+n*5,cpu:{percent:93.4,cores:8,load:[1.52,1.2,0.84]},arbeitsspeicher:{total:17179869184,available:5583457484,used:11596411700,percent:67.5,swap_total:0,swap_used:0},prozess:{rss:188743680,threads:23,open_files:41},
    speicherplatz:{data:{path:'/var/lib/schullinux',total:214748364800,used:200791621632,free:13956743168,percent:93.5},root:{path:'/',total:107374182400,used:47244640256,free:60129542144,percent:44},database:{file:50331648,wal:3145728,uploads:1503238554}},
    netzwerk:{rx_bytes:9663676416,tx_bytes:3221225472,rx_rate:500000+n*1000,tx_rate:80000,interfaces:[{name:'enp3s0',rx_bytes:9663676416,tx_bytes:3221225472}]},
-   agenten:{verbunden:27,getrennt:3,gesperrt:1,gesamt:31,versionen:{'0.14.2':24,'0.13.2':6,[evil]:1},letzte_meldung_vor_s:4},
+   agenten:{verbunden:27,getrennt:3,gesperrt:1,gesamt:31,versionen:{'0.15.0':24,'0.13.2':6,[evil]:1},letzte_meldung_vor_s:4},
    auftraege:{offen:{pending:4,delivered:1,running:0},offen_gesamt:5,aeltester_offener_s:185,letzte_stunde:{success:42,failed:2},agent_updates_offen:2},
    live:{ansehen:2,vorschau:6,steuern:1,gesamt:9},dateiuebertragungen:{aktiv:{upload:1,download:0,zip:0,verteilen:2},letzte_24h:37},anfragen_aktiv:3,datenbank:{journal_mode:'wal',pages:12480,page_size:4096},
    dienste:{schullinux:'active',nginx:'failed',veyon:'unbekannt'},version:{server:'0.15.0',python:'3.12.3',sqlite:'3.45.1',system:'Ubuntu 24.04.1 LTS',kernel:'6.8.0-45-generic',architektur:'x86_64',laufzeit_s:3*86400+4*3600+120}},over||{});
@@ -340,7 +340,7 @@ try {
   status=new Map(devices.map(d=>[d.id,d.id!==2005]));agentsEnabled=true;controlMode='agent-first';
   agents=new Map(devices.map(d=>[d.id,{state:'verbunden',capabilities:['message','launch','screen-lock','input-lock'],report:null}]));
   q('[data-view=dashboard]').click();render();J.select(devices.map(d=>d.id));
-  return {defaults,nav:q('[data-view=steuerung]').classList.contains('admin'),power:['neustarten','herunterfahren'].every(a=>q('[data-action='+a+']').classList.contains('admin')),version:q('.brand small').textContent==='Management Center 0.14.2'};})()`);
+  return {defaults,nav:q('[data-view=steuerung]').classList.contains('admin'),power:['neustarten','herunterfahren'].every(a=>q('[data-action='+a+']').classList.contains('admin')),version:q('.brand small').textContent==='Management Center 0.15.0'};})()`);
  must("Auftragsansicht, Vorbereitung",jobSetup);
  // Ergebnisansicht: kein Erfolg vor "success", Zwischenzustände, Wiederholung über Veyon, Ende der Abfrage.
  const jobsA=await evaluate(`(async()=>{const {q,pause,until,evil}=J,J_=J;

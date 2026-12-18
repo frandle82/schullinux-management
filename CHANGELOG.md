@@ -1,6 +1,6 @@
 # Änderungsprotokoll
 
-## v0.15.0 (in Vorbereitung, nicht veröffentlicht)
+## v0.15.0
 
 **Server-Performance und Skalierung, Testversion.** Zielwert: 50 Clients und drei Lehrkräfte auf 4 Kernen und 4 GB RAM. Die Hardware-Mindestanforderungen bleiben unverändert, bis eine Praxismessung vorliegt. Keine Änderung am Agentenprotokoll und am Client-Paket; bereits registrierte Clients bleiben kompatibel.
 
