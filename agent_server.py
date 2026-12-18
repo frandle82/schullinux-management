@@ -5,7 +5,7 @@ Die Identität eines Clients ist allein der Fingerabdruck seines Zertifikats in 
 Angaben aus dem Zertifikatsantrag oder aus Meldungen ordnen nie ein Gerät zu.
 """
 import agent_update, onboarding
-import hashlib, ipaddress, json, logging, os, re, secrets, socket, ssl, subprocess, tempfile, threading, time
+import hashlib, ipaddress, json, logging, os, re, secrets, socket, ssl, subprocess, sys, tempfile, threading, time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -16,7 +16,10 @@ CFG = Path(os.getenv("SCHULLINUX_AGENT_CONFIG", "/etc/schullinux/agent.json"))
 PROTOCOL, INTERVAL, ONLINE_AFTER, TOKEN_TTL = 1, 30, 90, 15 * 60  # Registrierungscodes gelten 15 Minuten
 OFFLINE_AFTER = 600  # Sekunden ohne Meldung, ab denen ein Gerät als offline gilt (Benutzeranzeige)
 LONG_POLL, COMMAND_TTL = 25, 120  # Sekunden: Warten auf Aufträge, Gültigkeit eines Auftrags
-CHANGED = threading.Condition()  # neuer Auftrag oder neue Rückmeldung
+CHANGED = threading.Condition()  # neuer Auftrag oder neue Rückmeldung (wartende Lehrkraft-Anfragen)
+WAKE, WAKE_LOCK = {}, threading.Lock()  # Gerät -> Ereignis, auf das die offene Meldung dieses Geräts wartet
+WAKE_HOOKS = []  # Weckrufe für die asynchrone Ereignisschleife (agent_async)
+POLL_FALLBACK = 5  # Sekunden: Sicherheitsabfrage für rein zeitgesteuerte Änderungen; alles andere weckt über notify()
 MAX_BODY, MAX_CONNECTIONS, DAYS_CA, DAYS_LEAF = 32768, 256, 3650, 825
 LIVE_LEASE, LIVE_MAX, LIVE_ANSWER, LIVE_PER_DEVICE, MAX_SDP = 45, 600, 20, 2, 20000  # Sekunden; Größe in Zeichen
 LIVE_MODES, PREVIEWS_PER_USER = ("ansehen", "vorschau", "steuern"), 4
@@ -129,7 +132,21 @@ def config():
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
         LOG.warning("Agent-Konfiguration %s ungültig, Agent bleibt abgeschaltet: %s", CFG, error)
         return None
-    return {"bind": bind, "port": port, "server_names": names}
+    engine = data.get("engine", "threads")
+    if engine not in ("threads", "async"):
+        LOG.warning("Agent-Konfiguration: engine %r unbekannt, es gilt threads", engine)
+        engine = "threads"
+    if engine == "async" and sys.version_info < (3, 11):
+        LOG.warning("Agent-Konfiguration: engine async braucht Python 3.11 oder neuer, es gilt threads")
+        engine = "threads"
+    limits = {}
+    for key, low, high in (("max_connections", 8, 4000), ("per_address", 1, 1000)):
+        if key in data:
+            if type(data[key]) is not int or not low <= data[key] <= high:
+                LOG.warning("Agent-Konfiguration: %s muss eine ganze Zahl von %d bis %d sein; es gilt der Standard", key, low, high)
+            else:
+                limits[key] = data[key]
+    return {"bind": bind, "port": port, "server_names": names, "engine": engine, **limits}
 
 
 def openssl(*args, data=None):
@@ -497,9 +514,22 @@ def user_state(agent):
     return {"ok": True, "state": "nobody", "login": ""}
 
 
-def notify():
+def wake_event(device_id):
+    with WAKE_LOCK:
+        return WAKE.setdefault(device_id, threading.Event())
+
+
+def notify(devices=None):
+    """Weckt wartende Anfragen. devices=None: alle offenen Meldungen; eine Liste: nur die Meldungen dieser Geräte;
+    eine leere Liste: nur wartende Lehrkraft-Anfragen (Ergebnis eines Agenten)."""
     with CHANGED:
         CHANGED.notify_all()
+    with WAKE_LOCK:
+        events = list(WAKE.values()) if devices is None else [WAKE[d] for d in devices if d in WAKE]
+    for event in events:
+        event.set()
+    for hook in list(WAKE_HOOKS):
+        hook(devices)
 
 
 def reachable(c, capability):
@@ -683,6 +713,19 @@ def sweep(c):
             c.execute("UPDATE agent_jobs SET result=? WHERE id=?", (json.dumps(result), row["id"]))
     c.execute("DELETE FROM agent_jobs WHERE status NOT IN ('pending','delivered','running') AND finished_at<?",
               (now - KEEP_FINISHED,))
+
+
+SWEEP_EVERY, SWEEP_LAST, SWEEP_LOCK = 2, [None], threading.Lock()
+
+
+def sweep_due(c):
+    """Aufräumen im Takt statt bei jeder Meldung: höchstens alle SWEEP_EVERY Sekunden und nur von einer Meldung."""
+    now = clock()
+    with SWEEP_LOCK:
+        if SWEEP_LAST[0] is not None and 0 <= now - SWEEP_LAST[0] < SWEEP_EVERY:
+            return
+        SWEEP_LAST[0] = now
+    sweep(c)
 
 
 def recover(c):
@@ -894,27 +937,35 @@ def note_address(c, device_id, peer, previous_seen, now):
         ADDRESS_HOOK(c, device_id, peer)
 
 
-def heartbeat(connect, print_, data, authenticated=lambda: None, peer=None):
-    """(HTTP-Status, Antwort). Hält die Anfrage bis zu "wait" Sekunden offen, solange kein Auftrag vorliegt."""
+REFUSED = 403, {"error": "Zertifikat ist nicht (mehr) zugelassen"}
+ACTIVE_SQL = "SELECT device_id FROM agents WHERE certificate_fingerprint=? AND status='active'"
+
+
+def heartbeat_begin(connect, print_, data, peer=None):
+    """Erster Teil jeder Meldung: prüfen und speichern. (Antwort, Geräte-ID): Antwort ist bei abgelehnter Meldung gesetzt, sonst None."""
     if not isinstance(data, dict) or data.get("protocol") != PROTOCOL:
-        return 400, {"error": "Protokollversion nicht unterstützt"}
+        return (400, {"error": "Protokollversion nicht unterstützt"}), None
     if not valid_report(data):
-        return 400, {"error": "Meldung ungültig"}
-    refused = 403, {"error": "Zertifikat ist nicht (mehr) zugelassen"}
-    active = "SELECT device_id FROM agents WHERE certificate_fingerprint=? AND status='active'"
+        return (400, {"error": "Meldung ungültig"}), None
     with connect() as c:
-        row = c.execute(active, (print_,)).fetchone()
+        row = c.execute(ACTIVE_SQL, (print_,)).fetchone()
         if not row:
-            return refused
+            return REFUSED, None
         device_id, internet, result = row["device_id"], data.get("internet"), data.get("result")
-        previous = c.execute("SELECT last_seen_at FROM agents WHERE device_id=?", (device_id,)).fetchone()[0]
+        stored = c.execute("SELECT last_seen_at,version,capabilities,report FROM agents WHERE device_id=?", (device_id,)).fetchone()
+        previous = stored[0]
         report = clean_report(data.get("report"))
-        c.execute("UPDATE agents SET last_seen_at=?,version=?,capabilities=?,report=COALESCE(?,report) WHERE device_id=?",
-                  (int(clock()), data["version"], json.dumps(data["capabilities"]), None if report is None else json.dumps(report), device_id))
+        capabilities, report_json = json.dumps(data["capabilities"]), None if report is None else json.dumps(report)
+        if (stored["version"], stored["capabilities"]) == (data["version"], capabilities) and (report_json is None or report_json == stored["report"]):
+            # Unverändert (der Normalfall): nur das Lebenszeichen schreiben, nicht die gleichen Texte erneut.
+            c.execute("UPDATE agents SET last_seen_at=? WHERE device_id=?", (int(clock()), device_id))
+        else:
+            c.execute("UPDATE agents SET last_seen_at=?,version=?,capabilities=?,report=COALESCE(?,report) WHERE device_id=?",
+                      (int(clock()), data["version"], capabilities, report_json, device_id))
         note_return(c, device_id, previous, int(clock()))
         onboarding.note_heartbeat(c, device_id)
         note_address(c, device_id, peer, previous, int(clock()))
-        sweep(c)
+        sweep_due(c)
         if result:
             apply_result(c, device_id, result)
         if data.get("update"):
@@ -939,28 +990,46 @@ def heartbeat(connect, print_, data, authenticated=lambda: None, peer=None):
         streams = data.get("streams", [])
         live_end(c, "device_id=? AND mode='steuern' AND answer IS NOT NULL AND id NOT IN (%s)" % ",".join("?" * len(streams)),
                  (device_id, *streams))
-    authenticated()
-    if result:
-        notify()  # nur wenn jemand darauf wartet; jede Meldung weckte sonst alle wartenden Threads
-    deadline, first = time.monotonic() + min(data.get("wait", 0), LONG_POLL), None
-    while True:
-        with connect() as c:
-            if not c.execute(active, (print_,)).fetchone():
-                return refused
-            commands = pending_commands(c, device_id)
-            live_expire(c)
-            live = live_active(c, device_id)
+    return None, device_id
+
+
+def heartbeat_poll(connect, print_, data, device_id, first, deadline):
+    """Ein Durchlauf der Auftragsprüfung. (Antwort, first): Antwort None heißt weiter warten (bis die Frist endet)."""
+    with connect() as c:  # eine Verbindung je Durchlauf
+        if not c.execute(ACTIVE_SQL, (print_,)).fetchone():
+            return REFUSED, first
+        commands = pending_commands(c, device_id)
+        live_expire(c)
+        live = live_active(c, device_id)
+        c.commit()  # deliver_job beginnt eine eigene Schreibtransaktion
         if not commands:
-            with connect() as c:
-                commands = deliver_job(c, device_id, data["capabilities"])
-        first = set(live) if first is None else first
-        left = deadline - time.monotonic()
-        # Läuft beim Client ein Bild ohne gültige Sitzung, erfährt er das sofort.
-        if commands or left <= 0 or (first | set(data.get("streams", []))) - set(live):
-            break
-        with CHANGED:
-            CHANGED.wait(min(left, 2))
-    return 200, {"protocol": PROTOCOL, "interval": 1 if data.get("wait") else INTERVAL, "commands": commands, "live": live}
+            commands = deliver_job(c, device_id, data["capabilities"])
+    first = set(live) if first is None else first
+    # Läuft beim Client ein Bild ohne gültige Sitzung, erfährt er das sofort.
+    if commands or deadline - time.monotonic() <= 0 or (first | set(data.get("streams", []))) - set(live):
+        return (200, {"protocol": PROTOCOL, "interval": 1 if data.get("wait") else INTERVAL, "commands": commands, "live": live}), first
+    return None, first
+
+
+def heartbeat_deadline(data):
+    return time.monotonic() + min(data.get("wait", 0), LONG_POLL)
+
+
+def heartbeat(connect, print_, data, authenticated=lambda: None, peer=None):
+    """(HTTP-Status, Antwort). Hält die Anfrage bis zu "wait" Sekunden offen, solange kein Auftrag vorliegt."""
+    early, device_id = heartbeat_begin(connect, print_, data, peer)
+    if early:
+        return early
+    authenticated()
+    if data.get("result"):
+        notify([])  # nur wartende Lehrkraft-Anfragen; die übrigen offenen Meldungen haben nichts zu tun
+    deadline, first, wake = heartbeat_deadline(data), None, wake_event(device_id)
+    while True:
+        wake.clear()  # vor der Prüfung: ein Weckruf währenddessen bleibt gesetzt und geht nicht verloren
+        response, first = heartbeat_poll(connect, print_, data, device_id, first, deadline)
+        if response:
+            return response
+        wake.wait(max(0.0, min(deadline - time.monotonic(), POLL_FALLBACK)))
 
 
 # Bilder, die Agenten auf Auftrag hochgeladen haben: Auftrag -> (Gerät, Bytes, Format, Zeit). Nur im Speicher, kurz, begrenzt.
@@ -1094,8 +1163,11 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 128
 
-    def __init__(self, address, context, connect_db):
+    def __init__(self, address, context, connect_db, limits=None):
         self.context, self.connect_db = context, connect_db
+        # Hinter NAT teilen sich alle Clients eine Adresse: per_address dann in agent.json erhöhen (docs/HARDWARE_REQUIREMENTS.md).
+        self.max_connections = (limits or {}).get("max_connections", MAX_CONNECTIONS)
+        self.per_address = (limits or {}).get("per_address", PER_ADDRESS)
         self.lock, self.active = threading.Lock(), {}
         if ":" in address[0]:
             self.address_family = socket.AF_INET6
@@ -1110,7 +1182,7 @@ class Server(ThreadingHTTPServer):
     def process_request(self, request, client_address):
         address = client_address[0]
         with self.lock:
-            full = sum(self.active.values()) >= MAX_CONNECTIONS or self.active.get(address, 0) >= PER_ADDRESS
+            full = sum(self.active.values()) >= self.max_connections or self.active.get(address, 0) >= self.per_address
             if not full:
                 self.active[address] = self.active.get(address, 0) + 1
         if full:
@@ -1135,13 +1207,16 @@ class Server(ThreadingHTTPServer):
 
 
 def make_server(settings, data_dir, connect_db):
+    if settings.get("engine") == "async":
+        import agent_async  # eigenes Modul: Ereignisschleife statt eines Threads je Verbindung (docs/PERFORMANCE_OPTIMIZATION.md)
+        return agent_async.make_server(settings, data_dir, connect_db)
     directory = ensure_pki(data_dir, settings["server_names"])
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.verify_mode = ssl.CERT_REQUIRED
     context.load_cert_chain(directory / "server.crt", directory / "server.key")
     context.load_verify_locations(directory / "ca.crt")
-    return Server((settings["bind"], settings["port"]), context, connect_db)
+    return Server((settings["bind"], settings["port"]), context, connect_db, settings)
 
 
 def start(data_dir, connect_db):

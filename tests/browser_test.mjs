@@ -199,6 +199,121 @@ try {
  // damit jeder Zwischenzustand sichtbar geprüft werden kann. Die Standardwerte (1,5 s und 60 s) werden vor dem Verkürzen geprüft.
  // Eine Ausnahme im Seitenskript liefert value {} und darf nicht als Erfolg zählen.
  const must=(name,r)=>{const v=r.result?.result?.value;if(r.result?.exceptionDetails||!v||!Object.keys(v).length||Object.values(v).some(x=>x!==true))throw Error(name+" fehlgeschlagen: "+JSON.stringify(r.result?.exceptionDetails?.exception?.description??v??r));};
+ // 0.15: Systemzustand. /api/system, die Wartezeiten (setTimeout) und der Tab-Zustand (document.hidden) sind nachgestellt, die Zustände kommen von Hand.
+ // Ein erster Lauf geht gegen den echten Server (Vertrag), die Prüfung der Lehrkraft und des Abmeldens folgt am Ende gegen den echten Server.
+ await rpc("Emulation.setDeviceMetricsOverride",{width:820,height:1180,deviceScaleFactor:1,mobile:true});
+ const sysSetup=await evaluate(`(async()=>{const q=s=>document.querySelector(s),qa=s=>[...document.querySelectorAll(s)],pause=ms=>new Promise(r=>setTimeout(r,ms));
+  const S=window.SYS={q,qa,pause,real:api,realSet:window.setTimeout.bind(window),viol:[],calls:[],delays:[],reply:null,hid:false};
+  S.until=async(f,ms=8000)=>{for(let i=0;i<ms/25&&!f();i++)await pause(25);return !!f()};
+  document.addEventListener('securitypolicyviolation',e=>S.viol.push(e.violatedDirective));
+  await api('/api/users',{method:'POST',body:JSON.stringify({username:'lehrerin',password:'LehrkraftPasswort123',role:'lehrkraft'})});
+  const nav=q('[data-view=system]');const o={nav:nav.classList.contains('admin')&&nav.getClientRects().length>0&&nav.textContent.includes('Systemzustand')};
+  nav.click();o.shown=await S.until(()=>!q('#sys-grid').classList.contains('hidden'));
+  o.page=q('#page-title').textContent==='Systemzustand'&&!q('#system').classList.contains('hidden');
+  o.banner=['Alles in Ordnung','Aufmerksamkeit nötig','Zustand nicht prüfbar'].includes(q('#sys-banner h2').textContent);
+  o.noError=q('#sys-error').classList.contains('hidden');
+  o.panels=qa('#sys-grid .panel').length===8&&qa('#sys-grid .panel').every(p=>p.textContent.length>20);
+  o.services=qa('#sys-svc li').length>=2&&q('#sys-svc').textContent.includes('SchulLinux-Dienst');
+  o.version=/[0-9]+[.][0-9]+[.][0-9]+/.test(q('#sys-info').textContent)&&q('#sys-info').textContent.includes('Laufzeit des Systems');
+  q('[data-view=dashboard]').click();o.left=q('#sys-grid').classList.contains('hidden')&&sysActive===false;
+  return o;})()`);
+ must("Systemzustand (echter Server)",sysSetup);
+ const sysMain=await evaluate(`(async()=>{const S=window.SYS,{q,qa,pause,until}=S,o={};const T=s=>s.split(String.fromCharCode(160)).join(' ');
+  const evil='<img src=x onerror=window.__sysxss=1>';
+  S.mk=(n,over)=>Object.assign({zeit:1766000000+n*5,cpu:{percent:93.4,cores:8,load:[1.52,1.2,0.84]},arbeitsspeicher:{total:17179869184,available:5583457484,used:11596411700,percent:67.5,swap_total:0,swap_used:0},prozess:{rss:188743680,threads:23,open_files:41},
+   speicherplatz:{data:{path:'/var/lib/schullinux',total:214748364800,used:200791621632,free:13956743168,percent:93.5},root:{path:'/',total:107374182400,used:47244640256,free:60129542144,percent:44},database:{file:50331648,wal:3145728,uploads:1503238554}},
+   netzwerk:{rx_bytes:9663676416,tx_bytes:3221225472,rx_rate:500000+n*1000,tx_rate:80000,interfaces:[{name:'enp3s0',rx_bytes:9663676416,tx_bytes:3221225472}]},
+   agenten:{verbunden:27,getrennt:3,gesperrt:1,gesamt:31,versionen:{'0.14.2':24,'0.13.2':6,[evil]:1},letzte_meldung_vor_s:4},
+   auftraege:{offen:{pending:4,delivered:1,running:0},offen_gesamt:5,aeltester_offener_s:185,letzte_stunde:{success:42,failed:2},agent_updates_offen:2},
+   live:{ansehen:2,vorschau:6,steuern:1,gesamt:9},dateiuebertragungen:{aktiv:{upload:1,download:0,zip:0,verteilen:2},letzte_24h:37},anfragen_aktiv:3,datenbank:{journal_mode:'wal',pages:12480,page_size:4096},
+   dienste:{schullinux:'active',nginx:'failed',veyon:'unbekannt'},version:{server:'0.15.0',python:'3.12.3',sqlite:'3.45.1',system:'Ubuntu 24.04.1 LTS',kernel:'6.8.0-45-generic',architektur:'x86_64',laufzeit_s:3*86400+4*3600+120}},over||{});
+  // Wartezeiten des Abrufs (5 s, Wiederholung 10/20/30 s, Zeitgrenze 8 s) laufen hier verkürzt; die verlangten Werte werden mitgeschrieben.
+  window.setTimeout=(f,ms,...a)=>{const k={5000:40,10000:80,20000:160,30000:240,8000:1500};if(k[ms]!==undefined){S.delays.push(ms);ms=k[ms];}return S.realSet(f,ms,...a);};
+  api=async(p,opt={})=>{if(p!=='/api/system')return S.real(p,opt);S.calls.push(opt.signal);const r=S.reply(S.calls.length);
+   if(r==='hang')return new Promise((ok,no)=>opt.signal.addEventListener('abort',()=>no(Object.assign(new Error('abgebrochen'),{name:'AbortError'}))));if(r instanceof Error)throw r;return r;};
+  S.reply=n=>S.mk(n);S.calls.length=0;S.delays.length=0;
+  q('[data-view=system]').click();await until(()=>S.calls.length>=4);
+  o.polls=S.calls.length>=4&&S.delays.includes(5000)&&S.calls.every(s=>s instanceof AbortSignal);
+  o.title=q('#page-title').textContent==='Systemzustand'&&!q('#system').classList.contains('hidden')&&q('[data-view=system]').classList.contains('active');
+  const banner=T(q('#sys-banner').textContent);
+  o.banner=q('#sys-banner h2').textContent==='Aufmerksamkeit nötig'&&banner.includes('Webserver (Nginx)')&&banner.includes('zu 93,4 % ausgelastet')&&banner.includes('3 Min. 5 Sek.')&&banner.includes('Nicht prüfbar')&&banner.includes('Veyon-Dienst');
+  o.live=qa('#system [aria-live]').length===1&&q('#sys-banner').getAttribute('aria-live')==='polite';
+  const res=T(q('#sys-res').textContent),disk=T(q('#sys-disk').textContent),info=T(q('#sys-info').textContent),svc=T(q('#sys-svc').textContent),net=T(q('#sys-net').textContent),jobs=T(q('#sys-jobs').textContent);
+  o.format=res.includes('93,4 %')&&res.includes('10,8 GB von 16,0 GB')&&res.includes('5,2 GB')&&res.includes('kein Swap eingerichtet')&&res.includes('1,52')&&disk.includes('187,0 GB von 200,0 GB')&&disk.includes('/var/lib/schullinux')&&disk.includes('48,0 MB')&&disk.includes('1,4 GB')&&info.includes('3 Tage 4 Std.')&&info.includes('180,0 MB')&&info.includes('12.480')&&net.includes('KB/s')&&jobs.includes('3 Min. 5 Sek.');
+  o.chips=svc.includes('✓ aktiv')&&svc.includes('✕ fehlgeschlagen')&&svc.includes('? unbekannt')&&res.includes('▲ über 90 %')&&jobs.includes('▲ wartet über 2 Min.');
+  o.text=T(q('#sys-agents').textContent).includes(evil)&&!q('#system img')&&window.__sysxss===undefined;
+  o.numbers=getComputedStyle(q('.sys-num')).fontVariantNumeric.includes('tabular-nums')&&getComputedStyle(q('.sys-rows dd')).fontVariantNumeric.includes('tabular-nums');
+  const bar=q('#sys-res .sys-bar'),ratio=bar.firstChild.getBoundingClientRect().width/bar.getBoundingClientRect().width;
+  o.bar=ratio>0.92&&ratio<0.95&&bar.classList.contains('high')&&S.viol.length===0;
+  const svg=q('#sys-net svg.sys-spark');
+  o.spark=!!svg&&svg.getAttribute('role')==='img'&&svg.getAttribute('aria-label').startsWith('Datenrate der letzten')&&svg.querySelector('polyline.rx').getAttribute('points').split(' ').length>=2&&getComputedStyle(svg.querySelector('polyline.tx')).strokeDasharray!=='none';
+  for(let i=0;i<70;i++)sysShow(S.mk(100+i));o.cap=sysHistory.length===60;
+  const h=q('#sys-banner h2'),c=S.calls.length;await until(()=>S.calls.length>c+1);o.bannerStable=q('#sys-banner h2')===h;
+  const r=s=>q(s).getBoundingClientRect(),fits=()=>document.documentElement.scrollWidth<=innerWidth+1,panelsOk=()=>qa('#sys-grid .panel').every(p=>p.getBoundingClientRect().right<=innerWidth+1&&p.scrollWidth<=p.clientWidth+1);
+  o.cols2=Math.abs(r('.sys-svc').top-r('.sys-disk').top)<2&&r('.sys-svc').left<r('.sys-disk').left&&r('.sys-res').width>r('.sys-svc').width*1.8;
+  o.fit820=innerWidth===820&&fits()&&panelsOk();
+  o.targets=['#sys-refresh','.sys-details summary'].every(s=>r(s).height>=43.5);
+  q('#sys-refresh').focus();o.focus=document.activeElement===q('#sys-refresh');let k=S.calls.length;q('#sys-refresh').click();await until(()=>S.calls.length>k);o.manual=S.calls.length>k;
+  const det=q('.sys-details');q('.sys-details summary').click();o.details=det.open&&T(q('#sys-ifaces-body').textContent).includes('enp3s0');
+  k=S.calls.length;await until(()=>S.calls.length>k+1);o.detailsKept=det.open;
+  Object.defineProperty(document,'hidden',{configurable:true,get:()=>S.hid});
+  S.hid=true;document.dispatchEvent(new Event('visibilitychange'));let n=S.calls.length;await pause(500);o.pausedHidden=S.calls.length===n;
+  S.hid=false;document.dispatchEvent(new Event('visibilitychange'));await until(()=>S.calls.length>n);o.resumed=S.calls.length>n;
+  q('[data-view=dashboard]').click();n=S.calls.length;await pause(400);
+  o.leave=S.calls.length===n&&q('#sys-grid').classList.contains('hidden')&&sysHistory.length===0&&q('#sys-net').children.length===0&&sysActive===false&&sysTimer===null&&sysRequest===null;
+  return o;})()`);
+ must("Systemzustand (Anzeige, Abruf, 820 px)",sysMain);
+ const sysFail=await evaluate(`(async()=>{const S=window.SYS,{q,qa,pause,until}=S,o={};const T=s=>s.split(String.fromCharCode(160)).join(' ');const hiddenErr=()=>q('#sys-error').classList.contains('hidden'),grid=()=>!q('#sys-grid').classList.contains('hidden');
+  // Anfrage hängt: kein zweiter Abruf daneben, Verlassen der Ansicht bricht sie ab und zeigt keinen Fehler
+  S.reply=()=>'hang';S.calls.length=0;q('[data-view=system]').click();await pause(300);o.noOverlap=S.calls.length===1&&hiddenErr();
+  const sig=S.calls[0];q('[data-view=dashboard]').click();await pause(300);o.abortLeave=sig.aborted===true&&S.calls.length===1&&hiddenErr();
+  // verborgener Tab bricht die laufende Anfrage ab, Rückkehr ruft sofort neu ab
+  S.calls.length=0;q('[data-view=system]').click();await pause(100);const sig2=S.calls[0];S.hid=true;document.dispatchEvent(new Event('visibilitychange'));await pause(100);o.abortHidden=sig2.aborted===true&&hiddenErr();
+  S.hid=false;S.reply=n=>S.mk(n);document.dispatchEvent(new Event('visibilitychange'));await until(grid);o.afterHidden=grid();
+  // Zeitgrenze: sichtbarer Hinweis (role=alert), Wiederholung mit längerer Pause, danach wieder Daten
+  q('[data-view=dashboard]').click();S.reply=()=>'hang';S.calls.length=0;S.delays.length=0;q('[data-view=system]').click();
+  await until(()=>!hiddenErr());
+  o.timeout=q('#sys-error').getAttribute('role')==='alert'&&q('#sys-error').textContent.includes('Zeitüberschreitung')&&q('#sys-error').textContent.includes('Neuer Versuch')&&T(q('#sys-banner').textContent).includes('Noch keine Daten')&&S.delays.includes(8000)&&!grid();
+  S.reply=n=>S.mk(n);await until(()=>grid()&&hiddenErr());o.recovered=grid()&&hiddenErr()&&S.delays.includes(10000);
+  // Serverfehler bei vorhandenen Daten: Daten bleiben sichtbar und gelten als veraltet; Pausen 10, 20, 30 s (Obergrenze), Erholung räumt den Hinweis ab
+  S.reply=()=>new Error('Testfehler');S.calls.length=0;S.delays.length=0;await until(()=>S.calls.length>=4);
+  o.errShown=!hiddenErr()&&q('#sys-error').textContent.includes('Testfehler')&&grid()&&q('#sys-stand').textContent.includes('Veraltet');
+  o.backoff=[10000,20000,30000].every(x=>S.delays.includes(x))&&!S.delays.includes(40000);
+  S.reply=n=>S.mk(n);await until(()=>hiddenErr()&&!q('#sys-stand').textContent.includes('Veraltet'));o.errRecovered=hiddenErr()&&q('#sys-stand').textContent.startsWith('Stand:');
+  // 401: Hinweis, kein weiterer Abruf
+  q('[data-view=dashboard]').click();S.reply=()=>Object.assign(new Error('Nicht angemeldet'),{status:401});S.calls.length=0;q('[data-view=system]').click();
+  await until(()=>!hiddenErr());const k1=S.calls.length;await pause(500);o.unauth=q('#sys-error').textContent.includes('Bitte erneut anmelden')&&S.calls.length===k1;
+  // 403: Ansicht wird verlassen, Hinweis in der Statuszeile, kein weiterer Abruf
+  q('[data-view=dashboard]').click();S.reply=()=>Object.assign(new Error('Keine Berechtigung'),{status:403});S.calls.length=0;q('[data-view=system]').click();
+  await until(()=>currentView==='dashboard');const st=q('#status').textContent,k2=S.calls.length;await pause(400);
+  o.forbidden=st.includes('Administratoren')&&S.calls.length===k2&&!q('#dashboard').classList.contains('hidden')&&q('#system').classList.contains('hidden')&&sysActive===false;
+  return o;})()`);
+ must("Systemzustand (Fehler, Pause, Abbruch)",sysFail);
+ await rpc("Emulation.setDeviceMetricsOverride",{width:390,height:800,deviceScaleFactor:1,mobile:true});
+ const sysNarrow=await evaluate(`(async()=>{const S=window.SYS,{q,qa,pause,until}=S,o={};const T=s=>s.split(String.fromCharCode(160)).join(' ');const grid=()=>!q('#sys-grid').classList.contains('hidden');
+  const r=s=>q(s).getBoundingClientRect(),fits=()=>document.documentElement.scrollWidth<=innerWidth+1,panelsOk=()=>qa('#sys-grid .panel').every(p=>p.getBoundingClientRect().right<=innerWidth+1&&p.scrollWidth<=p.clientWidth+1);
+  S.reply=n=>S.mk(n);q('[data-view=system]').click();await until(grid);await pause(100);
+  o.oneCol=new Set(qa('#sys-grid .panel').map(p=>Math.round(p.getBoundingClientRect().left))).size===1&&qa('#sys-grid .panel').every(p=>p.getBoundingClientRect().width>=innerWidth-60);
+  o.fit390=innerWidth===390&&fits()&&panelsOk();o.targets=['#sys-refresh','.sys-details summary'].every(s=>r(s).height>=43.5);
+  const long='W'.repeat(120);
+  S.reply=n=>S.mk(n,{dienste:{[long]:'active',nginx:'failed'},agenten:{verbunden:1,getrennt:0,gesperrt:0,gesamt:1,versionen:{[long]:1},letzte_meldung_vor_s:1},version:{server:long,python:'3',sqlite:'3',system:long,kernel:long,architektur:'x',laufzeit_s:5}});
+  await until(()=>q('#sys-svc').textContent.includes(long));await pause(100);o.longNames=q('#sys-info').textContent.includes(long)&&fits()&&panelsOk();
+  const nul={cpu:{percent:null,cores:null,load:null},arbeitsspeicher:{total:null,available:null,used:null,percent:null,swap_total:null,swap_used:null},prozess:{rss:null,threads:null,open_files:null},speicherplatz:{data:null,root:null,database:{file:null,wal:null,uploads:null}},netzwerk:{rx_bytes:null,tx_bytes:null,rx_rate:null,tx_rate:null,interfaces:[]},
+   agenten:{verbunden:0,getrennt:0,gesperrt:0,gesamt:0,versionen:{},letzte_meldung_vor_s:null},auftraege:{offen:{pending:0,delivered:0,running:0},offen_gesamt:0,aeltester_offener_s:null,letzte_stunde:{},agent_updates_offen:0},dienste:{schullinux:'unbekannt',nginx:'unbekannt'},version:{server:'0.15.0',python:null,sqlite:null,system:null,kernel:null,architektur:null,laufzeit_s:null}};
+  S.reply=n=>S.mk(n,nul);await until(()=>q('#sys-banner h2').textContent==='Zustand nicht prüfbar');
+  o.nulls=T(q('#sys-res .sys-num').textContent)==='–'&&!/0,0|NaN|undefined|null/.test(q('#system').textContent)&&q('#sys-disk').textContent.includes('keinen Wert')&&q('#sys-agents').textContent.includes('Noch kein Agent')&&q('#sys-jobs').textContent.includes('keine offenen Aufträge')&&q('#sys-ifaces-body').textContent.includes('Keine Netzwerkschnittstellen')&&fits()&&panelsOk();
+  return o;})()`);
+ must("Systemzustand (390 px, Unbekanntes, lange Namen)",sysNarrow);
+ await rpc("Emulation.setDeviceMetricsOverride",{width:1180,height:820,deviceScaleFactor:1,mobile:true});
+ const sysWide=await evaluate(`(async()=>{const S=window.SYS,{q,qa,pause,until}=S,o={};const r=s=>q(s).getBoundingClientRect();
+  S.reply=n=>S.mk(n);q('[data-view=system]').click();await until(()=>q('#sys-banner h2').textContent==='Aufmerksamkeit nötig');await pause(100);
+  o.rows=Math.abs(r('.sys-res').top-r('.sys-svc').top)<2&&r('.sys-res').width>r('.sys-svc').width*1.8&&Math.abs(r('.sys-agents').top-r('.sys-live').top)<2&&r('.sys-info').width>r('.sys-agents').width*2.5;
+  o.fit=innerWidth===1180&&document.documentElement.scrollWidth<=innerWidth+1&&qa('#sys-grid .panel').every(p=>p.scrollWidth<=p.clientWidth+1);
+  q('[data-view=dashboard]').click();
+  window.setTimeout=S.realSet;api=S.real;delete document.hidden;o.csp=S.viol.length===0;
+  return o;})()`);
+ must("Systemzustand (1180 px, CSP)",sysWide);
+ await rpc("Emulation.setDeviceMetricsOverride",{width:390,height:800,deviceScaleFactor:1,mobile:true});
  const jobSetup=await evaluate(`(async()=>{const q=s=>document.querySelector(s);
   const defaults=JOBS.interval===1500&&JOBS.limit===60000;JOBS.interval=40;JOBS.limit=60000;
   const J=window.J={q,pause:ms=>new Promise(r=>setTimeout(r,ms)),posts:[],cancels:[],gets:[],waiters:[],puts:[],examList:[],catalog:[],hid:false,hold:null,actionReply:null,jobsReply:null,
@@ -769,6 +884,27 @@ try {
  await check("Abmelden",`reset();await until(()=>live().length===4);const mark=T.log.length;const rj=resetJobs;let resets=0;resetJobs=()=>{resets++;rj()};q('#logout').click();await pause(1500);
   const after=T.log.slice(mark).map(x=>x[0]).join()==='delete,delete,delete,delete,logout';
   return {after,none:T.active.size===0&&!q('video[aria-label^="Live-Bild von"]'),jobsReset:resets===1&&jobView===null&&userRole===''};`);
+ // 0.15: Systemzustand gegen den echten Server nach dem Abmelden: Der Administrator verlässt die Ansicht beim Abmelden (Abruf beendet, Werte entfernt),
+ // die Lehrkraft sieht den Navigationspunkt nicht, die API verweigert sie, und ein erzwungener Aufruf der Ansicht führt zurück zur Übersicht.
+ await rpc("Page.navigate",{url:base+"/"});
+ for(let i=0;i<100;i++){const ready=(await evaluate("document.readyState==='complete'&&!!document.querySelector('#login-form')&&typeof showSystem==='function'")).result?.result?.value===true;if(ready)break;await sleep(100)}
+ const loginAs=(user,password)=>evaluate(`(async()=>{const f=document.querySelector('#login-form');f.elements.username.value=${JSON.stringify(user)};f.elements.password.value=${JSON.stringify(password)};f.requestSubmit();for(let i=0;i<60&&document.querySelector('#dashboard-view').classList.contains('hidden');i++)await new Promise(r=>setTimeout(r,100));return !document.querySelector('#dashboard-view').classList.contains('hidden');})()`);
+ const adminIn=(await loginAs("admin","SicheresTestpasswort!")).result?.result?.value===true;
+ const sysLogout=await evaluate(`(async()=>{const q=s=>document.querySelector(s),pause=ms=>new Promise(r=>setTimeout(r,ms)),until=async(f,ms=8000)=>{for(let i=0;i<ms/25&&!f();i++)await pause(25);return !!f()};const o={};
+  q('[data-view=system]').click();o.shown=await until(()=>!q('#sys-grid').classList.contains('hidden'))&&currentView==='system'&&sysActive;
+  q('#logout').click();o.loggedOut=await until(()=>!q('#login-view').classList.contains('hidden'));
+  o.stopped=sysActive===false&&sysTimer===null&&sysRequest===null&&sysData===null&&sysHistory.length===0&&currentView!=='system'&&q('#system').classList.contains('hidden')&&q('#sys-grid').classList.contains('hidden')&&q('#sys-res').children.length===0;
+  return o;})()`);
+ must("Systemzustand (Abmelden)",{result:{exceptionDetails:sysLogout.result?.exceptionDetails,result:{value:{adminIn,...(sysLogout.result?.result?.value||{})}}}});
+ const teacherIn=(await loginAs("lehrerin","LehrkraftPasswort123")).result?.result?.value===true;
+ const sysTeacher=await evaluate(`(async()=>{const q=s=>document.querySelector(s),qa=s=>[...document.querySelectorAll(s)],pause=ms=>new Promise(r=>setTimeout(r,ms)),until=async(f,ms=8000)=>{for(let i=0;i<ms/25&&!f();i++)await pause(25);return !!f()};const o={};
+  const hiddenNav=s=>{const n=q(s);return n.classList.contains('hidden')&&n.getClientRects().length===0};
+  o.role=userRole==='lehrkraft';o.nav=hiddenNav('[data-view=system]')&&hiddenNav('[data-view=maintenance]')&&qa('.nav').filter(n=>n.getClientRects().length).every(n=>!n.classList.contains('admin'));
+  o.api=(await fetch('/api/system',{headers:{'X-CSRF-Token':csrf}})).status===403;
+  switchView('system');o.back=await until(()=>currentView==='dashboard');await pause(300);
+  o.clean=sysActive===false&&q('#system').classList.contains('hidden')&&q('#sys-grid').classList.contains('hidden')&&!qa('.nav.active').some(n=>n.dataset.view==='system');
+  return o;})()`);
+ must("Systemzustand (Lehrkraft)",{result:{exceptionDetails:sysTeacher.result?.exceptionDetails,result:{value:{teacherIn,...(sysTeacher.result?.result?.value||{})}}}});
  if(thrown.length)throw Error("Unbehandelte Ausnahmen: "+JSON.stringify(thrown));
  ws.close(); finished=true; console.log("Echter Browser-Test erfolgreich.");
 } catch(e) { console.error("Browser-Test fehlgeschlagen: "+(e?.message||e)); await diagnose(String(e?.message||e)); process.exitCode=1; } finally { finished=true; clearTimeout(watchdog); await stopChrome(); }

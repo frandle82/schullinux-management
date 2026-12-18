@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
-import agent_server, agent_update, onboarding
+import agent_server, agent_update, onboarding, sysmon
 
 VERSION="0.14.2"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
@@ -59,15 +59,50 @@ EXAM_STARTING,EXAM_ENDING=set(),set()
 # Länger Überfälliges (z. B. nach Serverausfall) bleibt liegen, damit keine Geräte späterer Stunden gesperrt werden.
 EXAM_AUTO_GRACE,EXAM_AUTO_LATEST,EXAM_AUTO_FAILED=75,15*60,set()
 def now(): return datetime.now(timezone.utc).isoformat()
+SYNCHRONOUS=os.getenv("SCHULLINUX_SQLITE_SYNCHRONOUS","FULL").upper() if os.getenv("SCHULLINUX_SQLITE_SYNCHRONOUS","FULL").upper() in ("FULL","NORMAL") else "FULL"
 class Connection(sqlite3.Connection):
  """Der with-Block beendet auch die Verbindung; sonst sammeln sich mit vielen Agenten offene Dateien bis zum Systemlimit."""
  def __exit__(self,*error):
   try: return super().__exit__(*error)
   finally: self.close()
+class SharedPool:
+ """Ein dauerhaft begrenzter Thread-Pool statt eines neuen je Anfrage: weniger Thread-Aufbau, feste Obergrenze für gleichzeitige
+ Netz-, SSH- und Dateivorgänge (Speicher auf 4-GB-Servern). Als Kontext verwendbar wie der bisherige Aufruf, wartet aber nicht auf fremde Aufgaben."""
+ def __init__(self,workers,prefix):self.workers=workers;self.executor=ThreadPoolExecutor(max_workers=workers,thread_name_prefix=prefix)
+ def __enter__(self):return self.executor
+ def __exit__(self,*error):return False
+POOL_ACT,POOL_PROBE,POOL_FILES=SharedPool(16,"sl-aktion"),SharedPool(8,"sl-pruefung"),SharedPool(8,"sl-dateien")
+# Getrennt, damit Sperren und Nachrichten (POOL_ACT) nie hinter Statusabfragen oder Bildarchiven (POOL_PROBE) und diese nie hinter Übertragungen (POOL_FILES) warten.
+class Busy(Exception):
+ """Alle Übertragungsplätze belegt (Antwort 429); Unterrichtsaktionen haben eigene Plätze und warten nie darauf."""
+TRANSFER_LANES=4
+EXAM_LANE_WAIT=120  # Prüfungsende wartet auf einen freien Übertragungsplatz, statt das Einsammeln zu verlieren (die Prüfung ist dann längst beendet)
+TRANSFER_SLOTS=threading.BoundedSemaphore(TRANSFER_LANES)
+LANE_WAIT=threading.local()  # seconds: wie lange dieser Thread auf einen Übertragungsplatz warten darf (Prüfungsende)
+@contextmanager
+def transfer_lane(kind,wait=None):
+ """Uploads, ZIP-Erstellung und Verteilung teilen sich höchstens TRANSFER_LANES gleichzeitige Plätze, damit große Übertragungen
+ nicht alle MAX_REQUESTS Anfrageplätze belegen und Sperren, Nachrichten oder Livebild blockieren (docs/PERFORMANCE_OPTIMIZATION.md)."""
+ wait=getattr(LANE_WAIT,"seconds",0) if wait is None else wait
+ if not TRANSFER_SLOTS.acquire(timeout=wait) if wait else not TRANSFER_SLOTS.acquire(blocking=False):raise Busy(f"Es laufen bereits {TRANSFER_LANES} Dateiübertragungen. Bitte in einigen Sekunden erneut versuchen.")
+ try:
+  with sysmon.activity(kind):yield
+ finally:TRANSFER_SLOTS.release()
 def con():
- c=sqlite3.connect(DB,timeout=15,factory=Connection); c.row_factory=sqlite3.Row; c.execute("PRAGMA foreign_keys=ON"); return c
+ c=sqlite3.connect(DB,timeout=15,factory=Connection); c.row_factory=sqlite3.Row; c.execute("PRAGMA foreign_keys=ON")
+ if SYNCHRONOUS!="FULL":c.execute("PRAGMA synchronous="+SYNCHRONOUS)
+ return c
+def enable_wal():
+ """Write-Ahead-Log: Leser blockieren den Schreiber nicht, Schreibvorgänge brauchen weniger Datenträgerzugriffe.
+ Bleibt dauerhaft in der Datenbankdatei; ältere Versionen öffnen sie unverändert (docs/PERFORMANCE_OPTIMIZATION.md).
+ Standard bleibt synchronous=FULL (jede bestätigte Transaktion ist dauerhaft; wichtig, damit eine zugestellte Auftrags-ID nach einem Stromausfall nicht erneut zugestellt wird).
+ SCHULLINUX_SQLITE_SYNCHRONOUS=NORMAL ist im WAL-Modus gegen Beschädigung sicher, kann aber die zuletzt bestätigten Transaktionen kosten (nur nach Prüfung auf der Zielhardware, docs/PERFORMANCE_OPTIMIZATION.md)."""
+ try:
+  with con() as c: return c.execute("PRAGMA journal_mode=WAL").fetchone()[0]
+ except sqlite3.Error: LOG.warning("WAL nicht aktivierbar; Datenbank bleibt im bisherigen Modus"); return "unbekannt"
 def init_db():
  DATA.mkdir(parents=True,exist_ok=True)
+ enable_wal()
  with con() as c:
   migrate(c)
   agent_server.recover(c)
@@ -312,7 +347,7 @@ def agent_images(u,devices,width,fmt,timeout=25):
    for x in targets:
     try:jobs[agent_server.create_job(c,u["username"],batch,x["id"],"screenshot",{"width":width,"format":fmt})]=x["id"]
     except agent_server.JobRefused as e:out[x["id"]]=str(e)
-  agent_server.notify()
+  agent_server.notify([x["id"] for x in targets])
  deadline=time.monotonic()+timeout;pending=dict(jobs)
  while pending:
   for job in list(pending):
@@ -343,14 +378,14 @@ def device_action(u,devices,act,d):
    for x in targets:
     try:items[x["id"]]={"id":x["id"],"ok":None,"via":"agent","job":agent_server.create_job(c,u["username"],batch,x["id"],JOB_MAP[act],params),"status":"pending"}
     except agent_server.JobRefused as e:items[x["id"]]={"id":x["id"],"ok":False,"via":"agent","status":"rejected","code":e.code,"error":str(e)}
-  agent_server.notify()
+  agent_server.notify([x["id"] for x in targets])
  if mode=="agent-only":items.update({x["id"]:rejected(x,"agent-unsupported","Der Agent dieses Geräts ist nicht verbunden oder unterstützt diese Aktion nicht") for x in others})
  elif others:
   items.update({r["id"]:{**r,"via":"veyon"} for r in run_parallel(others,lambda x:[(FEATURES[act][0],True,{"text":d["text"]} if act=="nachricht" else {})])})
  return [items[x["id"]] for x in devices]
 def run_parallel(devices,calls_for):
  results=[]
- with ThreadPoolExecutor(max_workers=16) as pool:
+ with POOL_ACT as pool:
   futures={pool.submit(veyon_features,x["host"],calls_for(x)):x for x in devices}
   for future in as_completed(futures):
    x=futures[future]
@@ -472,10 +507,10 @@ def save_upload(env):
  if length<1 or length>MAX_UPLOAD:raise ValueError("Dateigröße ungültig")
  filename=safe_filename(env.get("HTTP_X_FILENAME","")); directory=DATA/"uploads";directory.mkdir(mode=0o700,parents=True,exist_ok=True)
  target=directory/f"{uuid.uuid4().hex}-{filename}";remaining=length
- with target.open("xb") as out:
+ with transfer_lane("upload"),target.open("xb") as out:
   while remaining:
    chunk=env["wsgi.input"].read(min(65536,remaining))
-   if not chunk:raise ValueError("Unvollständiger Upload")
+   if not chunk:target.unlink(missing_ok=True);raise ValueError("Unvollständiger Upload")
    out.write(chunk);remaining-=len(chunk)
  os.chmod(target,0o600);return user,target,filename
 def device_ids(value):
@@ -500,10 +535,12 @@ def forget_device(c,device_id):
   ids=json.loads(value)
   if device_id in ids:c.execute("UPDATE device_selection SET device_ids=? WHERE user_id=?",(json.dumps([x for x in ids if x!=device_id]),user_id))
 def collect_archive(user,devices):
+ with transfer_lane("zip"):return _collect_archive(user,devices)
+def _collect_archive(user,devices):
  job=uuid.uuid4().hex; work=DATA/"collections"/job;work.mkdir(mode=0o700,parents=True,exist_ok=False);results=[];received={}
  archive=DATA/"collections"/f"{job}.zip"; partial=DATA/"collections"/f"{job}.zip.part"
  try:
-  with ThreadPoolExecutor(max_workers=4) as pool:
+  with POOL_FILES as pool:
    futures={pool.submit(collect_from_device,x,work):x for x in devices}
    for future in as_completed(futures):
     device=futures[future];entry={"id":device["id"],"name":device["name"],"ok":False,"files":[],"skipped":[]};results.append(entry)
@@ -523,10 +560,12 @@ def collect_archive(user,devices):
  with con() as c:c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)",(job,now(),user["username"],"collect","abgaben.zip","completed",json.dumps(results)))
  return job,results
 def distribute_files(devices,files):
+ with transfer_lane("verteilen"):return _distribute_files(devices,files)
+def _distribute_files(devices,files):
  results=[]
  def one(x):
   for f in files:transfer_to_device(x["host"],f)
- with ThreadPoolExecutor(max_workers=4) as pool:
+ with POOL_FILES as pool:
   futures={pool.submit(one,x):x for x in devices}
   for future in as_completed(futures):
    x=futures[future]
@@ -620,7 +659,7 @@ def internet_apply(devices,action):
    return {"id":x["id"],"name":x["name"],"ok":bool(r.get("ok")),"blocked":r.get("blocked"),"filter_running":r.get("filter_running"),"error":internet_error(str(r.get("error",""))[:300])}
   except Exception as e:
    LOG.warning("Internetsperre %s auf %s fehlgeschlagen: %s",action,x["host"],e);return {"id":x["id"],"name":x["name"],"ok":False,"error":str(e)}
- with ThreadPoolExecutor(max_workers=16) as pool:return list(pool.map(one,devices))
+ with POOL_ACT as pool:return list(pool.map(one,devices))
 INTERNET_WAIT=10
 LIVE_WAIT=17  # über der Frist des Agenten (15 s), unter agent_server.LIVE_ANSWER
 # Jeder wartende Start belegt einen der MAX_REQUESTS Plätze; Vorschauen dürfen die Oberfläche nicht lahmlegen.
@@ -695,7 +734,7 @@ def maint_one(run_id,host,action):
  except Exception as e:
   LOG.warning("Wartung %s auf %s fehlgeschlagen: %s",action,host,e);maint_finish(run_id,"error",{"ok":False,"error":str(e)})
 def maint_batch(jobs):
- with ThreadPoolExecutor(max_workers=4) as pool:
+ with ThreadPoolExecutor(max_workers=4) as pool:  # je Lauf eigene Plätze: ein langes Upgrade darf kurze Aktionen anderer Räume nicht aufhalten
   for job in jobs:pool.submit(maint_one,*job)
 def maint_state():
  with con() as c:
@@ -705,14 +744,24 @@ def maint_state():
    runs.setdefault(r["device_id"],{})[r["action"]]={"status":r["status"],"username":r["username"],"started_at":r["started_at"],"finished_at":r["finished_at"],"result":json.loads(r["result"])}
  for d in devices:d["runs"]=runs.get(d["id"],{})
  return devices
-def download(start,path,filename):
- start("200 OK",[("Content-Type","application/zip"),("Content-Length",str(path.stat().st_size)), ("Content-Disposition",f'attachment; filename="{filename}"'),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff")]); return FileWrapper(path.open("rb"),65536)
+def download(start,path,filename,env=None):
+ """Archiv ausliefern. Ist SCHULLINUX_NGINX_ACCEL=1 gesetzt (Umgebung des Dienstes, nicht vom Client beeinflussbar) und der interne Ort
+ /_protected/collections/ in Nginx eingerichtet (docs/PERFORMANCE_OPTIMIZATION.md, optional), liefert Nginx die Datei aus und der
+ Anfrageplatz ist sofort wieder frei. Ohne diese Einrichtung (alle bestehenden Installationen) gilt der bisherige Weg;
+ die Berechtigung prüft immer zuvor der Server."""
+ headers=[("Content-Type","application/zip"),("Content-Disposition",f'attachment; filename="{filename}"'),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff")]
+ if os.getenv("SCHULLINUX_NGINX_ACCEL")=="1" and path.parent==(DATA/"collections").resolve() and re.fullmatch(r"[0-9a-f]{32}\.zip",path.name):
+  start("200 OK",headers+[("X-Accel-Redirect","/_protected/collections/"+path.name)]);return [b""]
+ start("200 OK",headers+[("Content-Length",str(path.stat().st_size))]); return FileWrapper(path.open("rb"),65536)
 def finish_exam(u,d,row,auto=False):
  ids=json.loads(row["devices"]);devices=selected_devices(ids);end={}
  if devices:
   end["message_results"]=device_action(u,devices,"nachricht",{"text":f"Die Prüfung „{row['title']}“ ist beendet."})
   if d.get("collect"):
-   job,collected=collect_archive(u,devices);end["collection"]={"id":job,"download":f"/api/files/collections/{job}.zip","results":collected}
+   LANE_WAIT.seconds=EXAM_LANE_WAIT
+   try:job,collected=collect_archive(u,devices)
+   finally:LANE_WAIT.seconds=0
+   end["collection"]={"id":job,"download":f"/api/files/collections/{job}.zip","results":collected}
   if d.get("lock"):end["lock_results"]=device_action(u,devices,"sperren",{"text":f"Die Prüfung „{row['title']}“ ist beendet."})
  if auto:end["auto"]=True
  results=json.loads(row["results"]);results["end"]=end
@@ -895,9 +944,9 @@ def run_action(u,d):
     try:job=agent_server.create_job(c,u["username"],batch,x["id"],name_,params);items[x["id"]]={"id":x["id"],"ok":None,"via":"agent","job":job,"status":"pending"};created+=1
     except agent_server.JobRefused as e:items[x["id"]]={"id":x["id"],"ok":False,"via":"agent","status":"rejected","code":e.code,"error":str(e)}
   if not created:batch=None
-  else:agent_server.notify()
+  else:agent_server.notify([x["id"] for x in targets])
  if fallback:
-  with ThreadPoolExecutor(max_workers=16) as pool:items.update({r["id"]:r for r in pool.map(lambda x:veyon_item(x,act,d),fallback)})
+  with POOL_ACT as pool:items.update({r["id"]:r for r in pool.map(lambda x:veyon_item(x,act,d),fallback)})
  results=[items[x["id"]] for x in devices]
  audit(u,act,ids,results);return "200 OK",{"batch":batch,"results":results}
 def public_key_of(cfg_path):
@@ -1187,9 +1236,16 @@ def resolve_update_targets(c,d):
   if not ids:raise ValueError("Der Raum enthält keine aktiven Geräte")
   return ids
  return device_ids(d.get("device_ids"))
+def system_services():
+ """Zusätzlich zu schullinux und nginx: der Veyon-Dienst nur dort, wo die Betriebsart ihn noch braucht."""
+ with con() as c:mode=agent_server.control_mode(c)
+ return () if mode=="agent-only" else ("veyon",)
 def api(env,start):
  path=env["PATH_INFO"]; method=env["REQUEST_METHOD"]
  if path=="/api/health":return respond(start,"200 OK",{"status":"ok","version":VERSION})
+ if path=="/api/system" and method=="GET":
+  protect_read(env,True)
+  return respond(start,"200 OK",sysmon.snapshot(con,agent_server,DATA,DB,VERSION,extra_services=system_services()))
  if path=="/api/login" and method=="POST":
   d=body(env); login_name=d.get("username","")
   if not isinstance(login_name,str) or not isinstance(d.get("password",""),str):raise ValueError("Anmeldedaten ungültig")
@@ -1318,7 +1374,7 @@ def api(env,start):
   try:
    captured={}
    with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_STORED) as z:
-    with ThreadPoolExecutor(max_workers=8) as pool:
+    with POOL_PROBE as pool:
      for offset in range(0,len(devices),8):
       futures={pool.submit(capture,d):d for d in devices[offset:offset+8]}
       for future in as_completed(futures):
@@ -1352,7 +1408,7 @@ def api(env,start):
    try:
     with socket.create_connection((d["host"],port),timeout=1.5):return d["id"],{"online":True,"via":"veyon"}
    except OSError as e:return d["id"],{"online":False,"via":None,"error":e.__class__.__name__}
-  with ThreadPoolExecutor(max_workers=16) as pool:
+  with POOL_PROBE as pool:
    for future in as_completed([pool.submit(check,d) for d in rest]):
     key,value=future.result();results[key]=value
   return respond(start,"200 OK",{"devices":results})
@@ -1367,7 +1423,7 @@ def api(env,start):
   devices=selected_devices(ids)
   if not devices:raise ValueError("Keine aktiven Empfänger ausgewählt")
   results=[]
-  with ThreadPoolExecutor(max_workers=4) as pool:
+  with transfer_lane("verteilen"),POOL_FILES as pool:
    futures={pool.submit(transfer_to_device,x["host"],local):x for x in devices}
    for future in as_completed(futures):
     device=futures[future]
@@ -1389,7 +1445,7 @@ def api(env,start):
   if not entry or (user["role"]!="administrator" and entry["username"]!=user["username"]): return respond(start,"404 Not Found",{"error":"Archiv nicht gefunden"})
   archive=(DATA/"collections"/f"{m.group(1)}.zip").resolve(); root=(DATA/"collections").resolve()
   if root not in archive.parents or not archive.is_file():return respond(start,"404 Not Found",{"error":"Archiv nicht gefunden"})
-  return download(start,archive,"schullinux-abgaben.zip")
+  return download(start,archive,"schullinux-abgaben.zip",env)
  d=body(env) if method in ("POST","PUT","DELETE") else {}
  if path=="/api/device-selection" and method=="PUT":
   u=protect(env);ids=d.get("device_ids")
@@ -1450,6 +1506,7 @@ def api(env,start):
   u=protect(env,True);ids=device_ids([d.get("device_id")])
   if path.endswith("revoke"):
    with con() as c:n=agent_server.revoke(c,ids[0])
+   agent_server.notify([ids[0]])  # nach dem Commit: die offene Meldung dieses Geräts erfährt den Widerruf sofort
    audit(u,"agent_sperren",ids,{"revoked":n})
    return respond(start,"200 OK",{"ok":True,"revoked":n})
   if not agent_server.config():raise ValueError("Die Agent-Registrierung ist nicht eingerichtet (siehe deployment/README.md)")
@@ -1472,7 +1529,7 @@ def api(env,start):
   return respond(start,"201 Created",{"ok":True})
  m=re.fullmatch(r"/api/(rooms|devices|users)/(\d+)",path)
  if m and method in ("PUT","DELETE"):
-  u=protect(env,True);kind,rid=m.group(1),int(m.group(2));detail={};revoked=None
+  u=protect(env,True);kind,rid=m.group(1),int(m.group(2));detail={};revoked=None;woke=False
   with ACCOUNT_LOCK,con() as c:
    protect(env,True)  # Rechte können sich geändert haben, während die Anfrage gewartet hat.
    if kind=="rooms":
@@ -1486,7 +1543,7 @@ def api(env,start):
       old=c.execute("SELECT mac FROM devices WHERE id=?",(rid,)).fetchone();mac=old[0] if old else None
      n=c.execute("UPDATE devices SET name=?,host=?,room_id=?,enabled=?,mac=? WHERE id=?",(name(d.get("name","")),host(d.get("host","")),room,1 if d.get("enabled",True) else 0,mac,rid)).rowcount
      # Deaktiviert: Ansichten sofort beenden und protokollieren.
-     if not d.get("enabled",True):agent_server.live_end(c,"device_id=?",(rid,));agent_server.cancel_device_jobs(c,rid,"device-disabled");agent_server.notify()
+     if not d.get("enabled",True):agent_server.live_end(c,"device_id=?",(rid,));agent_server.cancel_device_jobs(c,rid,"device-disabled");woke=True
     else:
      gone=c.execute("SELECT host FROM devices WHERE id=?",(rid,)).fetchone()
      n=c.execute("DELETE FROM devices WHERE id=?",(rid,)).rowcount
@@ -1512,6 +1569,7 @@ def api(env,start):
        if rid!=u["id"]:c.execute("DELETE FROM sessions WHERE user_id=?",(rid,));revoked=target["username"]
        detail["password_changed"]=True
    if revoked is not None:agent_server.live_end(c,"username=?",(revoked,))
+  if woke:agent_server.notify()  # erst nach dem Commit: die geweckte Meldung muss den neuen Stand lesen
   if revoked is not None:agent_server.notify()
   if not n:return respond(start,"404 Not Found",{"error":"Eintrag nicht gefunden"})
   audit(u,f"verwaltung_{kind}_{method.lower()}",[rid],detail);return respond(start,"200 OK",{"ok":True})
@@ -1727,6 +1785,7 @@ def application(env,start):
    raw=(Path(__file__).parent/"static/index.html").read_bytes();start("200 OK",[("Content-Type","text/html; charset=utf-8"),("Content-Length",str(len(raw))),("Content-Security-Policy","default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'")]);return [raw]
   return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
  except PermissionError as e:return respond(start,"403 Forbidden",{"error":str(e)})
+ except Busy as e:return respond(start,"429 Too Many Requests",{"error":str(e)},[("Retry-After","5")])
  except sqlite3.IntegrityError:return respond(start,"400 Bad Request",{"error":"Eintrag existiert bereits oder verweist auf ungültige Daten"})
  except (ValueError,sqlite3.IntegrityError,json.JSONDecodeError) as e:return respond(start,"400 Bad Request",{"error":str(e)})
  except Exception:
@@ -1742,7 +1801,8 @@ class AppServer(ThreadingMixIn,WSGIServer):
   try: super().process_request(request,client_address)
   except BaseException: self.slots.release(); raise
  def process_request_thread(self,request,client_address):
-  try: super().process_request_thread(request,client_address)
+  try:
+   with sysmon.activity("anfragen"): super().process_request_thread(request,client_address)
   finally: self.slots.release()
 class RequestHandler(WSGIRequestHandler):
  timeout=60  # Ein hängender Client darf keinen Thread dauerhaft belegen.
