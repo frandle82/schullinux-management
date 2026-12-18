@@ -437,9 +437,10 @@ def watch(connect, server_version, interval=5):
             try:
                 with connect() as c:
                     c.execute("BEGIN IMMEDIATE")
-                    if tick(c, server_version):
-                        import agent_server
-                        agent_server.notify()
+                    changed = tick(c, server_version)
+                if changed:  # erst nach dem Commit wecken: die Meldungen müssen den neuen Stand lesen
+                    import agent_server
+                    agent_server.notify()
             except Exception:  # noqa: BLE001 - die Schleife muss weiterlaufen
                 LOG.exception("Updateplanung fehlgeschlagen")
             WAKE.wait(interval)

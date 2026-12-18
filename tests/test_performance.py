@@ -57,7 +57,7 @@ class DatabaseTest(Base):
     def test_wal_is_enabled_and_survives_reconnects(self):
         with app.con() as c:
             self.assertEqual(c.execute('PRAGMA journal_mode').fetchone()[0], 'wal')
-            self.assertEqual(c.execute('PRAGMA synchronous').fetchone()[0], 1)  # NORMAL
+            self.assertEqual(c.execute('PRAGMA synchronous').fetchone()[0], 2)  # FULL: eine bestätigte Zustellung überlebt einen Stromausfall
             self.assertEqual(c.execute('PRAGMA foreign_keys').fetchone()[0], 1)
 
     def test_a_copy_with_wal_file_keeps_every_committed_row(self):
@@ -234,30 +234,70 @@ class TransferTest(Base):
             c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)", (job, 'x', 'admin', 'collect', 'abgaben.zip', 'completed', '[]'))
         return f'/api/files/collections/{job}.zip', job
 
-    def test_download_is_served_by_python_without_the_internal_redirect_header(self):
+    def test_download_is_served_by_python_by_default_even_if_a_client_sends_the_old_header(self):
         path, _ = self.archive()
-        for extra in ({}, {'HTTP_X_SCHULLINUX_ACCEL': '0'}):
+        for extra in ({}, {'HTTP_X_SCHULLINUX_ACCEL': '1'}):  # ein Client kann den Schalter nicht fälschen
             status, headers, out = self.call(path, 'GET', None, self.admin, extra)
             self.assertEqual(status, '200 OK')
             self.assertEqual(out, b'PK-test')
             self.assertNotIn('X-Accel-Redirect', headers)
 
-    def test_download_hands_over_to_nginx_only_when_nginx_announces_it_and_after_authorisation(self):
+    def test_download_hands_over_to_nginx_only_when_the_service_is_configured_and_after_authorisation(self):
         path, job = self.archive()
-        status, headers, out = self.call(path, 'GET', None, self.admin, {'HTTP_X_SCHULLINUX_ACCEL': '1'})
-        self.assertEqual(status, '200 OK')
-        self.assertEqual(headers['X-Accel-Redirect'], f'/_protected/collections/{job}.zip')
-        self.assertEqual(out, b'')
-        self.assertIn('attachment', headers['Content-Disposition'])
-        # Berechtigung wird vorher geprüft: ohne Anmeldung keine Weiterleitung, fremde Lehrkraft ebenso.
-        status, headers, _ = self.call(path, 'GET', None, {}, {'HTTP_X_SCHULLINUX_ACCEL': '1'})
-        self.assertTrue(status.startswith('403'))
-        self.assertNotIn('X-Accel-Redirect', headers)
-        self.call('/api/users', 'POST', {'username': 'lehrer', 'password': 'LehrerPasswort123', 'role': 'lehrkraft'}, self.admin)
-        teacher = self.login('lehrer', 'LehrerPasswort123')
-        status, headers, _ = self.call(path, 'GET', None, teacher, {'HTTP_X_SCHULLINUX_ACCEL': '1'})
-        self.assertTrue(status.startswith('404'))
-        self.assertNotIn('X-Accel-Redirect', headers)
+        with patch.dict(os.environ, {'SCHULLINUX_NGINX_ACCEL': '1'}):
+            status, headers, out = self.call(path, 'GET', None, self.admin)
+            self.assertEqual(status, '200 OK')
+            self.assertEqual(headers['X-Accel-Redirect'], f'/_protected/collections/{job}.zip')
+            self.assertEqual(out, b'')
+            self.assertIn('attachment', headers['Content-Disposition'])
+            # Berechtigung wird vorher geprüft: ohne Anmeldung keine Weiterleitung, fremde Lehrkraft ebenso.
+            status, headers, _ = self.call(path, 'GET', None, {})
+            self.assertTrue(status.startswith('403'))
+            self.assertNotIn('X-Accel-Redirect', headers)
+            self.call('/api/users', 'POST', {'username': 'lehrer', 'password': 'LehrerPasswort123', 'role': 'lehrkraft'}, self.admin)
+            teacher = self.login('lehrer', 'LehrerPasswort123')
+            status, headers, _ = self.call(path, 'GET', None, teacher)
+            self.assertTrue(status.startswith('404'))
+            self.assertNotIn('X-Accel-Redirect', headers)
+
+    def test_a_waiting_lane_gets_a_slot_once_one_is_released(self):
+        """Prüfungsende: Einsammeln wartet auf einen Übertragungsplatz, statt mit 429 verloren zu gehen."""
+        held = []
+        for _ in range(app.TRANSFER_LANES):
+            lane = app.transfer_lane('upload')
+            lane.__enter__()
+            held.append(lane)
+        threading.Timer(0.3, lambda: held.pop().__exit__(None, None, None)).start()
+        started = time.monotonic()
+        with app.transfer_lane('zip', wait=5):
+            self.assertGreater(time.monotonic() - started, 0.2)
+        held.append(app.transfer_lane('upload'))
+        held[-1].__enter__()
+        with self.assertRaises(app.Busy):
+            with app.transfer_lane('zip', wait=0.2):
+                pass
+        for lane in held:
+            lane.__exit__(None, None, None)
+
+    def test_exam_end_waits_for_a_lane_but_other_requests_do_not(self):
+        seen = []
+        with patch.object(app, 'collect_archive', lambda user, devices: seen.append(getattr(app.LANE_WAIT, 'seconds', 0)) or ('j' * 32, [])), \
+                patch.object(app, 'selected_devices', lambda ids: [{'id': 1, 'name': 'A', 'host': 'a'}]), \
+                patch.object(app, 'device_action', lambda *a, **k: []):
+            with app.con() as c:
+                c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices) VALUES('e1','T','admin','running',1,2,'[1]')")
+                row = c.execute("SELECT * FROM exams WHERE id='e1'").fetchone()
+            app.finish_exam({'username': 'admin'}, {'collect': True}, row)
+        self.assertEqual(seen, [app.EXAM_LANE_WAIT])
+        self.assertEqual(getattr(app.LANE_WAIT, 'seconds', 0), 0, 'die Wartezeit gilt nur für den Prüfungsabschluss')
+        held = [app.transfer_lane('upload') for _ in range(app.TRANSFER_LANES)]
+        for lane in held:
+            lane.__enter__()
+        with self.assertRaises(app.Busy):  # gewöhnliche Anfrage: sofort abgewiesen
+            with app.transfer_lane('upload'):
+                pass
+        for lane in held:
+            lane.__exit__(None, None, None)
 
 
 if __name__ == '__main__':

@@ -10,7 +10,7 @@ Ohne `/etc/schullinux/agent.json` ist alles abgeschaltet.
 {"enabled": true, "bind": "0.0.0.0", "port": 8444, "server_names": ["10.1.1.26"]}
 ```
 
-Änderungen an `agent.json` gelten erst nach `systemctl restart schullinux`. Der Empfang erlaubt 64 Verbindungen, höchstens 4 je Adresse, jeweils 15 Sekunden. Jeder Agent hält fast ständig eine Verbindung offen: mehr als etwa 250 Geräte passen nicht, und hinter NAT (alle Clients mit derselben Adresse) kämen nur 4 durch. Last mit vielen Geräten ist nicht erprobt.
+Änderungen an `agent.json` gelten erst nach `systemctl restart schullinux`. Der Empfang erlaubt standardmäßig 256 Verbindungen (`max_connections`, 8–4000) und höchstens 4 je Adresse (`per_address`, 1–1000), jeweils 15 Sekunden bis zur geprüften Meldung. Ab 0.15.0 wählt `"engine": "async"` den asynchronen Server (`agent_async.py`, Python 3.11 oder neuer; Standard `"threads"`); Protokoll, Pfade, Statuscodes und Zertifikate sind in beiden Engines gleich (docs/PERFORMANCE_OPTIMIZATION.md). Eine Meldung weckt die Auftragszustellung ereignisgesteuert; zeitgesteuerte Änderungen erfasst eine Abfrage alle 5 Sekunden. Jeder Agent hält fast ständig eine Verbindung offen: mehr als etwa 250 Geräte passen nicht, und hinter NAT (alle Clients mit derselben Adresse) kämen nur 4 durch. Last mit vielen Geräten ist nicht erprobt.
 
 `server_names` sind die Adressen, unter denen Clients den Server erreichen (IP oder Name); die erste geht an neue Clients.
 

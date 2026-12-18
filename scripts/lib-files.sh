@@ -24,6 +24,7 @@ sl_check_release() {
  for f in "${SL_CLIENT_SCRIPTS[@]}" "${SL_CLIENT_DATA[@]}"; do [[ -f client/$f ]] || { echo "Release unvollständig: client/$f fehlt" >&2; return 1; }; done
  for f in "${SL_STATIC_REQUIRED[@]}"; do [[ -f static/$f ]] || { echo "Release unvollständig: static/$f fehlt" >&2; return 1; }; done
  for g in "${SL_RELEASE_GLOBS[@]}"; do compgen -G "$g" >/dev/null || { echo "Release unvollständig: $g fehlt" >&2; return 1; }; done
+ for f in "${SL_PY_MODULES[@]}" "${SL_CODE_FILES[@]}"; do [[ ! -L $f ]] || { echo "Release enthält Symlinks ($f); Abbruch" >&2; return 1; }; done
  # Der Installer läuft als root: Verknüpfungen im Release würden beim Kopieren aufgelöst oder unverändert mitgenommen.
  if [[ -n $(find static client deployment systemd scripts nginx agent-packages -type l -print -quit 2>/dev/null) ]]; then echo 'Release enthält Symlinks; Abbruch' >&2; return 1; fi
  if ! compgen -G 'agent-packages/client/schullinux-client_*_all.deb' >/dev/null; then echo 'Hinweis: agent-packages/client/ enthält kein Client-Paket (.deb); die Geräteregistrierung meldet dies, bis es bereitgestellt ist.' >&2; fi
@@ -55,6 +56,8 @@ sl_install_release() {
  [[ ! -d $src/agent-packages ]] || cp -a "$src/agent-packages/." "$dest/agent-packages/"
  # Der Dienst läuft als eigener Benutzer und muss alles lesen, aber nichts ändern können (auch bei restriktiver umask des Aufrufers).
  chmod -R u+rwX,go+rX,go-w "$dest/static" "$dest/agent-packages"
+ # cp -a übernimmt den Eigentümer der Quelle: gehört das Release einem anderen Konto, dürfte dieses sonst die ausgelieferten Skripte ändern.
+ [[ $EUID != 0 ]] || chown -R root:root "$dest"
 }
 
 # Systemd-Unit ($2) und Updater-Launcher ($3) aus dem Release ($1) installieren.

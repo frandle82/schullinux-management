@@ -94,9 +94,9 @@ class AsyncServer:
             self.total += 1
             self.active[address] = self.active.get(address, 0) + 1
             conn.setblocking(False)
-            asyncio.ensure_future(self.connection(conn, address))
+            asyncio.ensure_future(self.connection(conn, address, loop.time()))
 
-    async def connection(self, conn, address):
+    async def connection(self, conn, address, accepted):
         transport = None
         try:
             loop = asyncio.get_running_loop()
@@ -104,8 +104,8 @@ class AsyncServer:
             protocol = asyncio.StreamReaderProtocol(reader)
             transport, _ = await loop.connect_accepted_socket(lambda: protocol, conn, ssl=self.context, ssl_handshake_timeout=core.DEADLINE)
             writer = asyncio.StreamWriter(transport, protocol, reader, loop)
-            await self.serve(reader, writer, address)
-        except (asyncio.CancelledError, ConnectionError, ssl.SSLError, OSError, asyncio.TimeoutError, TimeoutError) as error:
+            await self.serve(reader, writer, address, max(1.0, core.DEADLINE - (loop.time() - accepted)))
+        except (asyncio.CancelledError, ConnectionError, ssl.SSLError, OSError, asyncio.TimeoutError, TimeoutError, asyncio.IncompleteReadError) as error:
             LOG.info("Agent-Verbindung von %s abgebrochen: %s", address, error.__class__.__name__)
         except Exception:  # noqa: BLE001 - eine fehlerhafte Verbindung darf den Server nie beenden
             LOG.exception("Agent-Verbindung von %s: unerwarteter Fehler", address)
@@ -136,7 +136,10 @@ class AsyncServer:
 
     def _hook(self, devices):
         if self.loop and self.loop.is_running():
-            self.loop.call_soon_threadsafe(self._wake, None if devices is None else list(devices))
+            try:
+                self.loop.call_soon_threadsafe(self._wake, None if devices is None else list(devices))
+            except RuntimeError:  # Schleife schließt gerade (Herunterfahren): der Aufrufer darf deshalb nicht scheitern
+                pass
 
     def _wake(self, devices):
         for device, event in list(self.events.items()):
@@ -170,12 +173,15 @@ class AsyncServer:
             name, sep, value = line.partition(":")
             if not sep:
                 raise BadRequest()
-            headers[name.strip().lower()] = value.strip()
+            key = name.strip().lower()
+            if key in headers and key in ("content-length", "host"):
+                raise BadRequest()  # doppelte Längenangabe: Mehrdeutigkeit gar nicht erst zulassen
+            headers[key] = value.strip()
         if "transfer-encoding" in headers:
             raise BadRequest()
         return parts[0], parts[1], headers
 
-    async def serve(self, reader, writer, address):
+    async def serve(self, reader, writer, address, remaining):
         ssl_object = writer.get_extra_info("ssl_object")
         der = ssl_object.getpeercert(binary_form=True) if ssl_object else None
         if not der:
@@ -183,7 +189,7 @@ class AsyncServer:
         print_ = core.fingerprint(der)
         try:
             # Frist bis zur geprüften Meldung (wie bisher), danach darf die Meldung auf Aufträge warten.
-            async with asyncio.timeout(core.DEADLINE) as deadline:
+            async with asyncio.timeout(remaining) as deadline:  # Handschlag und Anfrage zusammen höchstens DEADLINE (wie der Thread-Server)
                 method, path, headers = await self.read_request(reader)
                 if method == "POST":
                     state = await self.post(reader, writer, path, headers, print_, address, deadline)
@@ -201,10 +207,8 @@ class AsyncServer:
 
     async def post(self, reader, writer, path, headers, print_, address, deadline):
         shot = SHOT_PATH.fullmatch(path)
-        try:
-            length = int(headers.get("content-length", ""))
-        except ValueError:
-            length = None
+        raw_length = headers.get("content-length", "")
+        length = int(raw_length) if raw_length.isascii() and raw_length.isdigit() else None  # int() erlaubte auch "+5" und "1_0"
         if shot:
             if length is None:
                 await self.answer(writer, 400, {"error": "Anfrage ungültig"})

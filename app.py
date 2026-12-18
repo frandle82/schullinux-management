@@ -14,7 +14,7 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
 import agent_server, agent_update, onboarding, sysmon
 
-VERSION="0.14.1"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.14.2"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 agent_server.SERVER_VERSION=VERSION
@@ -59,6 +59,7 @@ EXAM_STARTING,EXAM_ENDING=set(),set()
 # Länger Überfälliges (z. B. nach Serverausfall) bleibt liegen, damit keine Geräte späterer Stunden gesperrt werden.
 EXAM_AUTO_GRACE,EXAM_AUTO_LATEST,EXAM_AUTO_FAILED=75,15*60,set()
 def now(): return datetime.now(timezone.utc).isoformat()
+SYNCHRONOUS=os.getenv("SCHULLINUX_SQLITE_SYNCHRONOUS","FULL").upper() if os.getenv("SCHULLINUX_SQLITE_SYNCHRONOUS","FULL").upper() in ("FULL","NORMAL") else "FULL"
 class Connection(sqlite3.Connection):
  """Der with-Block beendet auch die Verbindung; sonst sammeln sich mit vielen Agenten offene Dateien bis zum Systemlimit."""
  def __exit__(self,*error):
@@ -70,25 +71,32 @@ class SharedPool:
  def __init__(self,workers,prefix):self.workers=workers;self.executor=ThreadPoolExecutor(max_workers=workers,thread_name_prefix=prefix)
  def __enter__(self):return self.executor
  def __exit__(self,*error):return False
-POOL_NET,POOL_FILES,POOL_MAINT=SharedPool(16,"sl-netz"),SharedPool(8,"sl-dateien"),SharedPool(4,"sl-wartung")
+POOL_ACT,POOL_PROBE,POOL_FILES=SharedPool(16,"sl-aktion"),SharedPool(8,"sl-pruefung"),SharedPool(8,"sl-dateien")
+# Getrennt, damit Sperren und Nachrichten (POOL_ACT) nie hinter Statusabfragen oder Bildarchiven (POOL_PROBE) und diese nie hinter Übertragungen (POOL_FILES) warten.
 class Busy(Exception):
  """Alle Übertragungsplätze belegt (Antwort 429); Unterrichtsaktionen haben eigene Plätze und warten nie darauf."""
 TRANSFER_LANES=4
+EXAM_LANE_WAIT=120  # Prüfungsende wartet auf einen freien Übertragungsplatz, statt das Einsammeln zu verlieren (die Prüfung ist dann längst beendet)
 TRANSFER_SLOTS=threading.BoundedSemaphore(TRANSFER_LANES)
+LANE_WAIT=threading.local()  # seconds: wie lange dieser Thread auf einen Übertragungsplatz warten darf (Prüfungsende)
 @contextmanager
-def transfer_lane(kind):
+def transfer_lane(kind,wait=None):
  """Uploads, ZIP-Erstellung und Verteilung teilen sich höchstens TRANSFER_LANES gleichzeitige Plätze, damit große Übertragungen
  nicht alle MAX_REQUESTS Anfrageplätze belegen und Sperren, Nachrichten oder Livebild blockieren (docs/PERFORMANCE_OPTIMIZATION.md)."""
- if not TRANSFER_SLOTS.acquire(blocking=False):raise Busy(f"Es laufen bereits {TRANSFER_LANES} Dateiübertragungen. Bitte in einigen Sekunden erneut versuchen.")
+ wait=getattr(LANE_WAIT,"seconds",0) if wait is None else wait
+ if not TRANSFER_SLOTS.acquire(timeout=wait) if wait else not TRANSFER_SLOTS.acquire(blocking=False):raise Busy(f"Es laufen bereits {TRANSFER_LANES} Dateiübertragungen. Bitte in einigen Sekunden erneut versuchen.")
  try:
   with sysmon.activity(kind):yield
  finally:TRANSFER_SLOTS.release()
 def con():
- c=sqlite3.connect(DB,timeout=15,factory=Connection); c.row_factory=sqlite3.Row; c.execute("PRAGMA foreign_keys=ON"); c.execute("PRAGMA synchronous=NORMAL"); return c
+ c=sqlite3.connect(DB,timeout=15,factory=Connection); c.row_factory=sqlite3.Row; c.execute("PRAGMA foreign_keys=ON")
+ if SYNCHRONOUS!="FULL":c.execute("PRAGMA synchronous="+SYNCHRONOUS)
+ return c
 def enable_wal():
  """Write-Ahead-Log: Leser blockieren den Schreiber nicht, Schreibvorgänge brauchen weniger Datenträgerzugriffe.
  Bleibt dauerhaft in der Datenbankdatei; ältere Versionen öffnen sie unverändert (docs/PERFORMANCE_OPTIMIZATION.md).
- synchronous=NORMAL ist im WAL-Modus gegen Beschädigung sicher; ein Stromausfall kann nur die letzten Transaktionen kosten."""
+ Standard bleibt synchronous=FULL (jede bestätigte Transaktion ist dauerhaft; wichtig, damit eine zugestellte Auftrags-ID nach einem Stromausfall nicht erneut zugestellt wird).
+ SCHULLINUX_SQLITE_SYNCHRONOUS=NORMAL ist im WAL-Modus gegen Beschädigung sicher, kann aber die zuletzt bestätigten Transaktionen kosten (nur nach Prüfung auf der Zielhardware, docs/PERFORMANCE_OPTIMIZATION.md)."""
  try:
   with con() as c: return c.execute("PRAGMA journal_mode=WAL").fetchone()[0]
  except sqlite3.Error: LOG.warning("WAL nicht aktivierbar; Datenbank bleibt im bisherigen Modus"); return "unbekannt"
@@ -377,7 +385,7 @@ def device_action(u,devices,act,d):
  return [items[x["id"]] for x in devices]
 def run_parallel(devices,calls_for):
  results=[]
- with POOL_NET as pool:
+ with POOL_ACT as pool:
   futures={pool.submit(veyon_features,x["host"],calls_for(x)):x for x in devices}
   for future in as_completed(futures):
    x=futures[future]
@@ -651,7 +659,7 @@ def internet_apply(devices,action):
    return {"id":x["id"],"name":x["name"],"ok":bool(r.get("ok")),"blocked":r.get("blocked"),"filter_running":r.get("filter_running"),"error":internet_error(str(r.get("error",""))[:300])}
   except Exception as e:
    LOG.warning("Internetsperre %s auf %s fehlgeschlagen: %s",action,x["host"],e);return {"id":x["id"],"name":x["name"],"ok":False,"error":str(e)}
- with POOL_NET as pool:return list(pool.map(one,devices))
+ with POOL_ACT as pool:return list(pool.map(one,devices))
 INTERNET_WAIT=10
 LIVE_WAIT=17  # über der Frist des Agenten (15 s), unter agent_server.LIVE_ANSWER
 # Jeder wartende Start belegt einen der MAX_REQUESTS Plätze; Vorschauen dürfen die Oberfläche nicht lahmlegen.
@@ -726,7 +734,7 @@ def maint_one(run_id,host,action):
  except Exception as e:
   LOG.warning("Wartung %s auf %s fehlgeschlagen: %s",action,host,e);maint_finish(run_id,"error",{"ok":False,"error":str(e)})
 def maint_batch(jobs):
- with POOL_MAINT as pool:
+ with ThreadPoolExecutor(max_workers=4) as pool:  # je Lauf eigene Plätze: ein langes Upgrade darf kurze Aktionen anderer Räume nicht aufhalten
   for job in jobs:pool.submit(maint_one,*job)
 def maint_state():
  with con() as c:
@@ -737,11 +745,12 @@ def maint_state():
  for d in devices:d["runs"]=runs.get(d["id"],{})
  return devices
 def download(start,path,filename,env=None):
- """Archiv ausliefern. Meldet Nginx über X-SchulLinux-Accel, dass der interne Ort /_protected/collections/ eingerichtet ist
- (docs/PERFORMANCE_OPTIMIZATION.md, optional), liefert Nginx die Datei aus und der Anfrageplatz ist sofort wieder frei.
- Ohne diese Einrichtung (alle bestehenden Installationen) gilt der bisherige Weg; die Berechtigung prüft immer zuvor der Server."""
+ """Archiv ausliefern. Ist SCHULLINUX_NGINX_ACCEL=1 gesetzt (Umgebung des Dienstes, nicht vom Client beeinflussbar) und der interne Ort
+ /_protected/collections/ in Nginx eingerichtet (docs/PERFORMANCE_OPTIMIZATION.md, optional), liefert Nginx die Datei aus und der
+ Anfrageplatz ist sofort wieder frei. Ohne diese Einrichtung (alle bestehenden Installationen) gilt der bisherige Weg;
+ die Berechtigung prüft immer zuvor der Server."""
  headers=[("Content-Type","application/zip"),("Content-Disposition",f'attachment; filename="{filename}"'),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff")]
- if env is not None and env.get("HTTP_X_SCHULLINUX_ACCEL")=="1" and path.parent==(DATA/"collections").resolve() and re.fullmatch(r"[0-9a-f]{32}\.zip",path.name):
+ if os.getenv("SCHULLINUX_NGINX_ACCEL")=="1" and path.parent==(DATA/"collections").resolve() and re.fullmatch(r"[0-9a-f]{32}\.zip",path.name):
   start("200 OK",headers+[("X-Accel-Redirect","/_protected/collections/"+path.name)]);return [b""]
  start("200 OK",headers+[("Content-Length",str(path.stat().st_size))]); return FileWrapper(path.open("rb"),65536)
 def finish_exam(u,d,row,auto=False):
@@ -749,7 +758,10 @@ def finish_exam(u,d,row,auto=False):
  if devices:
   end["message_results"]=device_action(u,devices,"nachricht",{"text":f"Die Prüfung „{row['title']}“ ist beendet."})
   if d.get("collect"):
-   job,collected=collect_archive(u,devices);end["collection"]={"id":job,"download":f"/api/files/collections/{job}.zip","results":collected}
+   LANE_WAIT.seconds=EXAM_LANE_WAIT
+   try:job,collected=collect_archive(u,devices)
+   finally:LANE_WAIT.seconds=0
+   end["collection"]={"id":job,"download":f"/api/files/collections/{job}.zip","results":collected}
   if d.get("lock"):end["lock_results"]=device_action(u,devices,"sperren",{"text":f"Die Prüfung „{row['title']}“ ist beendet."})
  if auto:end["auto"]=True
  results=json.loads(row["results"]);results["end"]=end
@@ -934,7 +946,7 @@ def run_action(u,d):
   if not created:batch=None
   else:agent_server.notify([x["id"] for x in targets])
  if fallback:
-  with POOL_NET as pool:items.update({r["id"]:r for r in pool.map(lambda x:veyon_item(x,act,d),fallback)})
+  with POOL_ACT as pool:items.update({r["id"]:r for r in pool.map(lambda x:veyon_item(x,act,d),fallback)})
  results=[items[x["id"]] for x in devices]
  audit(u,act,ids,results);return "200 OK",{"batch":batch,"results":results}
 def public_key_of(cfg_path):
@@ -1362,7 +1374,7 @@ def api(env,start):
   try:
    captured={}
    with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_STORED) as z:
-    with POOL_NET as pool:
+    with POOL_PROBE as pool:
      for offset in range(0,len(devices),8):
       futures={pool.submit(capture,d):d for d in devices[offset:offset+8]}
       for future in as_completed(futures):
@@ -1396,7 +1408,7 @@ def api(env,start):
    try:
     with socket.create_connection((d["host"],port),timeout=1.5):return d["id"],{"online":True,"via":"veyon"}
    except OSError as e:return d["id"],{"online":False,"via":None,"error":e.__class__.__name__}
-  with POOL_NET as pool:
+  with POOL_PROBE as pool:
    for future in as_completed([pool.submit(check,d) for d in rest]):
     key,value=future.result();results[key]=value
   return respond(start,"200 OK",{"devices":results})
@@ -1494,6 +1506,7 @@ def api(env,start):
   u=protect(env,True);ids=device_ids([d.get("device_id")])
   if path.endswith("revoke"):
    with con() as c:n=agent_server.revoke(c,ids[0])
+   agent_server.notify([ids[0]])  # nach dem Commit: die offene Meldung dieses Geräts erfährt den Widerruf sofort
    audit(u,"agent_sperren",ids,{"revoked":n})
    return respond(start,"200 OK",{"ok":True,"revoked":n})
   if not agent_server.config():raise ValueError("Die Agent-Registrierung ist nicht eingerichtet (siehe deployment/README.md)")
@@ -1516,7 +1529,7 @@ def api(env,start):
   return respond(start,"201 Created",{"ok":True})
  m=re.fullmatch(r"/api/(rooms|devices|users)/(\d+)",path)
  if m and method in ("PUT","DELETE"):
-  u=protect(env,True);kind,rid=m.group(1),int(m.group(2));detail={};revoked=None
+  u=protect(env,True);kind,rid=m.group(1),int(m.group(2));detail={};revoked=None;woke=False
   with ACCOUNT_LOCK,con() as c:
    protect(env,True)  # Rechte können sich geändert haben, während die Anfrage gewartet hat.
    if kind=="rooms":
@@ -1530,7 +1543,7 @@ def api(env,start):
       old=c.execute("SELECT mac FROM devices WHERE id=?",(rid,)).fetchone();mac=old[0] if old else None
      n=c.execute("UPDATE devices SET name=?,host=?,room_id=?,enabled=?,mac=? WHERE id=?",(name(d.get("name","")),host(d.get("host","")),room,1 if d.get("enabled",True) else 0,mac,rid)).rowcount
      # Deaktiviert: Ansichten sofort beenden und protokollieren.
-     if not d.get("enabled",True):agent_server.live_end(c,"device_id=?",(rid,));agent_server.cancel_device_jobs(c,rid,"device-disabled");agent_server.notify()
+     if not d.get("enabled",True):agent_server.live_end(c,"device_id=?",(rid,));agent_server.cancel_device_jobs(c,rid,"device-disabled");woke=True
     else:
      gone=c.execute("SELECT host FROM devices WHERE id=?",(rid,)).fetchone()
      n=c.execute("DELETE FROM devices WHERE id=?",(rid,)).rowcount
@@ -1556,6 +1569,7 @@ def api(env,start):
        if rid!=u["id"]:c.execute("DELETE FROM sessions WHERE user_id=?",(rid,));revoked=target["username"]
        detail["password_changed"]=True
    if revoked is not None:agent_server.live_end(c,"username=?",(revoked,))
+  if woke:agent_server.notify()  # erst nach dem Commit: die geweckte Meldung muss den neuen Stand lesen
   if revoked is not None:agent_server.notify()
   if not n:return respond(start,"404 Not Found",{"error":"Eintrag nicht gefunden"})
   audit(u,f"verwaltung_{kind}_{method.lower()}",[rid],detail);return respond(start,"200 OK",{"ok":True})

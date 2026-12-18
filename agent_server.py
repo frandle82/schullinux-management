@@ -5,7 +5,7 @@ Die Identität eines Clients ist allein der Fingerabdruck seines Zertifikats in 
 Angaben aus dem Zertifikatsantrag oder aus Meldungen ordnen nie ein Gerät zu.
 """
 import agent_update, onboarding
-import hashlib, ipaddress, json, logging, os, re, secrets, socket, ssl, subprocess, tempfile, threading, time
+import hashlib, ipaddress, json, logging, os, re, secrets, socket, ssl, subprocess, sys, tempfile, threading, time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -135,6 +135,9 @@ def config():
     engine = data.get("engine", "threads")
     if engine not in ("threads", "async"):
         LOG.warning("Agent-Konfiguration: engine %r unbekannt, es gilt threads", engine)
+        engine = "threads"
+    if engine == "async" and sys.version_info < (3, 11):
+        LOG.warning("Agent-Konfiguration: engine async braucht Python 3.11 oder neuer, es gilt threads")
         engine = "threads"
     limits = {}
     for key, low, high in (("max_connections", 8, 4000), ("per_address", 1, 1000)):

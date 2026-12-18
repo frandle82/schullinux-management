@@ -35,8 +35,8 @@ Dateien sind ein eigener Engpass: 50 Clients × 100 MB = 5 GB je Verteilung oder
 
 ## Softwaregrenzen (nicht durch stärkere Hardware aufgehoben)
 
-- agent_server.py: MAX_CONNECTIONS=256, Begrenzung je Quelladresse; lang laufende mTLS-Anfragen. Protokolldokument nennt noch 64 und ist diesbezüglich veraltet. NAT, Dateideskriptoren und TLS-Last prüfen.
-- app.py: MAX_REQUESTS=32, PREVIEW_WAITS=8, Transfer-Pools je Auftrag 4, Status-/Aktions-Pools bis 16. Mehrere Lehrkräfte und lang laufende Transfers können diese Plätze belegen.
+- agent_server.py: `max_connections` 256 und `per_address` 4 (ab 0.15.0 in `agent.json` einstellbar); lang laufende mTLS-Anfragen. NAT, Dateideskriptoren und TLS-Last prüfen. Im Thread-Modus belegt jede offene Meldung einen Thread; mit `"engine": "async"` (0.15.0, optional) nicht.
+- app.py: MAX_REQUESTS=32, PREVIEW_WAITS=8. Seit 0.15.0 gemeinsame Pools nach Aufgabe getrennt (Aktionen 16, Prüfung/Bildarchive 8, Dateien 8) und höchstens 4 gleichzeitige Dateiübertragungen (Upload, ZIP, Verteilung); weitere erhalten „429“, Unterrichtsaktionen nutzen diese Plätze nie.
 - Je Lehrkraft höchstens vier Vorschauen, eine Einzelansicht/Steuerung; je Gerät begrenzte parallele Ströme. Kein serverseitiges Transcoding. Nicht gestreamte Karten zeigen Status oder ein ausdrücklich als veraltet markiertes letztes Bild im Browser; keine zusätzlichen serverseitigen Bildabrufe in dieser Planungsannahme.
 - SQLite und WSGI-Threadmodell bei steigender Last messen. Kein blindes Erhöhen von Limits. Für 51+ Geräte vor Freigabe Warteschlangen, Verbindungsbudget, SQLite-Schreibkonflikte und ggf. Produktions-WSGI/Architektur prüfen.
 
@@ -52,3 +52,16 @@ Einzelansicht in älterer Testfassung mit 5–8 % CPU am Testclient dokumentiert
 
 ## 0.13.0
 Keine Hardwareänderung nötig. Der Updater braucht kurzzeitig rund das Dreifache der Paketgröße (Paket unter 1 MB, Grenze 8 MB) plus die Sicherung unter `/var/lib/schullinux-update` und mindestens 200 MB freien Platz unter `/var` für die Einrichtung. Screenshots: je Bild bis 2 MB über das Schulnetz; ein ZIP über 50 Geräte erzeugt kurzzeitig bis zu rund 50 × 0,3–1 MB (Messung am echten Client steht aus). Die Last der simulierten Verteilung (50 Clients) ist in LASTTEST_0.13.0.md, ausdrücklich nicht auf dem Raspberry Pi 5 gemessen.
+
+## 0.15.0 – Zielwert 50 Clients, drei Lehrkräfte auf 4 Kernen und 4 GB RAM
+
+**Die Mindestanforderungen oben bleiben unverändert** (26–50 Clients: 4 Kerne, 8 GiB RAM). Sie werden erst nach erfolgreichen Messungen auf der Zielhardware gesenkt (Regel dieses Dokuments und Auftrag 0.15.0); die Praxisabnahme 0.15.0 enthält die dafür nötigen Messungen (PRAXISABNAHME_0.15.0.md, Szenarien 7, 8, 13).
+
+Was bisher gemessen ist (Simulation auf einem Entwicklungsrechner, **kein** Beleg für die Zielhardware; Einzelheiten LASTTEST_0.15.0.md):
+- Arbeitsspeicher des Serverprozesses mit 50 simulierten Clients und drei Lehrkräften: Spitzenwert siehe LASTTEST_0.15.0.md (Größenordnung 50–90 MB RSS im Dienst selbst). Das spricht dafür, dass der Dienst in 4 GB passt; Nginx, Betriebssystem, SFTP-Prozesse, ZIP-Erstellung und Seitencache der Datenbank kommen hinzu und sind nicht gemessen.
+- CPU: Der Aufwand im Betrieb sank in der Simulation gegenüber 0.14.1 deutlich (Faktor siehe LASTTEST_0.15.0.md). Absolute Werte auf einem x86-64-Kern oder einem Raspberry Pi 5 sind offen.
+- Nicht gemessen: Livebild (läuft direkt zwischen Client und Browser, nicht über den Server), Dateiübertragungen großer Mengen, echte TLS-Last mit 50 physischen Clients, Raspberry Pi 5, SD-Karte als Datenträger, ARM64 allgemein (Code ist reines Python und architekturunabhängig; Messung steht aus).
+
+Arbeitsannahme für die Abnahme auf 4 Kerne/4 GB: Server-CPU im Mittel unter 70 %, RAM-Belegung (ohne Seitencache) unter 80 %, kein anhaltendes Swapping, SSD mindestens 25 % frei, Bedienaktionen p95 unter 2 s. Wird eine Schwelle verfehlt, gilt weiter die Tabelle oben.
+
+Datenträger: Die Datenbank im WAL-Modus erzeugt neben `db.sqlite` die Dateien `db.sqlite-wal` und `db.sqlite-shm` (üblicherweise unter 50 MB). Auf SD-Karten sind viele kleine Schreibvorgänge der Verschleißfaktor; SSD ist weiterhin die Empfehlung für den Server.
