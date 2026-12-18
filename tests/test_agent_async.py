@@ -42,8 +42,7 @@ class AsyncAgentTest(base.AgentTest):
             results, before = [], threading.active_count()
 
             def poll():
-                started = time.monotonic()
-                results.append((base.client.post(f'https://127.0.0.1:{port}', '/v1/heartbeat', body, context), time.monotonic() - started))
+                results.append((base.client.post(f'https://127.0.0.1:{port}', '/v1/heartbeat', body, context), time.monotonic()))  # Ende absolut: der Verbindungsaufbau unter Last zählt nicht zur Zustellzeit
             threads = [threading.Thread(target=poll) for _ in range(40)]
             for t in threads:
                 t.start()
@@ -68,7 +67,7 @@ class AsyncAgentTest(base.AgentTest):
             self.assertTrue(all(r[0] == 200 for r, _ in results))
             delivered = [(r[1], seconds) for r, seconds in results if r[1].get('commands')]
             self.assertEqual(len(delivered), 1, 'der Auftrag wird genau einmal zugestellt, und zwar an die jüngste Meldung')
-            self.assertLess(delivered[0][1], 5, 'die Zustellung kommt nach dem Weckruf, nicht erst nach der Wartezeit (8 s)')
+            self.assertLess(delivered[0][1] - started, 5, 'die Zustellung kommt nach dem Weckruf, nicht erst nach der Wartezeit (8 s)')
             self.assertGreater(before + 60, threading.active_count() - 0, 'keine Thread-Zunahme je Meldung')
 
 
