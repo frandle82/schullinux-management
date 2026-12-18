@@ -73,3 +73,14 @@ Branch `feat/v0.12.0-agent-steuerung`, Ausgang 0.11.1.
 - [x] P5.4 Dashboard (REA): Ergebnisansicht, Bestätigungen, Katalog, Administration (frontend-engineer).
 - [x] P5.5 Simulierter Lasttest, Sicherheitsprüfung, Dokumentation, Updatepfade.
 - [ ] P5.6 Praxisabnahme mit Testclient ohne Veyon (PRAXISABNAHME_0.12.0.md), Last auf echter Hardware.
+
+## Phase 6 – Server-Performance und Skalierung (0.15.0)
+Ziel: 50 Clients und drei Lehrkräfte auf 4 Kernen und 4 GB RAM, ohne Funktions-, Sicherheits- oder Qualitätsverlust. Einzelheiten: PERFORMANCE_OPTIMIZATION.md.
+- [x] P6.1 Bestandsaufnahme (Befunde P1–P10), reproduzierbare Messungen (`tools/loadtest_scale.py`, `tools/loadtest_tls.py`).
+- [x] P6.2 SQLite WAL, weniger Verbindungen und Schreibvorgänge, ereignisbasierte Zustellung je Gerät, gemeinsame Pools, Übertragungsplätze.
+- [x] P6.3 Optionaler asynchroner Agentenserver (`engine: async`), Kompatibilität mit registrierten Clients, kein Standard.
+- [x] P6.4 Bereich „Systemzustand“ (`/api/system`, REA), Dokument SERVER_MONITORING.md.
+- [x] P6.5 Installer-Dateiliste, Neuinstallation/Update/Rollback im Testmodus.
+- [x] P6.6 Architektur- und Sicherheitsprüfung, Regressionstests (661 OK), simulierte Lasttests 10–200 Clients (LASTTEST_0.15.0.md).
+- [ ] P6.7 Praxisabnahme auf echter Hardware, danach Entscheidung über Hardware-Mindestanforderungen und async als Standard (PRAXISABNAHME_0.15.0.md).
+- [ ] P6.8 Zurückgestellt auf 0.16: persistente Agentenverbindung, ASGI, SSE.
