@@ -8,3 +8,4 @@ __pycache__/
 .venv/
 backups/
 *.log
+.DS_Store
