@@ -14,7 +14,7 @@ from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
 import agent_server, agent_update
 
-VERSION="0.13.1"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
+VERSION="0.13.2"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 agent_server.SERVER_VERSION=VERSION
@@ -919,19 +919,30 @@ def tls_fingerprint():
   return hashlib.sha256(ssl.PEM_cert_to_DER_cert(match.group(0))).hexdigest() if match else ""
  except (OSError,ValueError):return ""
 KNOWN_HOSTS_LOCK=threading.Lock()
-def ensure_known_hosts(host_name,keys):
- """Hostschlüssel, die das Gerät bei der Registrierung gemeldet hat, für Wartung und Dateiübertragung eintragen (je Datei nur einmal)."""
+def known_hosts_files():
  for cfg_path in (MAINT_CFG,TRANSFER_CFG):
-  try:path=Path(json.loads(cfg_path.read_text())["known_hosts"])
+  try:yield Path(json.loads(cfg_path.read_text())["known_hosts"])
   except (OSError,ValueError,KeyError,TypeError):continue
+def update_known_hosts(host_name,keys):
+ """Einträge für host_name in den known_hosts-Dateien von Wartung und Dateiübertragung ersetzen (keys leer: entfernen).
+ Alte Schlüssel einer wiederverwendeten Adresse oder eines neu registrierten Geräts gelten damit nicht weiter."""
+ for path in known_hosts_files():
   with KNOWN_HOSTS_LOCK:
    try:have=path.read_text().splitlines() if path.exists() else []
    except OSError:continue
-   add=[f"{host_name} {k}" for k in keys if f"{host_name} {k}" not in have]
-   if add:
-    try:
-     with open(path,"a") as handle:handle.write(("" if not have or path.read_text().endswith("\n") else "\n")+"\n".join(add)+"\n")
-    except OSError:LOG.warning("known_hosts %s nicht beschreibbar",path)
+   kept=[l for l in have if not l.strip() or l.lstrip().startswith("#") or host_name not in l.split(None,1)[0].split(",")]
+   want=[f"{host_name} {k}" for k in keys]
+   if kept+want==have:continue
+   try:
+    temporary=path.with_name(path.name+".new")
+    temporary.write_text("".join(l+"\n" for l in kept+want))
+    try:os.chmod(temporary,path.stat().st_mode&0o777)
+    except OSError:pass
+    os.replace(temporary,path)
+   except OSError:LOG.warning("known_hosts %s nicht beschreibbar",path)
+def ensure_known_hosts(host_name,keys):
+ """Hostschlüssel, die das Gerät bei der Registrierung gemeldet hat, für Wartung und Dateiübertragung eintragen (ersetzt frühere Einträge dieses Hosts)."""
+ if keys:update_known_hosts(host_name,keys)
 def adopt_address(c,device_id,peer):
  """Erster Kontakt eines frisch registrierten Geräts: Die vom mTLS-Kanal beobachtete Adresse wird zur Geräteadresse (nie eine vom Gerät behauptete)."""
  row=c.execute("SELECT host FROM devices WHERE id=?",(device_id,)).fetchone()
@@ -1313,8 +1324,10 @@ def api(env,start):
      # Deaktiviert: Ansichten sofort beenden und protokollieren.
      if not d.get("enabled",True):agent_server.live_end(c,"device_id=?",(rid,));agent_server.cancel_device_jobs(c,rid,"device-disabled");agent_server.notify()
     else:
+     gone=c.execute("SELECT host FROM devices WHERE id=?",(rid,)).fetchone()
      n=c.execute("DELETE FROM devices WHERE id=?",(rid,)).rowcount
      forget_device(c,rid)
+     if gone and n and not gone["host"].startswith("pending-"):update_known_hosts(gone["host"],[])
    else:
     target=c.execute("SELECT * FROM users WHERE id=?",(rid,)).fetchone();n=1 if target else 0
     if target:

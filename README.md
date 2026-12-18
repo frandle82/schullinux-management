@@ -14,8 +14,8 @@ Privates Repository: GitHub-Anmeldung mit Entwicklungsberechtigung erforderlich.
 
 **Sicherheitshinweis:** Neuinstaller und SFTP-Synchronisation haben offene Risiken (siehe deployment/README.md und docs/CURRENT_STATE.md). Keine Produktionsfreigabe. Eine kryptografische Signaturprüfung des Release-Launchers ist nicht bestätigt.
 
-## Neu in 0.13.0 (aktuell 0.13.1): Agenten zentral verwalten
-- Server (Terminal am Managementserver): `sudo schullinux-update v0.13.1`. Danach im Dashboard: **Wartung → Agent-Verwaltung**, Pakete prüfen und freigeben, „Veraltete auswählen“ → Aktualisieren ([docs/AGENT_MANAGEMENT.md](docs/AGENT_MANAGEMENT.md)).
+## Neu in 0.13.0 (aktuell 0.13.2): Agenten zentral verwalten
+- Server (Terminal am Managementserver): `sudo schullinux-update v0.13.2`. Danach im Dashboard: **Wartung → Agent-Verwaltung**, Pakete prüfen und freigeben, „Veraltete auswählen“ → Aktualisieren ([docs/AGENT_MANAGEMENT.md](docs/AGENT_MANAGEMENT.md)).
 - Einmalig je vorhandenem Client (Agent 0.6.0 kann sich nicht selbst aktualisieren): [docs/CLIENT_UPDATE.md](docs/CLIENT_UPDATE.md).
 - Neue Clients: Dashboard → Registrierungen → Neues Gerät registrieren, dann [docs/CLIENT_INSTALLATION.md](docs/CLIENT_INSTALLATION.md).
 - Betrieb ohne Veyon und Grenzen: [docs/VEYON_MIGRATION.md](docs/VEYON_MIGRATION.md). Sicherheit der Updates: [docs/UPDATE_SECURITY.md](docs/UPDATE_SECURITY.md).
@@ -48,7 +48,7 @@ Optionale Einträge in `/etc/schullinux/veyon.json` (noch nicht veröffentlicht,
 Die GitHub-Releases haben **keine Release-Assets**. Der vorhandene Deploy-Key-Launcher lädt benannte Release-Tags direkt aus dem Repository; es gibt kein Archiv, das heruntergeladen werden muss. Für eine Neuinstallation den Tag auschecken (das von GitHub erzeugte Source-Archiv enthält denselben Stand). Ein Update wird so ausgeführt:
 
 ```bash
-sudo schullinux-update v0.13.1
+sudo schullinux-update v0.13.2
 ```
 
 Bei einer vorhandenen Installation bis einschließlich v0.4.0 akzeptiert der

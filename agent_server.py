@@ -187,11 +187,15 @@ def ensure_pki(data_dir, names):
                     san.append(f"IP:{ipaddress.ip_address(name)}")
                 except ValueError:
                     san.append(f"DNS:{name}")
-            new_key(directory / "server.key")
-            openssl("req", "-new", "-key", str(directory / "server.key"), "-subj", "/CN=schullinux-agent-server",
+            # Schlüssel und Zertifikat erst nach vollständigem Erfolg an ihre Stelle setzen: Scheitert openssl mittendrin, bleibt das
+            # bisherige, zueinander passende Paar bestehen (sonst startet der Agentenport nach einem Neustart nicht mehr).
+            new_key(directory / "server.key.new")
+            openssl("req", "-new", "-key", str(directory / "server.key.new"), "-subj", "/CN=schullinux-agent-server",
                     "-out", str(directory / "server.csr"))
-            sign(directory, directory / "server.csr", crt,
+            sign(directory, directory / "server.csr", directory / "server.crt.new",
                  ["extendedKeyUsage=serverAuth", "subjectAltName=" + ",".join(san)])
+            (directory / "server.key.new").replace(directory / "server.key")
+            (directory / "server.crt.new").replace(crt)
             marker.write_text(wanted)
     return directory
 

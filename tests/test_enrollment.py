@@ -125,6 +125,45 @@ class EnrollmentTest(unittest.TestCase):
     def devices(self):
         return self.call('/api/inventory', headers=self.admin)[2]['devices']
 
+    def known_hosts(self):
+        known = self.base / 'known_hosts'
+        cfg = self.base / 'transfer-n8.json'
+        cfg.write_text(json.dumps({'identity_file': str(self.base / 'id'), 'known_hosts': str(known)}))
+        for p in (patch.object(app, 'TRANSFER_CFG', cfg), patch.object(app, 'MAINT_CFG', self.base / 'fehlt.json')):
+            p.start(); self.addCleanup(p.stop)
+        return known
+
+    def test_n8_known_hosts_entries_of_a_host_are_replaced_not_accumulated(self):
+        known = self.known_hosts()
+        known.write_text('10.1.1.7 ssh-ed25519 FREMD\n10.1.1.195 ssh-ed25519 ALT\n')
+        app.ensure_known_hosts('10.1.1.195', [HOSTKEY])
+        lines = known.read_text().splitlines()
+        self.assertIn('10.1.1.7 ssh-ed25519 FREMD', lines)
+        self.assertNotIn('10.1.1.195 ssh-ed25519 ALT', lines, 'der Schlüssel der früheren Maschine gilt nicht weiter')
+        self.assertIn('10.1.1.195 ' + HOSTKEY, lines)
+        app.ensure_known_hosts('10.1.1.195', [HOSTKEY])
+        self.assertEqual(known.read_text().splitlines().count('10.1.1.195 ' + HOSTKEY), 1)
+
+    def test_n8_deleting_a_device_removes_its_known_hosts_entries(self):
+        known = self.known_hosts()
+        status, _, made = self.call('/api/devices', 'POST', {'name': 'PC-N8', 'host': '10.1.1.99'}, self.admin)
+        self.assertEqual(status, '201 Created', made)
+        known.write_text('10.1.1.99 ssh-ed25519 A\n10.1.1.7 ssh-ed25519 B\n# Kommentar\n')
+        did = next(d['id'] for d in self.devices() if d['host'] == '10.1.1.99')
+        self.assertEqual(self.call(f'/api/devices/{did}', 'DELETE', None, self.admin)[0], '200 OK')
+        self.assertEqual(known.read_text().splitlines(), ['10.1.1.7 ssh-ed25519 B', '# Kommentar'])
+
+    def test_b3_a_failed_server_certificate_renewal_keeps_the_working_pair(self):
+        directory = agent_server.ensure_pki(self.base, ['10.1.1.26'])
+        key, crt = (directory / 'server.key').read_bytes(), (directory / 'server.crt').read_bytes()
+        with patch.object(agent_server, 'sign', side_effect=RuntimeError('openssl kaputt')):
+            with self.assertRaises(RuntimeError):
+                agent_server.ensure_pki(self.base, ['10.1.1.26', '10.1.1.27'])  # andere Namen: Erneuerung nötig
+        self.assertEqual((directory / 'server.key').read_bytes(), key)
+        self.assertEqual((directory / 'server.crt').read_bytes(), crt)
+        agent_server.ensure_pki(self.base, ['10.1.1.26', '10.1.1.27'])  # danach klappt es
+        self.assertNotEqual((directory / 'server.crt').read_bytes(), crt)
+
     def test_invalid_hostkeys_are_dropped(self):
         d = self.create()
         self.enroll(d['code'], ssh_host_keys=['rm -rf /', 'ssh-rsa A\nB', HOSTKEY])

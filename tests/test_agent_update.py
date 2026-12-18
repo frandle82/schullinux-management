@@ -18,7 +18,7 @@ CAPS = ['heartbeat', 'agent-update', 'agent-restore', 'logout', 'reboot', 'shutd
 def make_package(directory, kid_holder, version='0.7.0', **kw):
     """Signiertes Paket mit eigenem Testschlüssel (nicht dem echten)."""
     up = agent_update.load_updater()
-    key = directory / 'k.pem'
+    key = directory / kw.get('key_file', 'k.pem')
     if not key.exists():
         subprocess.run(['openssl', 'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', str(key)], check=True, capture_output=True)
         pub = subprocess.run(['openssl', 'ec', '-in', str(key), '-pubout'], check=True, capture_output=True).stdout
@@ -29,7 +29,8 @@ def make_package(directory, kid_holder, version='0.7.0', **kw):
     entries = [{'path': n, 'sha256': __import__('hashlib').sha256(d).hexdigest(), 'size': len(d)} for n, d in sorted(files.items())]
     manifest = {'format': 1, 'product': 'schullinux-agent', 'version': version, 'released': '2026-12-17', 'architectures': ['all'],
                 'min_server': kw.get('min_server', '0.13.0'), 'max_server': kw.get('max_server', '0.99.0'), 'min_agent': '0.6.0',
-                'requires': ['python3'], 'files': entries, 'total_sha256': up.total_hash(entries), 'key_id': kid_holder['id']}
+                'requires': ['python3'], 'files': entries, 'total_sha256': up.total_hash(entries), 'key_id': kid_holder['id'],
+                **({'revoke_keys': kw['revoke']} if kw.get('revoke') else {})}
     raw = json.dumps(manifest, sort_keys=True).encode()
     sig = subprocess.run(['openssl', 'dgst', '-sha256', '-sign', str(key)], input=raw, check=True, capture_output=True).stdout
     import tarfile
@@ -457,6 +458,37 @@ class DownloadTest(Case):
         self.beat(1)
         for name in ('../app.py', 'k.pem', 'manifest.json/../x'):
             self.assertEqual(self.get(1, name)[0], 404)
+
+
+class RevokedKeyTest(Case):
+    """Befund N4: Der Server verteilt keine Pakete, deren Signaturschlüssel ein anderes geprüftes Paket widerruft."""
+
+    def test_packages_of_a_revoked_key_are_neither_imported_nor_approvable(self):
+        old_key = self.kid['id']
+        new_kid = {}
+        make_package(self.base, new_kid, '0.8.0', key_file='k2.pem', revoke=[old_key])
+        result = self.call('/api/agent-updates/rescan', 'POST', {}, self.admin)
+        self.assertEqual(result[0], '200 OK')
+        with app.con() as c:
+            versions = {r['version']: r['status'] for r in c.execute('SELECT version,status FROM agent_packages')}
+        self.assertIn('0.8.0', versions, 'das widerrufende Paket (neuer Schlüssel) wird übernommen')
+        self.assertNotIn('0.7.0', versions, 'das mit dem widerrufenen Schlüssel signierte Paket nicht')
+        self.assertEqual(self.call('/api/agent-updates/approve', 'POST', {'version': '0.7.0'}, self.admin)[0], '400 Bad Request')
+
+    def test_an_already_approved_package_of_a_later_revoked_key_is_withdrawn(self):
+        self.rescan_approve('0.7.0')
+        make_package(self.base, {}, '0.8.0', key_file='k2.pem', revoke=[self.kid['id']])
+        self.call('/api/agent-updates/rescan', 'POST', {}, self.admin)
+        with app.con() as c:
+            status = c.execute("SELECT status FROM agent_packages WHERE version='0.7.0'").fetchone()['status']
+            self.assertEqual(status, 'revoked')
+            self.assertIsNone(agent_update.latest_approved(c, app.VERSION))
+
+    def test_a_package_cannot_revoke_its_own_key(self):
+        make_package(self.base, self.kid, '0.8.0', revoke=[self.kid['id']])
+        self.call('/api/agent-updates/rescan', 'POST', {}, self.admin)
+        with app.con() as c:
+            self.assertEqual({r['version'] for r in c.execute('SELECT version FROM agent_packages')}, {'0.7.0', '0.8.0'})
 
 
 if __name__ == '__main__':

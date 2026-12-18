@@ -339,5 +339,106 @@ class KeyRotationTest(Base):
         self.assertFalse(any(self.up.key_id(p.read_bytes()) == self.up.key_id(self.pub) for p in trust.glob("*.pub")))
 
 
+class HardeningTest(Base):
+    """Befunde N1 bis N3 der Sicherheitsprüfung 0.13.0."""
+
+    def make_key(self, curve="prime256v1"):
+        path = self.dir / f"{curve}.pem"
+        subprocess.run(["openssl", "ecparam", "-name", curve, "-genkey", "-noout", "-out", str(path)], check=True, capture_output=True)
+        return path, subprocess.run(["openssl", "ec", "-in", str(path), "-pubout"], check=True, capture_output=True).stdout
+
+    def test_n1_a_symlinked_stage_directory_is_neither_read_nor_deleted(self):
+        victim = self.dir / "fremd" / ("a" * 32)
+        victim.mkdir(parents=True)
+        (victim / "wichtig.txt").write_text("bleibt")
+        stage_root = self.root / "var/lib/schullinux-agent/update"
+        stage_root.mkdir(parents=True)
+        (stage_root / "job1").symlink_to(victim)
+        result = self.apply()
+        self.assertEqual(result["state"], "failed", result)
+        self.assertEqual((victim / "wichtig.txt").read_text(), "bleibt")
+        self.assertTrue(victim.is_dir())
+
+    def test_n1_a_symlinked_update_directory_is_not_followed_for_deletion(self):
+        target = self.dir / "fremd2"
+        (target / "job1").mkdir(parents=True)
+        (target / "job1" / "wichtig.txt").write_text("bleibt")
+        stage_root = self.root / "var/lib/schullinux-agent/update"
+        stage_root.rmdir() if stage_root.exists() and not any(stage_root.iterdir()) else None
+        stage_root.symlink_to(target)
+        self.up.remove_stage("job1")
+        self.assertEqual((target / "job1" / "wichtig.txt").read_text(), "bleibt")
+
+    def test_n1_the_normal_stage_is_removed_after_the_run(self):
+        stage = self.package()
+        self.apply()
+        self.assertFalse(stage.exists())
+
+    def test_n3_only_p256_keys_count_as_trusted(self):
+        _, other_pub = self.make_key("secp384r1")
+        with self.assertRaises(self.up.UpdateError):
+            self.up.key_id(other_pub)
+        trust = self.root / "etc/schullinux-update/trust"
+        (trust / "abcdefabcdefabcd.pub").write_bytes(other_pub)
+        self.assertEqual(set(self.up.trusted_keys([trust])), {self.kid})
+
+    def test_n3_a_package_shipping_a_non_p256_trust_key_changes_nothing(self):
+        _, other_pub = self.make_key("secp384r1")
+        files = {n: (f"# neu {n}\n" + ('VERSION, PROTOCOL = "0.7.0", 1\n' if n == "schullinux-agent" else "")).encode() for n in self.up.COMPONENTS}
+        files["trust-abcdefabcdefabcd.pub"] = other_pub
+        self.package(files=files)
+        self.assertEqual(self.apply()["state"], "failed")
+        self.assertIn('"0.6.0"', self.installed(), "es wurde nichts installiert")
+        self.assertFalse((self.root / "etc/schullinux-update/trust/abcdefabcdefabcd.pub").exists())
+
+    def test_n2_a_rolled_back_update_does_not_keep_its_trust_key_changes(self):
+        _, new_pub = self.make_key()
+        new_id = self.up.key_id(new_pub)
+        files = {n: (f"# neu {n}\n" + ('VERSION, PROTOCOL = "0.7.0", 1\n' if n == "schullinux-agent" else "")).encode() for n in self.up.COMPONENTS}
+        files[f"trust-{new_id}.pub"] = new_pub
+        self.package(files=files, extra_manifest={"revoke_keys": []})
+        os.environ["BAD_VERSION"] = "0.7.0"
+        (self.root / "health-mode").write_text("silent")
+        result = self.apply()
+        self.assertEqual((result["state"], result["code"]), ("restored", "health"), result)
+        trust = self.root / "etc/schullinux-update/trust"
+        self.assertEqual(sorted(x.name for x in trust.glob("*.pub")), [f"{self.kid}.pub"], "der neue Schlüssel ist wieder weg, der alte bleibt")
+
+    def test_n2_a_revoked_key_comes_back_when_the_update_is_rolled_back(self):
+        _, third_pub = self.make_key()
+        third_id = self.up.key_id(third_pub)
+        trust = self.root / "etc/schullinux-update/trust"
+        (trust / f"{third_id}.pub").write_bytes(third_pub)
+        files = {n: (f"# neu {n}\n" + ('VERSION, PROTOCOL = "0.8.0", 1\n' if n == "schullinux-agent" else "")).encode() for n in self.up.COMPONENTS}
+        self.package("0.8.0", files=files, extra_manifest={"revoke_keys": [third_id]})
+        os.environ["BAD_VERSION"] = "0.8.0"
+        (self.root / "health-mode").write_text("silent")
+        self.assertEqual(self.apply("0.8.0")["state"], "restored")
+        self.assertTrue((trust / f"{third_id}.pub").exists(), "der widerrufene Schlüssel gilt nach dem Rollback wieder")
+        self.assertTrue((trust / f"{self.kid}.pub").exists())
+
+
+    def test_b1_revocation_is_permanent_and_a_recopied_key_is_not_trusted(self):
+        _, third_pub = self.make_key()
+        third_id = self.up.key_id(third_pub)
+        trust = self.root / "etc/schullinux-update/trust"
+        (trust / f"{third_id}.pub").write_bytes(third_pub)
+        files = {n: (f"# neu {n}\n" + ('VERSION, PROTOCOL = "0.8.0", 1\n' if n == "schullinux-agent" else "")).encode() for n in self.up.COMPONENTS}
+        self.package("0.8.0", files=files, extra_manifest={"revoke_keys": [third_id]})
+        self.assertEqual(self.apply("0.8.0")["state"], "success")
+        self.assertIn(third_id, (self.root / "etc/schullinux-update/revoked").read_text().split())
+        (trust / f"{third_id}.pub").write_bytes(third_pub)  # wieder hineinkopiert (älterer Installer, altes Paket)
+        self.assertEqual(set(self.up.trusted_keys([trust])), {self.kid}, "gilt trotzdem nicht")
+
+    def test_b1_a_package_cannot_reinstall_a_revoked_key(self):
+        _, third_pub = self.make_key()
+        third_id = self.up.key_id(third_pub)
+        self.up.remember_revoked([third_id])
+        files = {n: (f"# neu {n}\n" + ('VERSION, PROTOCOL = "0.8.0", 1\n' if n == "schullinux-agent" else "")).encode() for n in self.up.COMPONENTS}
+        files[f"trust-{third_id}.pub"] = third_pub
+        self.package("0.8.0", files=files)
+        self.assertEqual(self.apply("0.8.0")["state"], "success")
+        self.assertFalse((self.root / "etc/schullinux-update/trust" / f"{third_id}.pub").exists())
+
 if __name__ == "__main__":
     unittest.main()

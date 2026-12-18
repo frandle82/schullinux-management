@@ -1549,6 +1549,7 @@ class InstallerOptInTest(unittest.TestCase):
         # systemctl: BAD_START lässt den Dienst nie "active" werden; die Aufrufe landen in calls.log.
         stubs = {'python3': 'case "$3" in *sctpenc*) exit ${NO_SCTP:-0};; esac', 'openssl': '', 'id': '',
                  'systemctl': 'echo "$*" >>"' + str(self.root) + '/calls.log"\n[[ ! ${BAD_START:-0} == 1 || $1 != is-active ]]',
+                 'sha256sum': 'if [[ -x /usr/bin/sha256sum ]]; then exec /usr/bin/sha256sum "$@"; fi\nexec /usr/bin/shasum -a 256 "$@"',
                  'sleep': '', 'systemd-run': '', 'loginctl': '', 'xdg-open': '', 'runuser': '', 'useradd': '',
                  # install ohne -o/-g: Eigentümer setzen darf nur root.
                  'install': 'a=(); while (($#)); do case $1 in -o|-g) shift 2;; *) a+=("$1"); shift;; esac; done\n'
@@ -1569,6 +1570,26 @@ class InstallerOptInTest(unittest.TestCase):
         result = self.install(*args, **extra)
         self.assertEqual(result.returncode, 0, result.stderr)
         return result
+
+    def test_b2_missing_updater_inputs_stop_before_any_file_is_replaced(self):
+        for key in (self.root / 'client/trust').glob('*.pub'):
+            key.unlink()
+        result = self.install()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / 'usr/local/libexec/schullinux-agent').exists(), 'der Agent wurde nicht angefasst')
+        self.assertFalse((self.root / 'usr/local/libexec/schullinux-helper').exists(), 'der Root-Helfer wurde nicht angefasst')
+
+    def test_b1_a_permanently_revoked_key_is_not_trusted_again_by_the_installer(self):
+        tool = SourceFileLoader('slmc_updater_b1', str(ROOT / 'client/schullinux-updater')).load_module()
+        keys = sorted((self.root / 'client/trust').glob('*.pub'))
+        revoked_id = tool.key_id(keys[0].read_bytes())
+        (self.root / 'bin' / 'openssl').write_text('#!/bin/bash\ncase "$1" in pkey) exec /usr/bin/openssl "$@";; esac\n')
+        (self.root / 'etc/schullinux-update').mkdir(parents=True, exist_ok=True)
+        (self.root / 'etc/schullinux-update/revoked').write_text(revoked_id + '\n')
+        result = self.install()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.root / 'etc/schullinux-update/trust' / keys[0].name).exists())
+        self.assertIn('widerrufen', result.stdout)
 
     def test_enable_keep_disable(self):
         self.done()
