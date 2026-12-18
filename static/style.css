@@ -239,3 +239,6 @@ button[aria-disabled=true]{background:#8da2bd;cursor:not-allowed}
 @media(min-width:600px){.sys-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.sys-wide{grid-column:1/-1}}
 @media(min-width:1180px){.sys-grid{grid-template-columns:repeat(6,minmax(0,1fr))}.sys-res,.sys-net{grid-column:span 4}.sys-svc,.sys-disk,.sys-agents,.sys-jobs,.sys-live{grid-column:span 2}.sys-info{grid-column:1/-1}}
 @media(max-width:600px){.sys-num{font-size:1.6rem}.sys-banner h2{font-size:1.1rem}}
+
+/* Kopfzeile darf bei schmaler Breite umbrechen, statt die Seite zu verbreitern (0.15.0) */
+.workspace>header>div{min-width:0}.workspace>header p{overflow-wrap:anywhere}.workspace>header button{flex:none}
