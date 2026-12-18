@@ -10,6 +10,7 @@ Reihenfolge ist Planung, keine Freigabe einzelner Features oder Releases. Aufgab
 0.13.0 Zentrale signierte Agent-Updates, Registrierung per Code, Client-Setup, Betrieb ohne Veyon (Testversion).
 
 ## Geplant
-- Eigener Präsentationsmodus ohne Veyon (ein Encode, Weiterverteilung, Anzeige-Client), Sammelregistrierung ganzer Räume, Messungen auf echter Hardware.
+- **Zurückgestellt (Entscheidung Andreas, 18.12.2026, wird vorerst nicht benötigt):** Eigener Präsentationsmodus ohne Veyon (ein Encode, Weiterverteilung, Anzeige-Client). In `agent-only` meldet die API dafür eine deutsche Fehlermeldung.
+- Sammelregistrierung ganzer Räume, Messungen auf echter Hardware.
 - Danach: Entfernen der übrigen Veyon-Abhängigkeiten (Livebild-Rückfall, Prüfungs- und Präsentationsmodus).
 - 1.0.0 Praktische Abnahme, Last- und Sicherheitstests an echter Hardware.

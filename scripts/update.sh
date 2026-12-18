@@ -6,7 +6,7 @@ export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 cd "$(dirname "$0")/.."
 new_version=$(cat VERSION)
 [[ "$new_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'Ungültige Version im Update-Archiv'; exit 1; }
-[[ -f app.py && -f manage.py && -f agent_server.py && -f agent_update.py && -f client/schullinux-updater && -f client/schullinux-client-setup && -d client/units && -d deployment/trust && -f client/schullinux-agent && -f client/schullinux-helper && -f client/schullinux-session-agent && -f client/schullinux-unlock && -f client/install-agent-client.sh && -f static/index.html && -f static/style.css && -f static/app.js && -f static/preview.js && -f static/live.js && -f static/streams.js && -f static/control.js && -f client/install-transfer-client.sh && -f client/schullinux-transfer-sync && -f client/install-maintenance-client.sh && -f client/schullinux-maint && -f client/schullinux-maint-gate && -f client/schullinux-internet && -f systemd/schullinux.service && -f scripts/schullinux-update ]] || { echo 'Release unvollständig'; exit 1; }
+[[ -f app.py && -f manage.py && -f agent_server.py && -f agent_update.py && -f client/schullinux-updater && -f client/schullinux-client-setup && -d client/units && -d deployment/trust && -f deployment/server/transfer-key.sh && -f deployment/server/maintenance-key.sh && -f client/schullinux-agent && -f client/schullinux-helper && -f client/schullinux-session-agent && -f client/schullinux-unlock && -f client/install-agent-client.sh && -f static/index.html && -f static/style.css && -f static/app.js && -f static/preview.js && -f static/live.js && -f static/streams.js && -f static/control.js && -f client/install-transfer-client.sh && -f client/schullinux-transfer-sync && -f client/install-maintenance-client.sh && -f client/schullinux-maint && -f client/schullinux-maint-gate && -f client/schullinux-internet && -f systemd/schullinux.service && -f scripts/schullinux-update ]] || { echo 'Release unvollständig'; exit 1; }
 APP_DIR=${SCHULLINUX_APP_DIR:-/opt/schullinux}
 DATA_DIR=${SCHULLINUX_DATA_DIR:-/var/lib/schullinux}
 UNIT_FILE=${SCHULLINUX_UNIT_FILE:-/etc/systemd/system/schullinux.service}
@@ -62,6 +62,8 @@ for f in install-maintenance-client.sh schullinux-maint schullinux-maint-gate sc
 install -d -m 755 "$APP_DIR/client/units" "$APP_DIR/deployment/trust" "$APP_DIR/agent-packages"
 install -m 644 client/units/* "$APP_DIR/client/units/"
 install -m 644 deployment/trust/*.pub "$APP_DIR/deployment/trust/"
+install -d -m 755 "$APP_DIR/deployment/server"
+install -m 755 deployment/server/*.sh "$APP_DIR/deployment/server/"  # Einrichtungsskripte des Servers (z. B. transfer-key.sh) liegen danach unter /opt/schullinux
 [[ ! -d agent-packages ]] || cp -a agent-packages/. "$APP_DIR/agent-packages/"
 install -m 644 systemd/schullinux.service "$UNIT_FILE"
 install -d -m 755 "$(dirname "$UPDATER_BIN")"

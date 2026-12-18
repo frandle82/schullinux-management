@@ -73,19 +73,30 @@ put() {
  mv -f -- "$dst.new" "$dst"
 }
 install -d -m 755 -o root -g root /usr/local/libexec /usr/local/sbin
-put 755 "$here/schullinux-agent" /usr/local/libexec/schullinux-agent
-put 755 "$here/schullinux-helper" /usr/local/libexec/schullinux-helper
-put 755 "$here/schullinux-session-agent" /usr/local/libexec/schullinux-session-agent
-# Notfallfreigabe der Sperren: nur fuer root (die Datei fuer die Sitzung legt der Befehl selbst an).
-put 750 "$here/schullinux-unlock" /usr/local/sbin/schullinux-unlock
+# Vorabprüfung vor der ersten Änderung: Fehlt etwas, bleibt das System unverändert (ein exit nach den ersten put-Aufrufen löste keinen Rollback aus).
 updater=${SCHULLINUX_NO_UPDATER:-0}
 if [[ "$updater" != 1 ]]; then
  [[ -f "$here/schullinux-updater" ]] || { echo "Fehlt: $here/schullinux-updater" >&2; exit 1; }
  trust="$here/trust"; [[ -d "$trust" ]] || trust="$here/../deployment/trust"
  compgen -G "$trust/*.pub" >/dev/null || { echo "Keine Pruefschluessel (*.pub) in $trust" >&2; exit 1; }
+fi
+put 755 "$here/schullinux-agent" /usr/local/libexec/schullinux-agent
+put 755 "$here/schullinux-helper" /usr/local/libexec/schullinux-helper
+put 755 "$here/schullinux-session-agent" /usr/local/libexec/schullinux-session-agent
+# Notfallfreigabe der Sperren: nur fuer root (die Datei fuer die Sitzung legt der Befehl selbst an).
+put 750 "$here/schullinux-unlock" /usr/local/sbin/schullinux-unlock
+if [[ "$updater" != 1 ]]; then
  put 755 "$here/schullinux-updater" /usr/local/libexec/schullinux-updater
  install -d -m 755 -o root -g root /etc/schullinux-update /etc/schullinux-update/trust
- for key in "$trust"/*.pub; do put 644 "$key" "/etc/schullinux-update/trust/$(basename "$key")"; done
+ for key in "$trust"/*.pub; do
+  # Dauerhaft widerrufene Schluessel (/etc/schullinux-update/revoked) werden auch von einem aelteren Installer nicht wieder vertraut.
+  id=$(openssl pkey -pubin -in "$key" -outform DER 2>/dev/null | sha256sum | cut -c1-16) || id=
+  if [[ -n "$id" && -f /etc/schullinux-update/revoked ]] && grep -qx "$id" /etc/schullinux-update/revoked; then
+   echo "Pruefschluessel $id ist widerrufen und wird nicht eingetragen."
+   continue
+  fi
+  put 644 "$key" "/etc/schullinux-update/trust/$(basename "$key")"
+ done
 fi
 install -d -m 755 /etc/xdg/autostart
 cat >"$work/autostart" <<'EOF'

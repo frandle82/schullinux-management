@@ -19,6 +19,8 @@ rm -rf /opt/schullinux/static
 cp -a "$src/static" /opt/schullinux/
 install -d -m 755 /opt/schullinux/deployment/trust /opt/schullinux/agent-packages
 install -m 644 "$src"/deployment/trust/*.pub /opt/schullinux/deployment/trust/
+install -d -m 755 /opt/schullinux/deployment/server
+install -m 755 "$src"/deployment/server/*.sh /opt/schullinux/deployment/server/
 [[ ! -d "$src/agent-packages" ]] || cp -a "$src/agent-packages/." /opt/schullinux/agent-packages/
 chown -R root:root /opt/schullinux
 [[ -f /etc/schullinux/veyon.json ]] || cat > /etc/schullinux/veyon.json <<'EOF'

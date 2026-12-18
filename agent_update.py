@@ -71,6 +71,7 @@ def scan(c, server_version, username="system"):
         folders = sorted(p for p in PACKAGES.glob("*.*.*") if p.is_dir() and VERSION.fullmatch(p.name))
     except OSError:
         folders = []
+    verified = []
     for folder in folders:
         try:
             raw, signature = (folder / "manifest.json").read_bytes(), (folder / "manifest.sig").read_bytes()
@@ -84,6 +85,16 @@ def scan(c, server_version, username="system"):
         except (updater.UpdateError, OSError, ValueError, KeyError) as error:
             problems.append({"version": folder.name, "error": str(error)[:200]})
             LOG.warning("Agent-Paket %s nicht übernommen: %s", folder.name, error)
+            continue
+        verified.append((folder, manifest, key, digest))
+    # Widerrufene Schlüssel (revoke_keys eines geprüften Pakets, das mit einem anderen Schlüssel signiert ist) gelten auch für den Server:
+    # Pakete mit diesem Schlüssel werden weder eingetragen noch verteilt (die Clients entfernen ihn bei der Installation).
+    revoked = {r for _, manifest, key, _ in verified for r in manifest.get("revoke_keys", []) if r != key}
+    for folder, manifest, key, digest in verified:
+        if key in revoked:
+            problems.append({"version": folder.name, "error": "Der Signaturschlüssel dieses Pakets wurde widerrufen"})
+            LOG.warning("Agent-Paket %s: Signaturschlüssel %s widerrufen", folder.name, key)
+            c.execute("UPDATE agent_packages SET status='revoked' WHERE version=? AND status<>'revoked'", (manifest["version"],))
             continue
         row = c.execute("SELECT manifest_sha256 FROM agent_packages WHERE version=?", (manifest["version"],)).fetchone()
         if row and row["manifest_sha256"] != digest:
@@ -106,6 +117,8 @@ def approve(c, version, username):
     row = package_row(c, version)
     if not row:
         raise ValueError("Paket unbekannt oder nicht geprüft")
+    if row["status"] == "revoked":
+        raise ValueError("Der Signaturschlüssel dieses Pakets wurde widerrufen")
     if row["status"] == "approved":
         return False
     c.execute("UPDATE agent_packages SET status='approved',approved_by=?,approved_at=? WHERE version=?", (username, int(time.time()), version))

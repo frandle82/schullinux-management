@@ -156,7 +156,7 @@ def install_feature_scripts(features, data, server_url, cert_file, migrate):
         if features.get("files", True):
             key = ssh.get("transfer_public_key", "")
             if not key:
-                say("Dateiübertragung einrichten", False, "Der Server hat keinen Transferschlüssel (deployment/server/transfer-key.sh)")
+                say("Dateiübertragung einrichten", False, "Der Server hat keinen Transferschlüssel: auf dem Server `sudo bash /opt/schullinux/deployment/server/transfer-key.sh` ausführen, dann das Gerät neu registrieren")
             else:
                 Path(work, "transfer.pub").write_text(key + "\n")
                 done = run(["bash", str(LIB / "install-transfer-client.sh"), str(Path(work, "transfer.pub"))])

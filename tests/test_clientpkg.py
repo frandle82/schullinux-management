@@ -93,5 +93,45 @@ class SetupTest(unittest.TestCase):
                 self.assertEqual(setup.main(), 1)
 
 
+class SigningToolTest(unittest.TestCase):
+    """Befunde B1 und B4 der Nachprüfung: Schlüssel nie lesbar für andere; Widerruf im Paket."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        trust = self.base / 'trust'
+        patcher = unittest.mock.patch.object(agentpkg, 'TRUST', trust)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def keygen(self):
+        keys = self.base / 'keys'
+        keys.mkdir(mode=0o755)
+        keys.chmod(0o755)  # schon vorhanden und für andere offen
+        agentpkg.cmd_keygen(unittest.mock.Mock(dir=str(keys)))
+        return keys
+
+    def test_b4_key_and_directory_are_private(self):
+        import os, stat
+        keys = self.keygen()
+        self.assertEqual(stat.S_IMODE(os.stat(keys).st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(os.stat(keys / 'update-signing.key').st_mode), 0o600)
+
+    def test_b1_build_writes_revoke_keys_and_refuses_a_revoked_key_still_in_trust(self):
+        keys = self.keygen()
+        out = self.base / 'out'
+        gone = 'a' * 16
+        agentpkg.cmd_build(unittest.mock.Mock(key=str(keys / 'update-signing.key'), out=str(out), revoke=[gone]))
+        manifest = json.loads(next(out.glob('*/manifest.json')).read_text())
+        self.assertEqual(manifest['revoke_keys'], [gone])
+        (agentpkg.TRUST / f'{gone}.pub').write_text('x')
+        with self.assertRaises(SystemExit):
+            agentpkg.cmd_build(unittest.mock.Mock(key=str(keys / 'update-signing.key'), out=str(out), revoke=[gone]))
+        with self.assertRaises(SystemExit):  # der eigene Signaturschlüssel kann nicht widerrufen werden
+            own = next(agentpkg.TRUST.glob('*.pub')).stem
+            agentpkg.cmd_build(unittest.mock.Mock(key=str(keys / 'update-signing.key'), out=str(out), revoke=[own]))
+
+
 if __name__ == '__main__':
     unittest.main()

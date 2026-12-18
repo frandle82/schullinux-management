@@ -72,10 +72,15 @@ def sign(key, data):
 def cmd_keygen(args):
     directory = Path(args.dir).expanduser()
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(directory, 0o700)  # ein schon vorhandener, offener Ordner wird nicht übernommen
     key = directory / "update-signing.key"
     if key.exists():
         sys.exit(f"{key} existiert bereits und wird nicht überschrieben.")
-    subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(key)], check=True)
+    old_umask = os.umask(0o077)  # der Schlüssel entsteht nie lesbar für andere
+    try:
+        subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(key)], check=True)
+    finally:
+        os.umask(old_umask)
     os.chmod(key, 0o600)
     public = subprocess.run(["openssl", "ec", "-in", str(key), "-pubout"], check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
     identifier = updater.key_id(public)
@@ -90,13 +95,19 @@ def cmd_build(args):
     identifier = updater.key_id(public)
     if not (TRUST / f"{identifier}.pub").is_file():
         sys.exit("Der öffentliche Schlüssel dieses Signaturschlüssels fehlt in deployment/trust/.")
+    revoke = sorted(set(args.revoke or []))
+    for item in revoke:
+        if not re.fullmatch(r"[0-9a-f]{16}", item) or item == identifier:
+            sys.exit(f"--revoke {item}: keine gültige Schlüsselkennung (16 Hexzeichen) oder der eigene Signaturschlüssel.")
+        if (TRUST / f"{item}.pub").exists():
+            sys.exit(f"Der widerrufene Schlüssel {item} liegt noch in deployment/trust/: zuerst entfernen (sonst vertrauen ihm neue Clients wieder).")
     names, _ = build_files()
     files = {n: source_of(n).read_bytes() for n in names}
     for pub in sorted(TRUST.glob("*.pub")):  # alle vertrauten Schlüssel gehen mit, damit neue Clients dieselbe Vertrauensbasis haben
         files["trust-" + pub.name] = pub.read_bytes()
     version = agent_version()
     released = os.environ.get("SOURCE_DATE", "") or __import__("datetime").date.today().isoformat()
-    manifest = json.dumps(make_manifest(files, version, identifier, released), indent=1, sort_keys=True).encode() + b"\n"
+    manifest = json.dumps(make_manifest(files, version, identifier, released, revoke), indent=1, sort_keys=True).encode() + b"\n"
     out = Path(args.out) / version
     out.mkdir(parents=True, exist_ok=True)
     (out / "package.tar.gz").write_bytes(deterministic_tar(files))
@@ -242,6 +253,7 @@ def main():
     b = sub.add_parser("build")
     b.add_argument("--key", default="~/.schullinux-signing/update-signing.key")
     b.add_argument("--out", default=str(ROOT / "agent-packages"))
+    b.add_argument("--revoke", action="append", metavar="KENNUNG", help="Signaturschlüssel widerrufen (mehrfach möglich); dessen .pub muss aus deployment/trust/ entfernt sein")
     c = sub.add_parser("check")
     c.add_argument("--out", default=str(ROOT / "agent-packages"))
     d = sub.add_parser("deb")

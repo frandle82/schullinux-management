@@ -1,5 +1,18 @@
 # Änderungsprotokoll
 
+## v0.13.2
+
+**Sicherheits- und Stabilitätskorrekturen für den Testserver.** Keine Datenbankänderung, Agent 0.7.2, Server und Client-Paket 0.13.2. Grundlage: die offenen Punkte N1–N4 und N8 der Sicherheitsprüfung 0.13.0 und die Nachprüfung der zuvor nicht geprüften Dateien (docs/SICHERHEITSPRUEFUNG_0.13.0.md).
+
+- **Updater:** Bereitstellungsordner und Auftragsordner müssen echte Verzeichnisse sein, sonst weder lesen noch löschen (N1). Die Sicherung enthält die Vertrauensschlüssel, die Wiederherstellung stellt sie her (N2). Nur EC-P-256-Schlüssel zählen, auch bei mitgelieferten Schlüsseln (N3). Widerrufene Schlüssel stehen dauerhaft in `/etc/schullinux-update/revoked` und werden weder von älteren Paketen noch vom Installer wieder eingetragen (B1).
+- **Server:** Pakete mit einem widerrufenen Signaturschlüssel werden nicht eingetragen, nicht freigegeben und nicht verteilt (N4). `known_hosts` wird beim Löschen eines Geräts bereinigt und bei der Registrierung ersetzt statt gesammelt (N8). Die Erneuerung des Serverzertifikats ersetzt Schlüssel und Zertifikat erst nach vollständigem Erfolg (B3).
+- **Paketwerkzeug:** `agentpkg.py build --revoke KENNUNG` (B1); `keygen` legt Ordner `0700` und Schlüssel ohne Lesezugriff Dritter an (B4).
+- **Installer** (`install-agent-client.sh`): Vorabprüfung vor der ersten Änderung statt Abbruch mit gemischter Version (B2).
+- **Server-Skripte:** `scripts/install.sh` und `scripts/update.sh` legen `deployment/server/*.sh` unter `/opt/schullinux/deployment/server/` ab. `sudo bash /opt/schullinux/deployment/server/transfer-key.sh` richtet den Transferschlüssel für die Dateiübertragung ein. Das Einrichtungsprogramm nennt diesen Weg.
+- **Zurückgestellt:** Präsentationsmodus ohne Veyon (Entscheidung Andreas). **Weiterhin offen:** Begrenzung der Registrierung je Adresse (Nginx bleibt laut Auftrag unverändert; Vorschlag in der Sicherheitsprüfung).
+
+**Update:** Server mit `sudo schullinux-update v0.13.2`, Clients über die Agent-Verwaltung (Paket 0.7.2). Der Updater selbst wird mit 0.7.2 ausgeliefert; die Sicherung der Vertrauensschlüssel (N2) greift erst bei Updates, die **von** 0.7.2 aus erfolgen.
+
 ## v0.13.1
 
 **Fehlerbehebung für den Testserver nach der ersten Praxisprüfung von 0.13.0** (Testclient Terra, Xubuntu). Keine Datenbankänderung. Agent 0.7.1, Server und Client-Paket 0.13.1.

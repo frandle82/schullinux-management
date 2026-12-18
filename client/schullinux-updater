@@ -11,7 +11,7 @@ keine Paketinstallation, keine Pfade oder Befehle aus dem Paket: Ziele stehen in
 
 Vertrag und Ablauf: docs/AGENT_UPDATE.md und docs/UPDATE_SECURITY.md. Die Signatur ist ECDSA P-256 mit SHA-256 (openssl).
 """
-import hashlib, json, os, re, shutil, subprocess, sys, tarfile, tempfile, time
+import hashlib, json, os, re, shutil, stat, subprocess, sys, tarfile, tempfile, time
 from pathlib import Path
 
 ROOT = Path(os.getenv("SCHULLINUX_UPDATER_ROOT", "/")) if os.getenv("SCHULLINUX_UPDATER_TEST") == "1" else Path("/")
@@ -57,7 +57,7 @@ def p(path):
 
 PATHS = {
     "state": "/var/lib/schullinux-update", "trust": "/etc/schullinux-update/trust", "stage": "/var/lib/schullinux-agent/update",
-    "agent_state": "/var/lib/schullinux-agent", "os_release": "/etc/os-release", "control": "/etc/schullinux-remote-control",
+    "revoked": "/etc/schullinux-update/revoked", "agent_state": "/var/lib/schullinux-agent", "os_release": "/etc/os-release", "control": "/etc/schullinux-remote-control",
 }
 
 
@@ -83,15 +83,39 @@ def openssl(*args, data=None):
     return done.stdout
 
 
+P256_SPKI = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")  # Kopf von SubjectPublicKeyInfo für EC P-256
+
+
 def key_id(public_pem):
-    """Kennung eines Prüfschlüssels: Anfang des SHA-256 seines DER-Formats (SubjectPublicKeyInfo)."""
+    """Kennung eines Prüfschlüssels: Anfang des SHA-256 seines DER-Formats (SubjectPublicKeyInfo). Nur EC P-256 ist zulässig."""
     der = openssl("pkey", "-pubin", "-outform", "DER", data=public_pem)
+    if len(der) != len(P256_SPKI) + 65 or not der.startswith(P256_SPKI):
+        raise UpdateError("invalid", "Prüfschlüssel ist kein EC-P-256-Schlüssel")
     return hashlib.sha256(der).hexdigest()[:16]
 
 
+def revoked_ids():
+    """Dauerhaft widerrufene Schlüsselkennungen (nur root schreibt die Datei). Ein erneut kopierter Schlüssel gilt trotzdem nicht."""
+    try:
+        return {x for x in p(PATHS["revoked"]).read_text().split() if KEY_RE.fullmatch(x)}
+    except OSError:
+        return set()
+
+
+def remember_revoked(ids):
+    known = revoked_ids() | {x for x in ids if KEY_RE.fullmatch(x)}
+    target = p(PATHS["revoked"])
+    target.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    new = target.with_name(target.name + ".new")
+    new.write_text("".join(x + "\n" for x in sorted(known)))
+    os.chmod(new, 0o644)
+    os.replace(new, target)
+
+
 def trusted_keys(directories):
-    """{key_id: pem-Datei}. Dateien, die nicht lesbar oder kein EC-P-256-Schlüssel sind, zählen nicht."""
+    """{key_id: pem-Datei}. Dateien, die nicht lesbar, kein EC-P-256-Schlüssel oder widerrufen sind, zählen nicht."""
     keys = {}
+    revoked = revoked_ids()
     for directory in directories:
         try:
             files = sorted(Path(directory).glob("*.pub"))
@@ -102,7 +126,9 @@ def trusted_keys(directories):
                 pem = path.read_bytes()
                 if len(pem) > 1024 or b"BEGIN PUBLIC KEY" not in pem:
                     continue
-                keys[key_id(pem)] = path
+                identifier = key_id(pem)
+                if identifier not in revoked:
+                    keys[identifier] = path
             except (OSError, UpdateError):
                 continue
     return keys
@@ -365,6 +391,15 @@ def make_backup(state, names, old_version):
             meta["files"][name] = {"sha256": sha256_file(backup / name), "mode": mode, "existed": True}
         else:
             meta["files"][name] = {"existed": False, "mode": mode}
+    # Vertrauensschlüssel gehören zum Stand: Ein zurückgerolltes Update darf deren Änderungen nicht behalten.
+    meta["trust"] = {}
+    trust_dir = p(PATHS["trust"])
+    if trust_dir.is_dir():
+        (backup / "trust").mkdir(mode=0o700)
+        for key in sorted(trust_dir.glob("*.pub")):
+            if key.is_file() and not key.is_symlink() and TRUST_FILE_RE.fullmatch(key.name):
+                shutil.copyfile(key, backup / "trust" / key.name)
+                meta["trust"][key.name] = sha256_file(backup / "trust" / key.name)
     (backup / "backup.json").write_text(json.dumps(meta))
     old = sorted(path for path in base.iterdir() if path.is_dir())
     for path in old[:-KEEP_BACKUPS]:
@@ -379,6 +414,26 @@ def latest_backup(state):
     except OSError:
         return None
     return candidates[-1] if candidates else None
+
+
+TRUST_FILE_RE = re.compile(r"[0-9a-f]{16}\.pub")
+
+
+def restore_trust(backup, meta):
+    """Stellt die Vertrauensschlüssel des gesicherten Standes her (ältere Sicherungen kennen sie nicht und lassen sie unverändert)."""
+    saved = meta.get("trust")
+    if not isinstance(saved, dict):
+        return
+    for name, digest in saved.items():
+        if not TRUST_FILE_RE.fullmatch(name) or sha256_file(backup / "trust" / name) != digest:
+            raise UpdateError("backup", "Sicherung der Vertrauensschlüssel ist beschädigt")
+    trust_dir = p(PATHS["trust"])
+    for name, digest in saved.items():
+        install_file(backup / "trust" / name, trust_dir / name, 0o644)
+    if trust_dir.is_dir():
+        for key in trust_dir.glob("*.pub"):
+            if key.name not in saved and TRUST_FILE_RE.fullmatch(key.name):
+                key.unlink()
 
 
 def restore_backup(backup):
@@ -396,6 +451,7 @@ def restore_backup(backup):
                 p(target).unlink()
             except FileNotFoundError:
                 pass
+    restore_trust(backup, meta)
     return meta["version"]
 
 
@@ -439,6 +495,29 @@ def healthy(version, since):
     return False
 
 
+def checked_stage(job):
+    """Bereitstellungsordner des Agenten: der Ordner und der Auftragsordner müssen echte Verzeichnisse sein, keine Verknüpfungen
+    (der Agent darf dort schreiben; root löscht den Ordner später)."""
+    root = p(PATHS["stage"])
+    stage = root / job
+    try:
+        for path in (root, stage):
+            if not stat.S_ISDIR(os.lstat(path).st_mode):
+                raise UpdateError("invalid", "Bereitstellungsordner ungültig")
+    except FileNotFoundError:
+        raise UpdateError("invalid", "Bereitstellungsordner fehlt")
+    if os.path.realpath(stage) != os.path.join(os.path.realpath(root), job):
+        raise UpdateError("invalid", "Bereitstellungsordner ungültig")
+    return stage
+
+
+def remove_stage(job):
+    try:
+        shutil.rmtree(checked_stage(job), ignore_errors=True)
+    except (UpdateError, OSError):
+        pass  # Verknüpfung oder fremder Pfad: nicht löschen
+
+
 def apply(job, version, server_version, key_dirs=None):
     if not (JOB_RE.fullmatch(job) and VERSION_RE.fullmatch(version) and VERSION_RE.fullmatch(server_version)):
         raise UpdateError("invalid", "Parameter ungültig")
@@ -451,6 +530,7 @@ def apply(job, version, server_version, key_dirs=None):
     backup = None
     try:
         # Zuerst in ein Verzeichnis kopieren, das nur root gehört: Der Agent darf die Dateien danach nicht mehr ändern.
+        stage = checked_stage(job)
         manifest_bytes = read_limited(stage / "manifest.json", MAX_MANIFEST)
         signature_bytes = read_limited(stage / "manifest.sig", 512)
         package = work / "package.tar.gz"
@@ -469,6 +549,8 @@ def apply(job, version, server_version, key_dirs=None):
         read_members(package, manifest, files)
         names = [n for n in ORDER if n in {x["path"] for x in manifest["files"]}]
         trust_files = [x["path"] for x in manifest["files"] if x["path"].startswith("trust-")]
+        for name in trust_files:
+            key_id((files / name).read_bytes())  # kein P-256-Schlüssel: Abbruch, bevor etwas installiert wird
         state.write(state="backing_up")
         backup = make_backup(state, names, installed)
         state.write(state="installing", from_version=installed)
@@ -478,7 +560,11 @@ def apply(job, version, server_version, key_dirs=None):
             install_file(files / name, p(target), mode)
             groups.add(group)
         trust_dir = p(PATHS["trust"])
+        gone = {x for x in manifest.get("revoke_keys", []) if x != identifier}
+        remember_revoked(gone)  # dauerhaft, bevor irgendein Schlüssel angefasst wird
         for name in trust_files:
+            if name[len("trust-"):-len(".pub")] in revoked_ids():
+                continue  # ein widerrufener Schlüssel wird nicht wieder eingetragen
             trust_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
             install_file(files / name, trust_dir / (name[len("trust-"):]), 0o644)
         for revoked in manifest.get("revoke_keys", []):
@@ -511,7 +597,7 @@ def apply(job, version, server_version, key_dirs=None):
             state.write(state="failed", error=message, code=code)
     finally:
         shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(stage, ignore_errors=True)
+        remove_stage(job)
     return State().read()
 
 
