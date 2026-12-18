@@ -22,7 +22,7 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 | Zentrale Agent-Updates, Agent-Verwaltung, Registrierung per Code, Client-Setup, .deb (0.13.0) | ja | ja (Attrappen) | nein | 0.13.0 |
 | Sicherheitskorrekturen N1–N4, N8, B1–B4 (0.13.2): Updater, Widerruf von Schlüsseln, `known_hosts`, Installer, Zertifikatserneuerung | ja | ja (Attrappen, 478 Tests) | nein | 0.13.2 |
 | Geräteeinrichtung (0.14.0): Dashboard-Assistent in fünf Schritten, Serienanlage, Diagnose, öffentliche Seite `/setup`, Schulkonfiguration (Methode A/B/C), GTK-Programm „SchulLinux Einrichtung“, Fortschritts- und Prüfmeldungen, Reparatur, Image-Vorbereitung | ja | ja (Attrappen; Browsertest nur Chrome; GTK-Oberfläche nie ausgeführt, nur ihre Logik) | nein | nein |
-| Server-Performance und Systemzustand (0.15.0): WAL, ereignisbasierte Zustellung, Pools, Übertragungsplätze, optionaler asynchroner Agentenserver, Bereich „Systemzustand“, Installer-Dateiliste | ja | ja (661 Tests, Browsertest) | nein (nur Simulation auf einem Mac) | nein (in Vorbereitung) |
+| Server-Performance und Systemzustand (0.15.0): WAL, ereignisbasierte Zustellung, Pools, Übertragungsplätze, optionaler asynchroner Agentenserver, Bereich „Systemzustand“, Installer-Dateiliste | ja | ja (661 Tests, Browsertest) | teilweise (Testserver und 2 echte Clients, keine Zielhardware) | 0.15.0 (Testversion) |
 | Benutzeranzeige, Online-Status, Screenshots, Prüfungsnachrichten ohne Veyon (0.13.0) | ja | ja | Testclient Terra: Screenshot, Vorschau, Live-Ansicht nach Korrektur laufend (0.13.1 behebt den Fehler `try_pull_sample` dauerhaft) | 0.13.1 |
 
 ## Praktisch bestätigt
@@ -30,6 +30,7 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 - Abnahme 0.6.1 (TESTING.md): Wartung samt Anzeige „Neustart läuft“.
 - Live-Ansicht (0.9.0-Testfassung, 2026-12-16): bewegtes Bild an Mac und iPad, sichtbarer Hinweis, Betrieb mit Internetsperre.
 - SFTP-Verteilung und Abgabeabruf mit einem Xubuntu-Testclient (frühere Version).
+- 0.15.0 (18.12.2026, Testserver): WAL und Systemzustand gegen Betriebssystemwerte, Async-Agentenserver mit zwei echten Clients, Nachricht, Sperren/Entsperren, Screenshot, Dienstneustart, 60-s-Agentenausfall, Zertifikatswiderruf mit Wiederregistrierung sowie Rückstufung auf 0.14.1 und Wiederherstellung auf 0.15.0. Grenzen und offene Szenarien: `PRAXISABNAHME_0.15.0.md`.
 
 ## Nicht praktisch bestätigt
 - Alles aus 0.14.0 (Geräteeinrichtung): echtes Xubuntu, .deb mit `dpkg`, GTK-Programm, Polkit, Firefox, Safari am iPad, QR mit Kamera, Raspberry Pi (PRAXISABNAHME_0.14.0.md).
@@ -52,5 +53,5 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 - Praxisabnahme 0.11.1 (TESTPROZEDUR.md, Update über v0.12.0, da es keinen Tag v0.11.1 gibt) auf dem Testserver, anschließend Entscheidung über die Produktivfreigabe.
 - Praxisabnahme 0.12.0 mit einem Testclient ohne Veyon (PRAXISABNAHME_0.12.0.md), Last auf echter Hardware (LASTTEST_0.12.0.md).
 - Verbleibende Veyon-Abhängigkeiten: VEYON_DEPENDENCIES.md.
-- Praxisabnahme 0.15.0 (PRAXISABNAHME_0.15.0.md): Messung auf echter Server- und Clienthardware (x86-64, Raspberry Pi 5), echter asynchroner Betrieb, iPad/Safari für „Systemzustand“. Bis dahin Hardware-Mindestanforderungen unverändert (HARDWARE_REQUIREMENTS.md).
+- Praxisabnahme 0.15.0 (PRAXISABNAHME_0.15.0.md): Zielhardware (x86-64 mit 4 Kernen/4 GB, Raspberry Pi 5), 25–200 Clients, iPad/Safari, Agent-Update/Restore, Transfer unter Last, Nginx-Weiterleitung sowie Stromtrennung mit zugestelltem Auftrag. Hardware-Mindestanforderungen bleiben unverändert.
 - Offen aus der Prüfung 0.15.0: Generationszähler bei doppelten offenen Abfragen desselben Geräts, Lesewarteschlange des asynchronen Servers hinter langen Schreibvorgängen, Entscheidung zu Nginx `X-Accel` (`www-data` kann `/var/lib/schullinux` nicht lesen). Aus 0.14.0: fälschbare `pgrep`-Diagnose, nicht verglichene `update_keys`.

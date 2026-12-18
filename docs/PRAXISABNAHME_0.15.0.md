@@ -1,6 +1,6 @@
 # Praxisabnahme 0.15.0 (Server-Leistung und Systemzustand)
 
-Diese Liste ist **noch nicht durchgeführt**. Alles bis hierhin ist nur automatisch mit Attrappen und Simulationen geprüft (docs/TESTING.md, LASTTEST_0.15.0.md). Erst nach Abschluss dieser Liste darf 0.15.0 als praktisch erprobt bezeichnet werden und dürfen Hardware-Mindestanforderungen gesenkt werden. Ein Punkt gilt nur als bestanden, wenn das Ergebnis am echten Gerät beobachtet wurde. Keine Produktivdaten, keine Veröffentlichung, keine Installation auf Schulserver oder Schülerclients ohne ausdrückliche Freigabe.
+Diese Liste ist **teilweise durchgeführt**. Die unten dokumentierten Ergebnisse stammen ausschließlich von nichtproduktiven Testsystemen am 18.12.2026. Erst nach Abschluss aller Szenarien darf 0.15.0 als praktisch erprobt bezeichnet werden und dürfen Hardware-Mindestanforderungen gesenkt werden. Ein Punkt gilt nur als bestanden, wenn das Ergebnis am echten Gerät beobachtet wurde.
 
 ## Testumgebung
 
@@ -9,6 +9,8 @@ Diese Liste ist **noch nicht durchgeführt**. Alles bis hierhin ist nur automati
 | Managementserver | Testserver (nicht produktiv). Vorgesehen: x86-64 mit 4 Kernen und 4 GB RAM (Zielwert dieser Version); zusätzlich Raspberry Pi 5, falls als Server vorgesehen. Typ, CPU, RAM, Datenträger (SSD, SD, eMMC) und Betriebssystem im Protokoll festhalten. |
 | Clients | mindestens ein echter Xubuntu-Client (Terra) bereits registriert; für Lasttests zusätzlich die simulierten Clients aus `tools/loadtest_tls.py` auf einem **zweiten** Rechner (nicht auf dem Server). |
 | Administrationsgerät | iPad, Safari, Hoch- und Querformat, Touchbedienung |
+
+Tatsächlich verwendet: Debian 13 (x86-64, 1 CPU-Kern, 967 MiB RAM) als Managementserver und zwei registrierte Ubuntu-26.04.1-Testclients. Diese Hardware liegt deutlich unter dem Zielwert; die Ergebnisse belegen keine Kapazität für 50 Clients.
 
 Vorbereitung: Sicherung des Servers prüfen (`ls /var/backups`), `sqlite3 /var/lib/schullinux/db.sqlite ".backup /root/vor-0.15.0.sqlite"`, Version und Commit des Tests notieren.
 
@@ -36,4 +38,17 @@ Nach Abschluss: Ergebnisse in diese Datei, Zustandsmatrix in CURRENT_STATE.md un
 
 | Nr | Ergebnis | Beobachtung | Datum |
 | --- | --- | --- | --- |
-| 1–14 | offen | | |
+| 1 | offen | Neuinstallation auf leerem Debian-13-System nicht ausgeführt. | |
+| 2 | offen | Update 0.14.1 → 0.15.0 mit `schullinux-update` nicht auf diesem Stand wiederholt; der Server lief bereits auf 0.15.0. | |
+| 3 | bestanden | Vollständige Rückstufung auf `v0.14.1` aus lokalem Release-Checkout: Health, 2 Benutzer, 2 Geräte und beide bestehenden Clients funktionierten; danach vollständige Wiederherstellung des gesicherten 0.15.0-Zustands. SQLite-Integrität vor und nachher `ok`. | 2026-12-18 |
+| 4 | nicht durchführbar | Beide Clients nutzen bereits Agent 0.7.2; es gab kein neueres freigegebenes Paket und keinen vorherigen erfolgreichen Update-Lauf für einen Restore. | 2026-12-18 |
+| 5 | teilweise | `/api/system` gegen `free`, `df`, Prozessdaten und Netzwerkzähler geprüft; Dienste aktiv, WAL und Integrität `ok`, 2 Agenten verbunden. Desktop-Ansicht und Warnanzeige für einen absichtlich beendeten Dienst nicht manuell geprüft. RX-Fehlerzähler der Server-Schnittstelle: 1.528. | 2026-12-18 |
+| 6 | nicht durchführbar | Kein iPad/Safari verfügbar. | |
+| 7 | teilweise | Nachricht an 2 echte Clients mit Async: beide bestätigt nach 0,64 s. Kein Lauf mit 25 oder 50 Clients und drei Lehrkräften. | 2026-12-18 |
+| 8 | offen | Zielhardware und 50 Clients für 30 Minuten Mischlast nicht vorhanden. | |
+| 9 | offen | Kein zweiter Rechner und keine 100/200 simulierten Clients gegen den Testserver eingesetzt. | |
+| 10 | teilweise | Async aktiviert; beide Clients ohne Neuregistrierung verbunden. Nachricht, Sperren/Entsperren, Livevorschau und Screenshot erfolgreich. Dienstneustart und 60-s-Ausfall eines Agenten mit Wiederverbindung geprüft. Zertifikatswiderruf wirkte sofort; kontrollierte Wiederregistrierung von Client1 und anschließende Nachricht erfolgreich. Zentraler Agent-Update/Restore nicht möglich (siehe Nr. 4); Rückkehr zu `threads` nicht ausgeführt, da Async auf Wunsch für Beobachtung aktiv bleibt. | 2026-12-18 |
+| 11 | nicht durchführbar | Nur 2 Clients verfügbar; Client1 meldet bei der Einrichtung, dass das Profilwerkzeug für Dateiübertragung aktualisiert werden muss. Keine Profil- oder Transferänderung vorgenommen. | 2026-12-18 |
+| 12 | offen | `X-Accel-Redirect` bleibt ohne Sicherheitsentscheidung deaktiviert. | |
+| 13 | nicht durchführbar | Kein Raspberry Pi 5 vorhanden. | |
+| 14 | teilweise | Hauptprozess des Dienstes mit `SIGKILL` beendet; systemd startete ihn automatisch neu, Datenbankintegrität `ok`, beide Agenten wieder verbunden. Kein Auftrag im Zustand `delivered` während des Abbruchs erzeugt; Stromtrennung nicht geprüft. | 2026-12-18 |
