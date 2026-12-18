@@ -172,6 +172,12 @@ def config():
                 LOG.warning("Agent-Konfiguration: %s muss eine ganze Zahl von %d bis %d sein; es gilt der Standard", key, low, high)
             else:
                 limits[key] = data[key]
+    for key in ("channel", "keepalive"):  # channel: persistenter Kanal (Standard an, nur engine async); keepalive: HTTP/1.1-Messvariante (Standard aus)
+        if key in data:
+            if type(data[key]) is not bool:
+                LOG.warning("Agent-Konfiguration: %s muss true oder false sein; es gilt der Standard", key)
+            else:
+                limits[key] = data[key]
     return {"bind": bind, "port": port, "server_names": names, "engine": engine, **limits}
 
 
@@ -512,7 +518,8 @@ def list_agents(c, admin=False):
             "verbunden" if row["last_seen_at"] and now - row["last_seen_at"] < ONLINE_AFTER else "getrennt"
         item = {"device_id": row["device_id"], "state": state, "version": row["version"],
                 "capabilities": json.loads(row["capabilities"]), "enrolled_at": row["enrolled_at"],
-                "last_seen_at": row["last_seen_at"], "report": json.loads(row["report"] or "{}")}
+                "last_seen_at": row["last_seen_at"], "report": json.loads(row["report"] or "{}"),
+                "channel": row["device_id"] in CHANNEL_DEVICES}
         item["features"] = json.loads(row["features"] or "{}")
         if admin:
             item["certificate_fingerprint"] = row["certificate_fingerprint"]
@@ -559,6 +566,7 @@ def notify(devices=None):
         hook(devices)
 
 
+CHANNEL_DEVICES = set()  # Geräte mit offenem persistentem Kanal (pflegt agent_channel.Registry, nur Anzeige)
 GENERATION, GENERATION_LOCK = {}, threading.Lock()  # je Gerät: Nummer der jüngsten offenen Meldung (0.15.1)
 
 
@@ -573,6 +581,20 @@ def new_generation(device_id):
 def is_current(device_id, generation):
     with GENERATION_LOCK:
         return GENERATION.get(device_id) == generation
+
+
+def is_active(connect, print_):
+    with connect() as c:
+        return c.execute(ACTIVE_SQL, (print_,)).fetchone() is not None
+
+
+def apply_ack(connect, device_id, ids):
+    """Empfangsbestätigung des Agenten (persistenter Kanal): nur für eigene, zugestellte oder laufende Aufträge, nur einmal."""
+    if not ids:
+        return 0
+    with connect() as c:
+        return c.execute("UPDATE agent_jobs SET ack_at=? WHERE device_id=? AND ack_at IS NULL AND status IN ('delivered','running') AND id IN (%s)"
+                         % ",".join("?" * len(ids)), (int(clock()), device_id, *ids)).rowcount
 
 
 def requeue_undelivered(connect, commands):

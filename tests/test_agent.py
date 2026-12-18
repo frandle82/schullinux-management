@@ -25,6 +25,11 @@ class AgentTest(unittest.TestCase):
         # sqlite3-Verbindungen aus "with app.con()" schließt erst die Speicherbereinigung; select() im Client
         # verträgt nur Deskriptoren unter 1024, und hier laufen Server und Client im selben Prozess.
         gc.collect()
+        # Die bisherigen Tests prüfen die HTTP-Langabfrage; der persistente Kanal hat eigene Tests (tests/test_agent_channel.py).
+        patcher = patch.dict(os.environ, {'SCHULLINUX_NO_CHANNEL': '1'})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(client.close_channel)
         self.modes = {}
         self.tmp = tempfile.TemporaryDirectory()
         base = Path(self.tmp.name)

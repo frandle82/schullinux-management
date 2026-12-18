@@ -7,6 +7,10 @@ Zustellzeit einer Sammelaktion über die echte Weboberflächen-API. Der Lasterze
 Läuft auf Linux (/proc) und macOS (ps). SIMULATION: kein Netz außer Loopback, keine echten Clients (docs/LASTTEST_0.15.0.md).
 
   python3 tools/loadtest_tls.py [--engine threads|async|beide] [--clients 10,50,100,200] [--seconds 40] [--json datei.json]
+  python3 tools/loadtest_tls.py --transport longpoll,keepalive,channel --clients 50,200   (0.16.0: Vergleich der Verbindungsarten, immer engine async)
+
+Verbindungsarten (nur mit --transport): longpoll = bisher (je Meldung neue TLS-Verbindung, HTTP/1.0); keepalive = HTTP/1.1 mit offener Verbindung
+(experimentelle Option "keepalive" in agent.json); channel = persistenter WebSocket-Kanal (agent_channel.py), Meldung alle 25 s, Auftrag per Push.
 """
 import argparse, asyncio, http.client, json, os, platform, socket, ssl, subprocess, sys, tempfile, time
 from pathlib import Path
@@ -40,13 +44,13 @@ def proc_stats(pid):
     return int(out[0]) / 1024, threads, cpu
 
 
-def prepare(base, clients, agent_port, engine):
+def prepare(base, clients, agent_port, engine, transport="longpoll"):
     """Datenbank, Zertifizierungsstelle, Geräte, Agenten und Client-Zertifikate vorbereiten (im Lasterzeuger, vor dem Serverstart)."""
     os.environ.update(SCHULLINUX_DATA_DIR=str(base), SCHULLINUX_DB=str(base / "db.sqlite"), SCHULLINUX_INITIAL_PASSWORD=PASSWORD)
     import agent_server, app
     cfg = base / "agent.json"
     cfg.write_text(json.dumps({"enabled": True, "bind": "127.0.0.1", "port": agent_port, "server_names": ["127.0.0.1"], "engine": engine,
-                          "per_address": 1000, "max_connections": 4000}))  # alle simulierten Clients teilen die Adresse 127.0.0.1
+                          "per_address": 1000, "max_connections": 4000, "keepalive": transport == "keepalive"}))  # alle simulierten Clients teilen die Adresse 127.0.0.1
     agent_server.CFG = cfg
     app.init_db()
     directory = agent_server.ensure_pki(base, ["127.0.0.1"])
@@ -97,6 +101,89 @@ class Agent:
                 await asyncio.sleep(0.5)
 
 
+class KeepAliveAgent(Agent):
+    """HTTP/1.1: eine Verbindung bleibt offen, jede Meldung ist ein weiterer POST darauf (Langabfrage wait=25 wie bisher)."""
+
+    async def run(self, stop):
+        while not stop.is_set():
+            try:
+                reader, writer = await asyncio.open_connection("127.0.0.1", self.port, ssl=self.context)
+                while not stop.is_set():
+                    body = json.dumps({**BODY, "result": self.result}).encode()
+                    self.result = None
+                    writer.write(b"POST /v1/heartbeat HTTP/1.1\r\nHost: x\r\nConnection: keep-alive\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+                    await writer.drain()
+                    head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 40)
+                    length = int(next(l.split(b":")[1] for l in head.split(b"\r\n") if l.lower().startswith(b"content-length")))
+                    payload = await reader.readexactly(length)
+                    if not head.startswith(b"HTTP/1.1 200"):
+                        self.stats["errors"] += 1
+                        break
+                    self.stats["beats"] += 1
+                    commands = json.loads(payload).get("commands", [])
+                    if commands:
+                        self.stats["received"].append((time.monotonic(), self.i))
+                        self.result = {"id": commands[0]["id"], "ok": True}
+                writer.close()
+            except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ssl.SSLError, ValueError, StopIteration) as error:
+                self.stats["errors"] += 1
+                self.stats["last_error"] = repr(error)
+                await asyncio.sleep(0.5)
+
+
+class ChannelAgent(Agent):
+    """Persistenter WebSocket-Kanal: einmal verbinden, alle 25 s eine Meldung, Aufträge kommen ungefragt (Push)."""
+
+    async def run(self, stop):
+        import base64
+        sys.path.insert(0, str(ROOT))
+        import agent_channel
+        while not stop.is_set():
+            try:
+                reader, writer = await asyncio.open_connection("127.0.0.1", self.port, ssl=self.context)
+                key = base64.b64encode(os.urandom(16)).decode()
+                writer.write(f"GET /v2/channel HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n".encode())
+                await writer.drain()
+                head = await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), 15)
+                if not head.startswith(b"HTTP/1.1 101"):
+                    raise OSError("kein Kanal: " + head[:40].decode(errors="replace"))
+
+                async def send(value):
+                    writer.write(agent_channel.encode(agent_channel.TEXT, json.dumps(value).encode(), os.urandom(4)))
+                    await writer.drain()
+                await asyncio.wait_for(agent_channel.read_frame(reader, require_mask=False), 15)  # hello
+                seq = 0
+                while not stop.is_set():
+                    seq += 1
+                    await send({"t": "beat", "seq": seq, "body": {**BODY, "wait": 0, "result": self.result}})
+                    self.result = None
+                    deadline = time.monotonic() + 25
+                    while time.monotonic() < deadline and not stop.is_set():
+                        try:
+                            opcode, payload = await asyncio.wait_for(agent_channel.read_frame(reader, require_mask=False), max(0.1, deadline - time.monotonic()))
+                        except asyncio.TimeoutError:
+                            break
+                        if opcode != agent_channel.TEXT:
+                            raise OSError("Kanal beendet")
+                        message = json.loads(payload)
+                        if message.get("t") != "answer":
+                            continue
+                        self.stats["beats"] += 1 if message.get("re") else 0
+                        commands = message["body"].get("commands", [])
+                        if commands:
+                            self.stats["received"].append((time.monotonic(), self.i))
+                            self.result = {"id": commands[0]["id"], "ok": True}
+                            break  # Rückmeldung mit der nächsten Meldung senden
+                writer.close()
+            except (OSError, asyncio.TimeoutError, asyncio.IncompleteReadError, ssl.SSLError, ValueError, agent_channel.ProtocolError) as error:
+                self.stats["errors"] += 1
+                self.stats["last_error"] = repr(error)
+                await asyncio.sleep(0.5)
+
+
+AGENTS = {"longpoll": Agent, "keepalive": KeepAliveAgent, "channel": ChannelAgent}
+
+
 def web(port, method, path, data=None, headers=None):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
     conn.request(method, path, json.dumps(data) if data is not None else None, {"Content-Type": "application/json", **(headers or {})})
@@ -104,11 +191,11 @@ def web(port, method, path, data=None, headers=None):
     return response.status, dict(response.getheaders()), json.loads(response.read() or b"{}")
 
 
-async def scenario(engine, clients, seconds, teachers=3):
+async def scenario(engine, clients, seconds, teachers=3, transport="longpoll"):
     with tempfile.TemporaryDirectory() as tmp:
         base = Path(tmp)
         web_port, agent_port = free_port(), free_port()
-        directory, certs, cfg = prepare(base, clients, agent_port, engine)
+        directory, certs, cfg = prepare(base, clients, agent_port, engine, transport)
         env = {**os.environ, "SCHULLINUX_AGENT_CONFIG": str(cfg), "SCHULLINUX_CONFIG": str(base / "veyon.json"), "PYTHONUNBUFFERED": "1"}
         server = subprocess.Popen([sys.executable, str(ROOT / "manage.py"), "serve", "--bind", "127.0.0.1", "--port", str(web_port)], env=env,
                                   stdout=subprocess.DEVNULL, stderr=None if os.getenv("LOADTEST_VERBOSE") else subprocess.DEVNULL, cwd=ROOT)
@@ -131,7 +218,7 @@ async def scenario(engine, clients, seconds, teachers=3):
                 heads.append({"Cookie": h["Set-Cookie"].split(";")[0], "X-CSRF-Token": d["csrf"]})
             stats = {"beats": 0, "errors": 0, "received": [], "last_error": ""}
             stop = asyncio.Event()
-            tasks = [asyncio.ensure_future(Agent(i, directory, certs, agent_port, stats).run(stop)) for i in range(1, clients + 1)]
+            tasks = [asyncio.ensure_future(AGENTS[transport](i, directory, certs, agent_port, stats).run(stop)) for i in range(1, clients + 1)]
             await asyncio.sleep(min(15, 3 + clients / 10))  # alle Agenten verbinden lassen
             idle0, t0 = proc_stats(server.pid), time.monotonic()
             await asyncio.sleep(seconds / 2)
@@ -166,7 +253,7 @@ async def scenario(engine, clients, seconds, teachers=3):
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             latencies.sort()
-            return {"Engine": engine, "Clients": clients, "Lehrkräfte": teachers,
+            return {"Engine": engine, **({"Verbindung": transport} if transport != "longpoll" else {}), "Clients": clients, "Lehrkräfte": teachers,
                     "Leerlauf_CPU_Prozent_eines_Kerns": round(100 * (idle1[2] - idle0[2]) / idle_wall, 1), "Leerlauf_RSS_MB": round(idle1[0], 1), "Threads_Server": idle1[1],
                     "Betrieb_CPU_Prozent_eines_Kerns": round(100 * (work1[2] - work0[2]) / work_wall, 1), "Betrieb_RSS_MB": round(work1[0], 1), "Threads_Server_Betrieb": work1[1],
                     "Sammelaktionen": rounds, "Zustellung_letztes_Gerät_s_Median": round(latencies[len(latencies) // 2], 2) if latencies else None,
@@ -185,17 +272,22 @@ def main():
     parser.add_argument("--engine", default="beide")
     parser.add_argument("--clients", default="10,50,100,200")
     parser.add_argument("--seconds", type=int, default=40)
+    parser.add_argument("--transport", help="longpoll,keepalive,channel (immer mit engine async)")
     parser.add_argument("--json")
     parser.add_argument("--one", action="store_true", help="intern: genau ein Szenario in diesem Prozess")
     args = parser.parse_args()
     if args.one:  # Modulzustand (Datenbankpfad) gilt je Prozess: jedes Szenario braucht einen eigenen
-        print(json.dumps(asyncio.run(scenario(args.engine, int(args.clients), args.seconds)), ensure_ascii=False))
+        print(json.dumps(asyncio.run(scenario(args.engine, int(args.clients), args.seconds, transport=args.transport or "longpoll")), ensure_ascii=False))
         return
     engines = ("threads", "async") if args.engine == "beide" else (args.engine,)
+    transports = args.transport.split(",") if args.transport else [None]
+    if args.transport:
+        engines = ("async",)
     results = []
     for clients in [int(x) for x in args.clients.split(",")]:
-        for engine in engines:
-            done = subprocess.run([sys.executable, __file__, "--one", "--engine", engine, "--clients", str(clients), "--seconds", str(args.seconds)],
+        for engine, transport in [(e, t) for e in engines for t in transports]:
+            done = subprocess.run([sys.executable, __file__, "--one", "--engine", engine, "--clients", str(clients), "--seconds", str(args.seconds),
+                                   *(["--transport", transport] if transport else [])],
                                   capture_output=True, text=True)
             lines = [l for l in done.stdout.splitlines() if l.startswith("{")]
             result = json.loads(lines[-1]) if lines else {"Engine": engine, "Clients": clients, "Fehler": "Szenario abgebrochen: " + done.stderr[-300:]}

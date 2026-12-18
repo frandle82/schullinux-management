@@ -85,3 +85,10 @@ Neuer Bereich „Systemzustand“ mit `GET /api/system` (SERVER_MONITORING.md). 
 
 ## 5. Offene Punkte
 Messung auf Zielhardware (x86-64 mit 4 Kernen/4 GB und Raspberry Pi 5), Praxisabnahme des asynchronen Servers, Entscheidung zur Nginx-Weiterleitung, persistente Agentenverbindung (Clientänderung), Prüfung von 100 und 200 echten Clients. Siehe PRAXISABNAHME_0.15.0.md und ROADMAP.md.
+
+## 0.16.0 – Nachtrag: persistenter Kanal, ASGI, Server-Sent Events
+**Messung (simuliert, Loopback, LASTTEST_0.16.0.md):** Die Langabfrage kostet im Leerlauf weniger durch den TLS-Handschlag (alle 25 s und Gerät) als durch die Rückfrage alle 5 s je offener Meldung (`POLL_FALLBACK`); HTTP-Keep-Alive spart nur den Handschlag und ändert daran wenig, der WebSocket-Kanal entfällt beides. Entscheidung: **WebSocket** (nur `engine: async`); HTTP-Keep-Alive bleibt als nicht empfohlene Messoption (`"keepalive": true`) erhalten.
+**ASGI:** weiterhin nicht umgesetzt. Der Agentenverkehr ist asynchron (`agent_async.py`, Standardbibliothek); das Dashboard erzeugt bei drei Lehrkräften rund 0,3 Anfragen/s, die WSGI-Threads genügen, und ein Umbau von `app.py` brächte eine neue Abhängigkeit ohne gemessenen Nutzen.
+**Server-Sent Events:** nicht umgesetzt. Jede Verbindung belegte im WSGI-Modell einen der 32 Anfrageplätze dauerhaft; die Abfrage alle 20 s ist für 50 Geräte und drei Lehrkräfte unkritisch. Neu bewerten, wenn das Dashboard Echtzeitstatus mit weniger als 5 s Verzögerung braucht (dann zusammen mit ASGI).
+**Gemeinsamer Gerätestatus:** `agents`, `agent_jobs` und `live_sessions` sind die einzige Quelle; Kanal, Langabfrage, Dashboard (`/api/devices/status`, `/api/agents`) und Systemzustand lesen sie. Es gibt keinen weiteren Zwischenspeicher und keine redundanten Abfragen zwischen Kanal und Dashboard; Live-Start, Live-Ende und Internetsperre wecken seit 0.16.0 gezielt das betroffene Gerät statt aller.
+**Datenbank:** WAL mit `synchronous=FULL` unverändert; die Sicherheitsprotokollierung (`audit`, `live_log`) schreibt weiterhin synchron in derselben Transaktion wie die Aktion.

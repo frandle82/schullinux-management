@@ -232,7 +232,7 @@ def agent_state(c, agent_server, now):
         versions[item["version"] or "unbekannt"] = versions.get(item["version"] or "unbekannt", 0) + 1
         if item["last_seen_at"]:
             newest = max(newest or 0, item["last_seen_at"])
-    return {**counts, "gesamt": sum(counts.values()), "versionen": versions,
+    return {**counts, "gesamt": sum(counts.values()), "versionen": versions, "kanaele": len(agent_server.CHANNEL_DEVICES),
             "letzte_meldung_vor_s": None if newest is None else max(0, int(now - newest))}
 
 

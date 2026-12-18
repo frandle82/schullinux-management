@@ -9,6 +9,7 @@ Bestehende registrierte Clients brauchen keine Änderung (HTTP/1.0 mit Connectio
 import asyncio, http, json, logging, re, socket, ssl, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
+import agent_channel
 import agent_server as core
 import agent_update
 import onboarding
@@ -16,6 +17,8 @@ import onboarding
 LOG = logging.getLogger("schullinux.agent")
 DB_WORKERS = 8  # gleichzeitige Auftragsprüfungen je Meldung (überwiegend Lesen; Ablauf und Zustellung schreiben kurz, Sperren sind selten); feste Obergrenze unabhängig von der Zahl der Geräte
 WRITE_WORKERS = 4  # Schreibvorgänge (Meldungen, Bilder, Berichte): warten sie auf eine Sperre, bleiben die Abfragen der übrigen Geräte unberührt (0.15.1)
+ASYNC_CONNECTIONS = 600  # Standard bei engine async: jeder Agent hält dauerhaft einen Kanal (Platz für 200 Geräte samt Neuverbindungen; Dateideskriptoren beachten)
+KEEPALIVE_IDLE = 90  # Sekunden, die eine ruhende HTTP/1.1-Verbindung (nur Messvariante, agent.json "keepalive") offen bleibt
 IO_WORKERS = 2  # Dateien lesen (Agent-Pakete): ein großer Download blockiert weder Abfragen noch Schreibvorgänge
 MAX_HEADER = 16384
 SHOT_PATH = re.compile(r"/v1/screenshot/([0-9a-f]{32})")
@@ -31,8 +34,10 @@ class AsyncServer:
 
     def __init__(self, address, context, connect_db, limits=None):
         self.context, self.connect_db = context, connect_db
-        self.max_connections = (limits or {}).get("max_connections", core.MAX_CONNECTIONS)
+        self.max_connections = (limits or {}).get("max_connections", ASYNC_CONNECTIONS)
         self.per_address = (limits or {}).get("per_address", core.PER_ADDRESS)
+        self.channel_enabled = (limits or {}).get("channel", True)
+        self.keepalive = (limits or {}).get("keepalive", False)  # experimentell: nur für den Messvergleich (tools/loadtest_transport.py)
         family = socket.AF_INET6 if ":" in address[0] else socket.AF_INET
         self.socket = socket.socket(family, socket.SOCK_STREAM)
         self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -44,6 +49,7 @@ class AsyncServer:
         self.writers = ThreadPoolExecutor(max_workers=WRITE_WORKERS, thread_name_prefix="sl-agent-wr")
         self.files = ThreadPoolExecutor(max_workers=IO_WORKERS, thread_name_prefix="sl-agent-io")
         self.loop, self.events, self.active, self.total = None, {}, {}, 0
+        self.channels = agent_channel.Registry()
         self.stopped, self.ready = threading.Event(), threading.Event()
         self.stop_requested = False
 
@@ -147,6 +153,7 @@ class AsyncServer:
                 pass
 
     def _wake(self, devices):
+        self.channels.wake(devices)
         for device, event in list(self.events.items()):
             if devices is None or device in devices:
                 event.set()
@@ -163,11 +170,12 @@ class AsyncServer:
         return self.loop.run_in_executor(self.files, function, *args)
 
     @staticmethod
-    async def answer(writer, status, value=None, raw=None, content_type="application/json; charset=utf-8"):
+    async def answer(writer, status, value=None, raw=None, content_type="application/json; charset=utf-8", keep=False):
         if raw is None:
             raw = json.dumps(value, ensure_ascii=False).encode()
         phrase = http.HTTPStatus(status).phrase
-        writer.write(f"HTTP/1.0 {status} {phrase}\r\nContent-Type: {content_type}\r\nContent-Length: {len(raw)}\r\nConnection: close\r\n\r\n".encode() + raw)
+        version, connection = ("1.1", "keep-alive") if keep else ("1.0", "close")
+        writer.write(f"HTTP/{version} {status} {phrase}\r\nContent-Type: {content_type}\r\nContent-Length: {len(raw)}\r\nConnection: {connection}\r\n\r\n".encode() + raw)
         await writer.drain()
 
     async def read_request(self, reader):
@@ -190,6 +198,7 @@ class AsyncServer:
             headers[key] = value.strip()
         if "transfer-encoding" in headers:
             raise BadRequest()
+        headers[":version"] = parts[2]
         return parts[0], parts[1], headers
 
     async def serve(self, reader, writer, address, remaining):
@@ -198,21 +207,58 @@ class AsyncServer:
         if not der:
             return
         print_ = core.fingerprint(der)
-        try:
-            # Frist bis zur geprüften Meldung (wie bisher), danach darf die Meldung auf Aufträge warten.
-            async with asyncio.timeout(remaining) as deadline:  # Handschlag und Anfrage zusammen höchstens DEADLINE (wie der Thread-Server)
-                method, path, headers = await self.read_request(reader)
-                if method == "POST":
-                    state = await self.post(reader, writer, path, headers, print_, address, deadline)
-                elif method == "GET":
-                    await self.get(writer, path, print_)
-                    return
-                else:
-                    return await self.answer(writer, 501, {"error": "Nicht unterstützt"})
-        except BadRequest:
-            return await self.answer(writer, 400, {"error": "Anfrage ungültig"})
-        if state:  # Meldung mit offener Wartezeit
-            await self.wait_for_commands(reader, writer, print_, *state)
+        first = True
+        while True:
+            state, keep = None, False
+            try:
+                # Frist bis zur geprüften Meldung (wie bisher), danach darf die Meldung auf Aufträge warten.
+                async with asyncio.timeout(remaining) as deadline:  # Handschlag und Anfrage zusammen höchstens DEADLINE (wie der Thread-Server)
+                    try:
+                        method, path, headers = await self.read_request(reader)
+                    except BadRequest:
+                        if first:
+                            raise
+                        return  # ruhende Verbindung (HTTP/1.1, nur Messvariante) vom Client beendet
+                    if method == "POST":
+                        state = await self.post(reader, writer, path, headers, print_, address, deadline)
+                        keep = bool(state) and self.keepalive and path == "/v1/heartbeat" and headers.get(":version") == "HTTP/1.1" \
+                            and "keep-alive" in headers.get("connection", "").lower()
+                    elif method == "GET" and path == agent_channel.PATH and self.channel_enabled:
+                        state = await self.upgrade(reader, writer, headers, print_, address)
+                        if not state:
+                            return
+                        deadline.reschedule(None)  # geprüft: ab jetzt gilt die Leerlaufzeit des Kanals
+                        return await state.run()
+                    elif method == "GET":
+                        await self.get(writer, path, print_)
+                        return
+                    else:
+                        return await self.answer(writer, 501, {"error": "Nicht unterstützt"})
+            except BadRequest:
+                return await self.answer(writer, 400, {"error": "Anfrage ungültig"})
+            if not state:
+                return
+            if not await self.wait_for_commands(reader, writer, print_, *state, keep=keep) or not keep:
+                return
+            first, remaining = False, KEEPALIVE_IDLE
+
+    async def upgrade(self, reader, writer, headers, print_, address):
+        """Persistenter Kanal (0.16.0): WebSocket nur für ein aktives Zertifikat; sonst dieselben Antworten wie bei /v1/heartbeat."""
+        if not agent_channel.valid_upgrade(headers):
+            await self.answer(writer, 400, {"error": "Anfrage ungültig"})
+            return None
+
+        def device():
+            with self.connect_db() as c:
+                row = c.execute(core.ACTIVE_SQL, (print_,)).fetchone()
+            return row["device_id"] if row else None
+        device_id = await self.run(device)
+        if device_id is None:
+            await self.answer(writer, 403, {"error": "Zertifikat ist nicht (mehr) zugelassen"})
+            return None
+        writer.write(agent_channel.handshake_response(headers["sec-websocket-key"]))
+        await asyncio.wait_for(writer.drain(), agent_channel.SEND_TIMEOUT)
+        return agent_channel.Channel(self, reader, writer, print_, address, device_id)
 
     # POST
 
@@ -269,7 +315,7 @@ class AsyncServer:
             core.notify([])
         return data, device_id
 
-    async def wait_for_commands(self, reader, writer, print_, data, device_id):
+    async def wait_for_commands(self, reader, writer, print_, data, device_id, keep=False):
         event = self.events.setdefault(device_id, asyncio.Event())
         limit = core.heartbeat_deadline(data)
         # Trennt der Client während des Wartens, endet die Meldung sofort (kein verwaister Zustand).
@@ -285,7 +331,7 @@ class AsyncServer:
                 done, _ = await asyncio.wait({wait, gone}, return_when=asyncio.FIRST_COMPLETED)
                 if gone in done:
                     wait.cancel()
-                    return
+                    return False
                 try:
                     wait.result()
                 except (asyncio.TimeoutError, TimeoutError):
@@ -295,7 +341,8 @@ class AsyncServer:
             gone.cancel()
         # Trennte der Client schon, bevor etwas gesendet wurde, gehen zugestellte Aufträge zurück in die Warteschlange (0.15.1).
         response = await self.write(core.settle, self.connect_db, response, lambda: alive)
-        await self.answer(writer, *response)
+        await self.answer(writer, *response, keep=keep)
+        return True
 
     # GET
 

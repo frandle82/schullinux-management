@@ -6,11 +6,20 @@ Kontos zu: gelesen wird als Eigentümer der Quelle, geschrieben als Eigentümer
 des Ziels. Ein untergeschobener Link erreicht so nichts, was dieses Konto nicht
 ohnehin darf.
 
+Verzeichnisse im Schülerprofil (docs/DATEIVERZEICHNISKONZEPT.md):
+  ~/Unterricht       Originale der Lehrkraft, schreibgeschützt. Eine vom Schüler
+                     bearbeitete Datei wird nie ersetzt; eine neuere Fassung
+                     liegt dann als "Name (neu von Lehrkraft).ext" daneben.
+  ~/Arbeitsdateien   Schülerkopie jedes Originals (einmal angelegt, danach nie
+                     angefasst, nie überschrieben, nie gelöscht).
+  ~/Abgabe           Abgaben; werden in den SFTP-Ordner abgabe/ kopiert, dazu
+                     schreibt jeder Lauf abgabe/.manifest.json (atomar).
+
 Mit --zurueckholen ORDNER kommen beim Profilreset gesicherte Abgaben wieder in
 den Austauschordner; gelesen wird als root aus der nur für root erreichbaren
 Sicherung, geschrieben als Transferkonto, ohne je etwas zu überschreiben.
 """
-import contextlib, errno, fcntl, os, pwd, re, secrets, stat, sys, unicodedata
+import contextlib, errno, fcntl, hashlib, json, os, pwd, re, secrets, stat, sys, time, unicodedata
 
 LOCK_DIR = "/run/schullinux-transfer"
 UNTERRICHT = "/srv/schullinux-transfer/unterricht"
@@ -26,6 +35,12 @@ BACKUP_NAME = re.compile(r"[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9]{6}")
 # Zurückgeholte Abgaben haben eigene Mengengrenzen und verdrängen keine neuen.
 RESTORED = re.compile("frueher-" + BACKUP_NAME.pattern + "_")
 MAX_DEPTH = 20
+# Nur für root: was zuletzt verteilt wurde (erkennt bearbeitete Dateien) und Prüfsummen der Abgaben.
+STATE_DIR = "/var/lib/schullinux-transfer"
+STATE_NAME = "state.json"
+WORK = "Arbeitsdateien"
+MANIFEST = ".manifest.json"
+MANIFEST_VERSION = 1
 
 
 def warn(message):
@@ -64,13 +79,103 @@ def directory(path):
         raise
 
 
-def publish(inp, st, name, target_dir, replace=True):
-    """Neue Datei schreiben und atomar umbenennen. False, wenn die Quelle sich änderte.
+def info(message):
+    print(message)
+
+
+def sig(st):
+    """Merkmale, an denen eine Datei als unverändert gilt (ctime lässt sich nicht fälschen)."""
+    return {"size": st.st_size, "ino": st.st_ino, "mtime_ns": st.st_mtime_ns, "ctime_ns": st.st_ctime_ns}
+
+
+def hash_open(inp, st):
+    """SHA-256 einer geöffneten Datei; None, wenn sie sich während des Lesens änderte."""
+    inp.seek(0)
+    digest, count = hashlib.sha256(), 0
+    while True:
+        chunk = inp.read(1048576)
+        if not chunk:
+            break
+        digest.update(chunk)
+        count += len(chunk)
+    after = os.fstat(inp.fileno())
+    if count != st.st_size or (after.st_size, after.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
+        return None
+    return digest.hexdigest()
+
+
+def hash_entry(fd, name, info_before):
+    """SHA-256 einer Datei im Verzeichnis fd (ohne Link-Folgen); None bei Änderung."""
+    handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+    with os.fdopen(handle, "rb") as inp:
+        digest = hashlib.sha256()
+        while True:
+            chunk = inp.read(1048576)
+            if not chunk:
+                break
+            digest.update(chunk)
+    if sig(os.stat(name, dir_fd=fd, follow_symlinks=False)) != sig(info_before):
+        return None
+    return digest.hexdigest()
+
+
+def acceptable_name(value):
+    """Wie app.submission_name: nur solche Abgaben holt der Server ab (Änderungen dort mitführen)."""
+    return (0 < len(value) <= 120 and value not in (".", "..")
+            and all(c in " ._-()+," or unicodedata.category(c)[0] in "LM" or unicodedata.category(c) == "Nd"
+                    for c in value))
+
+
+def state_dir_fd(create):
+    if create:
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+    return directory(STATE_DIR)
+
+
+def load_state():
+    """Zustand lesen. Fehlt er oder ist er unlesbar, gilt jede abweichende Datei als bearbeitet (sicher)."""
+    try:
+        fd = state_dir_fd(False)
+        try:
+            handle = os.open(STATE_NAME, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+            with os.fdopen(handle, "rb") as inp:
+                data = json.loads(inp.read(64 * 1024 * 1024))
+        finally:
+            os.close(fd)
+        if isinstance(data, dict) and data.get("version") == 1 and isinstance(data.get("files"), dict):
+            return data
+    except FileNotFoundError:
+        pass
+    except (OSError, ValueError) as error:
+        warn(f"Zustand {STATE_DIR}/{STATE_NAME} unlesbar, beginne neu (nichts wird ersetzt): {error}")
+    return {"version": 1, "files": {}, "abgabe": {}}
+
+
+def save_state(state):
+    fd = state_dir_fd(True)
+    tmp = ".state-" + secrets.token_hex(8)
+    try:
+        handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
+        with os.fdopen(handle, "wb") as out:
+            out.write(json.dumps(state, separators=(",", ":")).encode())
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(tmp, STATE_NAME, src_dir_fd=fd, dst_dir_fd=fd)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp, dir_fd=fd)
+        os.close(fd)
+
+
+def publish(inp, st, name, target_dir, replace=True, mode=0o640):
+    """Neue Datei schreiben und atomar umbenennen. SHA-256 des Geschriebenen, None wenn die Quelle sich änderte.
 
     Ohne replace wird nie überschrieben (FileExistsError).
     """
     tmp = ".sync-" + secrets.token_hex(16)
     out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=target_dir)
+    digest = hashlib.sha256()
+    inp.seek(0)
     try:
         with os.fdopen(out, "wb") as target:
             remaining = st.st_size
@@ -79,50 +184,347 @@ def publish(inp, st, name, target_dir, replace=True):
                 if not chunk:
                     break
                 target.write(chunk)
+                digest.update(chunk)
                 remaining -= len(chunk)
             after = os.fstat(inp.fileno())
             if remaining or (after.st_size, after.st_mtime_ns) != (st.st_size, st.st_mtime_ns):
-                return False
-            os.fchmod(target.fileno(), 0o640)
+                return None
+            os.fchmod(target.fileno(), mode)
         move = os.replace if replace else os.link
         move(tmp, name, src_dir_fd=target_dir, dst_dir_fd=target_dir)
-        return True
+        return digest.hexdigest()
     finally:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(tmp, dir_fd=target_dir)
 
 
-def copy(src, dst, reader, writer, max_files=None, max_total=None):
-    """Reguläre Dateien aus src nach dst kopieren. False bei mindestens einem Fehler."""
-    with as_user(reader):
+def has_room(fd, size):
+    space = os.fstatvfs(fd)
+    return space.f_bavail * space.f_frsize - size >= MIN_FREE
+
+
+# --- Unterricht (Originale) und Arbeitsdateien -----------------------------------------------
+
+class Window:
+    """~/Unterricht ist für den Schüler schreibgeschützt (0555), nur während des Abgleichs offen."""
+
+    def __init__(self, fd):
+        self.fd, self.opened = fd, False
+
+    def open(self):
+        if not self.opened:
+            try:
+                os.fchmod(self.fd, 0o755)
+            except OSError as error:
+                warn(f"Unterricht nicht beschreibbar zu machen: {error.strerror}")
+            self.opened = True
+
+    def close(self):
+        try:
+            if self.opened or stat.S_IMODE(os.stat(self.fd).st_mode) != 0o555:
+                os.fchmod(self.fd, 0o555)
+        except OSError as error:
+            warn(f"Unterricht nicht schreibgeschützt: {error.strerror}")
+
+
+def newer_name(name, number):
+    stem, ext = os.path.splitext(name)
+    return f"{stem} (neu von Lehrkraft{'' if number == 1 else ' ' + str(number)}){ext}"
+
+
+def own_name(name, number):
+    stem, ext = os.path.splitext(name)
+    return f"{stem} (Schülerfassung{'' if number == 1 else ' ' + str(number)}){ext}"
+
+
+def exists(fd, name):
+    try:
+        return os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+
+
+def lay_alongside(inp, st, make_name, target_dir, mode, same=None):
+    """Datei unter einem noch freien Namen ablegen; nie überschreiben. Name oder None."""
+    for number in range(1, 100):
+        candidate = make_name(number)
+        if exists(target_dir, candidate) is None:
+            if has_room(target_dir, st.st_size) and publish(inp, st, candidate, target_dir, replace=False, mode=mode):
+                return candidate
+            return None
+        if same and same(candidate):
+            return candidate
+    return None
+
+
+def record_placed(u, name, sha):
+    """Merkmale der eben abgelegten Datei, nur wenn der Inhalt wirklich dem Original entspricht."""
+    handle = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=u)
+    with os.fdopen(handle, "rb") as inp:
+        st = os.fstat(inp.fileno())
+        if stat.S_ISREG(st.st_mode) and hash_open(inp, st) == sha:
+            return {**sig(st), "sha": sha}
+    return None
+
+
+def seed(inp, st, name, w, rec, student):
+    """Schülerkopie in Arbeitsdateien einmal anlegen; danach nie wieder anfassen."""
+    if w is None or rec.get("seeded"):
+        return True
+    with as_user(student):
+        if exists(w, name) is not None:
+            rec["seeded"] = True  # gleichnamige Datei des Schülers bleibt unberührt
+            return True
+        if not has_room(w, st.st_size):
+            warn(f"{WORK}: zu wenig freier Speicher, Kopie von {name!r} fehlt")
+            return False
+        if publish(inp, st, name, w, replace=False, mode=0o644):
+            rec["seeded"] = True
+    return True
+
+
+def inspect(h, hs, rec, st, sha_o):
+    """'gleich' (entspricht dem Original), 'alt' (unverändert, aber älteres Original) oder 'bearbeitet'."""
+    old = rec.get("u")
+    if old and all(old[k] == v for k, v in sig(hs).items()):
+        sha_h = old["sha"]  # nichts seit der Ablage geschehen: ohne Lesen
+    elif hs.st_size in {st.st_size, old["size"] if old else -1}:
+        sha_h = hash_open(h, hs)
+    else:
+        sha_h = None
+    if sha_h is None:
+        return "bearbeitet", None
+    if sha_h == sha_o:
+        return "gleich", sha_h
+    if old and sha_h == old["sha"]:
+        return "alt", sha_h
+    return "bearbeitet", sha_h
+
+
+def place(name, a, u, w, rec, teacher, student, window):
+    """Ein Original abgleichen. False, wenn etwas nicht gelang (z. B. Ordner im Weg)."""
+    try:
+        with as_user(teacher):
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=a)
+    except OSError as error:
+        if error.errno == errno.ELOOP:  # Link: wird bewusst nicht übertragen
+            return True
+        raise
+    with os.fdopen(fd, "rb") as inp:
+        st = os.fstat(inp.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+            return True
+        if st.st_size > MAX_FILE:
+            warn(f"{name!r} ist zu groß und wird nicht übertragen")
+            return True
+        cached = rec.get("o")
+        if cached and all(cached[k] == v for k, v in sig(st).items()):
+            sha_o = cached["sha"]
+        else:
+            sha_o = hash_open(inp, st)
+            if sha_o is None:
+                warn(f"{name!r} wurde während der Übertragung geändert")
+                return True
+            rec["o"] = {**sig(st), "sha": sha_o}
+        return place_regular(name, inp, st, sha_o, u, w, rec, student, window)
+
+
+def place_regular(name, inp, st, sha_o, u, w, rec, student, window):
+    h = hs = None
+    verdict = "fehlt"
+    try:
+        with as_user(student):
+            try:
+                h = os.fdopen(os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=u), "rb")
+            except FileNotFoundError:
+                pass
+            except OSError as error:
+                if error.errno != errno.ELOOP:
+                    raise
+                verdict = "link"
+            if h is not None:
+                hs = os.fstat(h.fileno())
+                if not stat.S_ISREG(hs.st_mode):
+                    raise OSError(errno.EEXIST, "an dieser Stelle liegt keine reguläre Datei")
+                verdict, _ = inspect(h, hs, rec, st, sha_o)
+            if verdict == "gleich":
+                with contextlib.suppress(OSError):
+                    if hs.st_mode & 0o222:
+                        os.fchmod(h.fileno(), 0o444)
+                    hs = os.fstat(h.fileno())
+                rec["u"] = {**sig(hs), "sha": sha_o}
+            if verdict in ("fehlt", "link", "alt"):
+                if not has_room(u, st.st_size):
+                    warn(f"zu wenig freier Speicher, {name!r} wird nicht übertragen")
+                    return False
+                window.open()
+                if verdict == "alt" and not same_file(u, name, hs):
+                    verdict = "bearbeitet"  # inzwischen ersetzt: nicht anfassen
+                else:
+                    sha = publish(inp, st, name, u, replace=verdict != "fehlt", mode=0o444)
+                    if sha is None:
+                        warn(f"{name!r} wurde während der Übertragung geändert")
+                        return True
+                    if verdict == "alt":
+                        rescue_in_place_edit(h, hs, name, u)
+                    rec["u"] = record_placed(u, name, sha)
+        if verdict == "bearbeitet":
+            offer_new_version(name, inp, st, sha_o, u, rec, student, window)
+            return True
+        return seed(inp, st, name, w, rec, student) if rec.get("u") else True
+    finally:
+        if h is not None:
+            h.close()
+
+
+def same_file(u, name, hs):
+    now = exists(u, name)
+    return now is not None and (now.st_ino, now.st_dev) == (hs.st_ino, hs.st_dev)
+
+
+def rescue_in_place_edit(h, hs, name, u):
+    """Hat der Schüler die alte Datei noch während des Ersetzens beschrieben, ihren Inhalt als eigene Datei sichern."""
+    now = os.fstat(h.fileno())
+    if (now.st_size, now.st_mtime_ns) == (hs.st_size, hs.st_mtime_ns):
+        return
+    kept = lay_alongside(h, now, lambda n: own_name(name, n), u, 0o644)
+    warn(f"{name!r} wurde beim Aktualisieren geändert; die Schülerfassung liegt als {kept!r} im Ordner")
+
+
+def offer_new_version(name, inp, st, sha_o, u, rec, student, window):
+    """Bearbeitete Datei bleibt; eine neuere Originalfassung kommt unter anderem Namen daneben."""
+    old = rec.get("u")
+    if (old and old["sha"] == sha_o) or rec.get("neu") == sha_o:
+        return  # Original unverändert bzw. Hinweis liegt schon da
+    with as_user(student):
+        window.open()
+        def same(candidate):
+            return same_content(inp, candidate, u)
+        kept = lay_alongside(inp, st, lambda n: newer_name(name, n), u, 0o444, same)
+    if kept:
+        rec["neu"] = sha_o
+        info(f"{name!r} ist bearbeitet und bleibt unverändert; die neue Fassung liegt als {kept!r} im Ordner")
+    else:
+        warn(f"{name!r}: neue Fassung konnte nicht neben die bearbeitete Datei gelegt werden")
+
+
+def ensure_directory(parent, name):
+    """Unterordner des Schülerprofils öffnen, bei Bedarf anlegen; nie über einen Link."""
+    fd = directory(parent)
+    try:
+        try:
+            return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        except FileNotFoundError:
+            os.mkdir(name, 0o700, dir_fd=fd)
+            return os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+    finally:
+        os.close(fd)
+
+
+def distribute(src, home, teacher, student, state):
+    """Originale nach ~/Unterricht (schreibgeschützt), Schülerkopie nach ~/Arbeitsdateien. False bei Fehler."""
+    ok = True
+    with as_user(teacher):
         a = directory(src)
     try:
-        with as_user(writer):
-            b = directory(dst)
+        with as_user(student):
+            u = directory(home + "/Unterricht")
         try:
-            return copy_entries(a, b, src, reader, writer, max_files, max_total)
+            w = None
+            try:
+                with as_user(student):
+                    w = ensure_directory(home, WORK)
+            except OSError as error:
+                warn(f"{home}/{WORK}: {error.strerror}; Schülerkopien werden nicht angelegt")
+                ok = False
+            try:
+                ok = distribute_entries(a, u, w, state, teacher, student) and ok
+            finally:
+                if w is not None:
+                    os.close(w)
         finally:
-            os.close(b)
+            os.close(u)
     finally:
         os.close(a)
+    return ok
 
 
-def copy_entries(a, b, src, reader, writer, max_files, max_total):
+def distribute_entries(a, u, w, state, teacher, student):
     ok = True
+    files = state.setdefault("files", {})
+    with as_user(teacher):
+        names = sorted(os.listdir(a))
+    window = Window(u)
+    try:
+        for name in names:
+            if name.startswith("."):
+                continue
+            try:
+                ok = place(name, a, u, w, files.setdefault(name, {}), teacher, student, window) and ok
+            except OSError as error:
+                warn(f"Unterricht: {name!r} nicht übertragen: {error.strerror}")
+                ok = False
+    finally:
+        window.close()
+    return ok
+
+
+# --- Abgaben und Manifest ---------------------------------------------------------------------
+
+def submit(src, dst, student, transfer, state):
+    """~/Abgabe nach abgabe/ kopieren und .manifest.json schreiben (auch bei Fehlern: dann complete=false)."""
+    with as_user(transfer):
+        b = directory(dst)
+    try:
+        report = {"complete": True, "copied": {}}
+        ok = True
+        try:
+            with as_user(student):
+                a = directory(src)
+        except OSError as error:
+            warn(f"{src} -> {dst}: {error.strerror}")
+            return write_manifest_safely(b, transfer, state, report, False)
+        try:
+            ok = copy_entries(a, b, src, student, transfer, MAX_ABGABE_FILES, MAX_ABGABE_TOTAL, state, report)
+        except OSError as error:
+            warn(f"{src} -> {dst}: {error.strerror}")
+            report["complete"], ok = False, False
+        finally:
+            os.close(a)
+        return write_manifest_safely(b, transfer, state, report, ok) and ok
+    finally:
+        os.close(b)
+
+
+def write_manifest_safely(b, writer, state, report, ok):
+    try:
+        write_manifest(b, writer, state, report["complete"] and ok)
+        return ok
+    except OSError as error:
+        warn(f"{MANIFEST} nicht geschrieben: {error.strerror}")
+        return False
+
+
+def copy_entries(a, b, src, reader, writer, max_files, max_total, state, report):
+    ok = True
+    cache = state.setdefault("abgabe", {})
     with as_user(reader):
         names = sorted(os.listdir(a))
     # Die Grenzen gelten für den Zielbestand, nicht je Lauf: Umbenennen in der
     # Quelle darf das Ziel nicht unbegrenzt wachsen lassen.
-    sizes = {}
-    limited = max_files is not None or max_total is not None
-    if limited:
-        with as_user(writer):
-            sizes = present(b, lambda name: not name.startswith(".") and not RESTORED.match(name))
+    with as_user(writer):
+        sizes = present(b, lambda name: not name.startswith(".") and not RESTORED.match(name))
+    copied = report["copied"]
+
+    def incomplete(message):
+        warn(f"{src}: {message}")
+        report["complete"] = False
+
     for name in names:
         if name.startswith("."):
             continue
-        if limited and RESTORED.match(name):
-            warn(f"{src}: {name!r} beginnt wie eine zurückgeholte Abgabe und wird nicht übertragen")
+        if RESTORED.match(name):
+            incomplete(f"{name!r} beginnt wie eine zurückgeholte Abgabe und wird nicht übertragen")
             continue  # kein Fehlerstatus: sonst verdeckt ein Schüler echte Fehler im Journal
         try:
             with as_user(reader):
@@ -130,33 +532,102 @@ def copy_entries(a, b, src, reader, writer, max_files, max_total):
             with os.fdopen(fd, "rb") as inp:
                 st = os.fstat(inp.fileno())
                 if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1:
+                    incomplete(f"{name!r} ist keine einzelne reguläre Datei und wird nicht übertragen")
                     continue
                 if st.st_size > MAX_FILE:
-                    warn(f"{src}: {name!r} ist zu groß und wird nicht übertragen")
+                    incomplete(f"{name!r} ist zu groß und wird nicht übertragen")
                     continue
-                if ((max_files is not None and name not in sizes and len(sizes) >= max_files)
-                        or (max_total is not None
-                            and sum(sizes.values()) - sizes.get(name, 0) + st.st_size > max_total)):
-                    warn(f"{src}: Mengengrenze erreicht, {name!r} wird nicht übertragen")
-                    ok = False
-                    continue
+                if not acceptable_name(name):
+                    incomplete(f"{name!r} hat einen Namen, den der Server nicht abholt")
                 with as_user(writer):
-                    space = os.fstatvfs(b)
-                    if space.f_bavail * space.f_frsize - st.st_size < MIN_FREE:
-                        warn(f"{src}: zu wenig freier Speicher, {name!r} wird nicht übertragen")
+                    before = exists(b, name)
+                    old = cache.get(name)
+                    if (before is not None and old and old.get("src") == sig(st)
+                            and old.get("dst") == sig(before)):
+                        copied[name] = (sig(st), old["sha"])  # unverändert und schon vollständig drüben
+                        continue
+                    if ((max_files is not None and name not in sizes and len(sizes) >= max_files)
+                            or (max_total is not None
+                                and sum(sizes.values()) - sizes.get(name, 0) + st.st_size > max_total)):
+                        incomplete(f"Mengengrenze erreicht, {name!r} wird nicht übertragen")
                         ok = False
                         continue
-                    if publish(inp, st, name, b):
-                        sizes[name] = st.st_size
-                    else:
-                        warn(f"{src}: {name!r} wurde während der Übertragung geändert")
+                    if not has_room(b, st.st_size):
+                        incomplete(f"zu wenig freier Speicher, {name!r} wird nicht übertragen")
+                        ok = False
+                        continue
+                    sha = publish(inp, st, name, b)
+                    if sha is None:
+                        incomplete(f"{name!r} wurde während der Übertragung geändert")
+                        continue
+                    sizes[name] = st.st_size
+                    copied[name] = (sig(st), sha)
+                    cache[name] = {"src": sig(st), "dst": sig(os.stat(name, dir_fd=b, follow_symlinks=False)), "sha": sha}
         except OSError as error:
             if error.errno == errno.ELOOP:  # Link: wird bewusst nicht übertragen
+                incomplete(f"{name!r} ist ein Link und wird nicht übertragen")
                 continue
             # Eine einzelne Datei darf die übrigen nicht aufhalten.
-            warn(f"{src}: {name!r} nicht übertragen: {error.strerror}")
+            incomplete(f"{name!r} nicht übertragen: {error.strerror}")
             ok = False
+    # Hat sich eine kopierte Datei danach noch geändert, ist die Abgabe nicht vollständig.
+    for name, (source, _) in copied.items():
+        try:
+            with as_user(reader):
+                now = os.stat(name, dir_fd=a, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            report["complete"] = False
+            continue
+        if (now.st_size, now.st_mtime_ns) != (source["size"], source["mtime_ns"]):
+            incomplete(f"{name!r} wurde nach dem Kopieren geändert")
     return ok
+
+
+def write_manifest(b, writer, state, complete):
+    """Dateien im Abholordner mit Größe und SHA-256 als abgabe/.manifest.json (Temp-Datei, dann rename)."""
+    cache = state.setdefault("abgabe", {})
+    files = []
+    with as_user(writer):
+        seen = {}
+        for name in sorted(os.listdir(b)):
+            if name.startswith(".") or not acceptable_name(name):
+                continue
+            try:
+                info_now = os.stat(name, dir_fd=b, follow_symlinks=False)
+                if not stat.S_ISREG(info_now.st_mode):
+                    continue
+                entry = cache.get(name)
+                if entry and entry.get("dst") == sig(info_now):
+                    sha = entry["sha"]
+                else:
+                    sha = hash_entry(b, name, info_now)
+                    if sha is None:
+                        complete = False
+                        continue
+                    entry = {"src": None, "dst": sig(info_now), "sha": sha}
+                seen[name] = entry
+                files.append({"name": name, "size": info_now.st_size, "sha256": sha})
+            except OSError as error:
+                warn(f"{name!r} nicht im Manifest: {error.strerror}")
+                complete = False
+        cache.clear()
+        cache.update(seen)
+        payload = json.dumps({"version": MANIFEST_VERSION, "written_at": int(time.time()), "complete": bool(complete),
+                              "files": files}, separators=(",", ":")).encode()
+        tmp = ".manifest-" + secrets.token_hex(8)
+        handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640, dir_fd=b)
+        try:
+            with os.fdopen(handle, "wb") as out:
+                out.write(payload)
+                out.flush()
+                os.fchmod(out.fileno(), 0o640)
+                os.fsync(out.fileno())
+            os.replace(tmp, MANIFEST, src_dir_fd=b, dst_dir_fd=b)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp, dir_fd=b)
 
 
 def present(fd, wanted):
@@ -290,18 +761,23 @@ def restore_entries(a, b, folder, writer):
 
 def sync(teacher_src, home, submit_dst, student, transfer):
     """Beide Richtungen unabhängig voneinander abarbeiten."""
-    jobs = (
-        (teacher_src, home + "/Unterricht", transfer, student, {}),
-        (home + "/Abgabe", submit_dst, student, transfer,
-         {"max_files": MAX_ABGABE_FILES, "max_total": MAX_ABGABE_TOTAL}),
-    )
+    state = load_state()
     ok = True
-    for src, dst, reader, writer, limits in jobs:
+    jobs = (
+        (teacher_src, home + "/Unterricht", lambda: distribute(teacher_src, home, transfer, student, state)),
+        (home + "/Abgabe", submit_dst, lambda: submit(home + "/Abgabe", submit_dst, student, transfer, state)),
+    )
+    for src, dst, job in jobs:
         try:
-            ok = copy(src, dst, reader, writer, **limits) and ok
+            ok = job() and ok
         except OSError as error:
             warn(f"{src} -> {dst}: {error.strerror}")
             ok = False
+    try:
+        save_state(state)
+    except OSError as error:
+        warn(f"Zustand nicht gespeichert: {error.strerror}")
+        ok = False
     return ok
 
 

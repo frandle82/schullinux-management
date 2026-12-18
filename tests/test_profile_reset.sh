@@ -23,6 +23,7 @@ neu() { # frische Umgebung
   -e "s#/home/schueler#$T/home/schueler#g" -e "s#/opt/schule#$T/opt/schule#g" \
   -e "s#/srv/schullinux-transfer#$T/srv/schullinux-transfer#g" -e "s#/etc/#$T/etc/#g" \
   -e "s#/var/lib/schulprofil#$T/var/lib/schulprofil#g" -e "s#/var/lib/systemd#$T/var/lib/systemd#g" \
+  -e "s#/var/lib/schullinux-transfer#$T/var/lib/schullinux-transfer#g" \
   -e "s#/var/spool/cron#$T/var/spool/cron#g" -e "s#/run/schullinux-transfer#$T/run/schullinux-transfer#g" \
   -e "s#/usr/local/libexec#$T/libexec#g" "$repo/deployment/client/profilctl" >"$T/schulprofil"
  # Sicherheitsnetz: kein Systempfad darf übrig sein.
@@ -182,6 +183,31 @@ neu linkdrin; mkdir -p "$T/geheim" "$T/home/schueler/Abgabe"; echo geheim >"$T/g
 ln -s "$T/geheim" "$T/home/schueler/Abgabe/ordner"; ln -s "$T/geheim/s" "$T/srv/schullinux-transfer/abgabe/datei"; ok reset
 [[ $(cat "$T/geheim/s") == geheim && -L $(ordner)/home/ordner && -L $(ordner)/austausch/datei ]] || fail 'Links in der Abgabe'
 
+# Arbeitsdateien und Manifest: gesichert bzw. entfernt, nie still gelöscht
+neu arbeit; schuelerdaten; h=$T/home/schueler; mkdir -p "$h/Arbeitsdateien/Teil" "$T/var/lib/schullinux-transfer"
+echo mein >"$h/Arbeitsdateien/Teil/a.txt"; echo '{"version":1}' >"$T/srv/schullinux-transfer/abgabe/.manifest.json"
+echo '{}' >"$T/srv/schullinux-transfer/abgabe/.manifest-tmp"; echo '{}' >"$T/var/lib/schullinux-transfer/state.json"
+ok reset; b=$(ordner)
+[[ $(cat "$b/arbeit/Teil/a.txt") == mein && $(cat "$b/home/Lösung (1).txt") == eins && $(cat "$b/austausch/c.txt") == eingesammelt ]] || fail 'Arbeitsdateien nicht gesichert'
+[[ -z $(find "$b" -name '.manifest*') ]] || fail 'Manifest in der Sicherung'
+[[ -z $(ls -A "$T/srv/schullinux-transfer/abgabe") && ! -e $T/var/lib/schullinux-transfer/state.json ]] || fail 'Manifest/Zustand nicht entfernt'
+[[ -d $h/Arbeitsdateien && -z $(ls -A "$h/Arbeitsdateien") && -d $h/Unterricht && -d $h/Abgabe ]] || fail 'Ordner nach dem Reset'
+grep -q 'Abgaben gesichert: .* (4 Dateien)' "$T/out" || fail 'Zahl mit Arbeitsdateien'
+neu nurmanifest; echo '{}' >"$T/srv/schullinux-transfer/abgabe/.manifest.json"; ok reset
+[[ -z $(ordner) && ! -e $T/srv/schullinux-transfer/abgabe/.manifest.json ]] || fail 'Manifest allein löst eine Sicherung aus'
+neu leerarbeit; mkdir "$T/home/schueler/Arbeitsdateien"; ok reset; [[ -z $(ordner) ]] || fail 'leere Arbeitsdateien gesichert'
+neu arbeitlink; mkdir "$T/geheim"; echo geheim >"$T/geheim/s"; ln -s "$T/geheim" "$T/home/schueler/Arbeitsdateien"; ok reset
+[[ -f $T/geheim/s && -z $(ordner) && ! -L $T/home/schueler/Arbeitsdateien ]] || fail 'Link als Arbeitsdateien'
+neu arbeitdrin; mkdir -p "$T/geheim" "$T/home/schueler/Arbeitsdateien"; echo geheim >"$T/geheim/s"; ln -s "$T/geheim/s" "$T/home/schueler/Arbeitsdateien/l"; ok reset
+[[ $(cat "$T/geheim/s") == geheim && -L $(ordner)/arbeit/l ]] || fail 'Link in Arbeitsdateien'
+# Arbeitsdateien verdrängen bei Platzmangel nie Abgaben
+neu arbeitgrenze; sed -i.bak 's/^max_sicherung=.*/max_sicherung=4/' "$T/schulprofil"
+mkdir -p "$T/home/schueler/Abgabe" "$T/home/schueler/Arbeitsdateien"; printf 'abc' >"$T/home/schueler/Abgabe/klein"; printf 'xy' >"$T/home/schueler/Arbeitsdateien/w"; ok reset
+b=$(ordner); [[ -f $b/home/klein && ! -e $b/arbeit/w ]] || fail 'Abgabe verdrängt'
+grep -q '1 Dateien wurden nicht gesichert' "$T/out" || fail 'Meldung Arbeitsdateien verworfen'
+# Das Muster enthält keine Arbeitsdateien
+grep -q -- "--exclude='/Arbeitsdateien/'" "$repo/deployment/client/profilctl" || fail 'Muster schließt Arbeitsdateien nicht aus'
+
 # Aufbewahrung
 alt() { # name zeitpunkt...
  local d=$T/var/lib/schulprofil/abgaben/$1; shift
@@ -226,4 +252,5 @@ unit=$repo/deployment/client/schulprofil.service
 grep -q '^TimeoutStartSec=15min$' "$unit" || fail 'Zeitlimit'
 for s in lightdm cron atd systemd-logind systemd-user-sessions; do grep -q "^Before=.*$s.service" "$unit" || fail "Before=$s"; done
 grep -q "grep -q 'zurueckholen' /usr/local/sbin/schulprofil" "$repo/client/install-transfer-client.sh" || fail 'Installer prüft Profilwerkzeug nicht'
+grep -q "grep -q 'Arbeitsdateien' /usr/local/sbin/schulprofil" "$repo/client/install-transfer-client.sh" || fail 'Installer verlangt Profilwerkzeug mit Arbeitsdateien nicht'
 echo 'Profilreset-Tests erfolgreich.'

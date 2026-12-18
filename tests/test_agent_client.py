@@ -37,7 +37,7 @@ class AgentCase(unittest.TestCase):
         self.helper_socket = self.dir / 'helper.sock'
         for patcher in (patch.object(agent, 'HELPER', str(self.helper_socket)), patch.object(agent, 'LINK', None),
                         patch.object(agent, 'INTERNET_CONF', self.dir / 'nicht-da'), patch.object(agent, 'SEEN', agent.collections.OrderedDict()),
-                        patch.object(agent, 'WAITING', {})):
+                        patch.object(agent, 'WAITING', {}), patch.dict(os.environ, {'SCHULLINUX_NO_CHANNEL': '1'})):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.helper_calls = []
@@ -62,7 +62,7 @@ class AgentCase(unittest.TestCase):
 
 class VersionAndCapabilityTest(AgentCase):
     def test_version_and_protocol(self):
-        self.assertEqual((agent.VERSION, agent.PROTOCOL), ('0.7.2', 1))
+        self.assertEqual((agent.VERSION, agent.PROTOCOL), ('0.8.0', 1))
 
     def test_the_agent_needs_no_veyon(self):
         self.assertNotIn('veyon', (ROOT / 'client/schullinux-agent').read_text().lower())

@@ -21,7 +21,7 @@ class Case(unittest.TestCase):
         (self.dir / 'state').mkdir()
         (self.dir / 'trust').mkdir()
         self.kid = {}
-        self.folder = make_package(self.dir, self.kid, '0.8.0')
+        self.folder = make_package(self.dir, self.kid, '0.9.0')
         (self.dir / 'state/agent.json').write_text(json.dumps({'agent_url': 'https://server:8444', 'device_id': 1}))
         self.updater = ROOT / 'client/schullinux-updater'
         self.helper_calls = []
@@ -58,7 +58,7 @@ class Case(unittest.TestCase):
 
     def command(self, **kw):
         import hashlib
-        return {'id': JOB, 'action': 'agent-update', 'version': '0.8.0', 'server_version': '0.13.0',
+        return {'id': JOB, 'action': 'agent-update', 'version': '0.9.0', 'server_version': '0.13.0',
                 'manifest_sha256': hashlib.sha256(self.served['manifest.json']).hexdigest(), **kw}
 
     def run_update(self, **kw):
@@ -77,7 +77,7 @@ class AcceptTest(Case):
     def test_a_valid_package_is_downloaded_prechecked_and_handed_over(self):
         state = self.run_update()
         self.assertEqual(state['state'], 'installing', state)
-        self.assertEqual(self.helper_calls, [{'action': 'agent-update', 'job': JOB, 'version': '0.8.0', 'server_version': '0.13.0'}])
+        self.assertEqual(self.helper_calls, [{'action': 'agent-update', 'job': JOB, 'version': '0.9.0', 'server_version': '0.13.0'}])
         stage = self.dir / 'state/update' / JOB
         self.assertEqual(sorted(p.name for p in stage.iterdir()), sorted(agent.UPDATE_FILES))
 
@@ -97,7 +97,7 @@ class AcceptTest(Case):
         self.assertEqual((state['state'], state['code']), ('failed', 'server-incompatible'))
 
     def test_an_agent_that_is_not_older_is_refused(self):
-        with patch.object(agent, 'VERSION', '0.8.0'):
+        with patch.object(agent, 'VERSION', '0.9.0'):
             state = self.run_update()
         self.assertEqual(state['code'], 'not-newer')
 
