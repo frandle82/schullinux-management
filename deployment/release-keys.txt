@@ -1,0 +1,2 @@
+# Erlaubnisliste: Kennungen (16 Hexzeichen) der Release-Schlüssel, die ein Release signieren dürfen. Leer, bis Andreas einen Release-Schlüssel freigibt.
+# Der private Schlüssel gehört nie in das Repository (docs/UPDATE_SECURITY.md).

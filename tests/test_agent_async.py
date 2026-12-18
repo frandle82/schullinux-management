@@ -47,9 +47,15 @@ class AsyncAgentTest(base.AgentTest):
             threads = [threading.Thread(target=poll) for _ in range(40)]
             for t in threads:
                 t.start()
-            time.sleep(2.5)
+            for _ in range(100):  # unter Last brauchen 40 Verbindungen etwas länger
+                if len(results) >= 39:
+                    break
+                time.sleep(0.1)
+            time.sleep(0.5)
             server_threads = [t for t in threading.enumerate() if t.name.startswith('sl-agent-db')]
-            self.assertEqual(results, [], 'alle 40 Meldungen warten noch')
+            # Seit 0.15.1 bleibt je Gerät nur die jüngste Meldung offen; die 39 älteren enden sofort ohne Auftrag.
+            self.assertEqual(len(results), 39, 'nur die jüngste der 40 Meldungen desselben Geräts wartet noch')
+            self.assertTrue(all(r[1].get('superseded') and r[1]['commands'] == [] for r, _ in results))
             self.assertLessEqual(len(server_threads), agent_async.DB_WORKERS)
             with app.con() as c:
                 c.execute('BEGIN IMMEDIATE')
@@ -61,7 +67,7 @@ class AsyncAgentTest(base.AgentTest):
             self.assertEqual(len(results), 40)
             self.assertTrue(all(r[0] == 200 for r, _ in results))
             delivered = [(r[1], seconds) for r, seconds in results if r[1].get('commands')]
-            self.assertEqual(len(delivered), 1, 'der Auftrag wird genau einmal zugestellt')
+            self.assertEqual(len(delivered), 1, 'der Auftrag wird genau einmal zugestellt, und zwar an die jüngste Meldung')
             self.assertLess(delivered[0][1], 5, 'die Zustellung kommt nach dem Weckruf, nicht erst nach der Wartezeit (8 s)')
             self.assertGreater(before + 60, threading.active_count() - 0, 'keine Thread-Zunahme je Meldung')
 

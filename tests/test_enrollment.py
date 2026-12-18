@@ -27,6 +27,7 @@ class EnrollmentTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.base = base
         agent_server.ENROLL_FAILS.clear(); agent_server.ENROLL_LOCKED[0] = 0.0
+        agent_server.ENROLL_ADDR.clear(); agent_server.ENROLL_AUDIT[:] = [0.0, 0]
         app.init_db()
         self.admin = self.login('admin', 'SicheresTestpasswort!')
 
@@ -96,6 +97,47 @@ class EnrollmentTest(unittest.TestCase):
         self.assertIn('Retry-After', headers)
         agent_server.ENROLL_LOCKED[0] = 0.0
         self.assertEqual(self.enroll(d['code'])[0], '201 Created')
+
+    def enroll_from(self, code, address):
+        raw = json.dumps({'code': code, 'csr': self.csr()}).encode()
+        result = []
+        env = {'REQUEST_METHOD': 'POST', 'PATH_INFO': '/api/agents/enroll', 'QUERY_STRING': '', 'CONTENT_LENGTH': str(len(raw)), 'wsgi.input': io.BytesIO(raw),
+               'REMOTE_ADDR': '127.0.0.1', 'HTTP_X_REAL_IP': address}
+        b''.join(app.application(env, lambda s, h: result.extend([s, dict(h)])))
+        return result[0]
+
+    def test_one_address_is_locked_without_locking_the_school(self):
+        d = self.create()
+        for _ in range(agent_server.ENROLL_ADDR_LIMIT):
+            self.assertEqual(self.enroll_from('AAAA-AAAA-AAAA', '10.1.1.99'), '403 Forbidden')
+        self.assertEqual(self.enroll_from(d['code'], '10.1.1.99'), '429 Too Many Requests', 'der Angreifer ist gesperrt')
+        self.assertEqual(self.enroll_from(d['code'], '10.1.1.5'), '201 Created', 'ein anderes Gerät kann sich weiter registrieren')
+
+    def test_address_header_is_ignored_unless_it_comes_from_nginx(self):
+        self.assertIsNone(app.enroll_address({'REMOTE_ADDR': '10.1.1.7', 'HTTP_X_REAL_IP': '10.1.1.8'}))
+        self.assertIsNone(app.enroll_address({'REMOTE_ADDR': '127.0.0.1', 'HTTP_X_REAL_IP': 'kein; DROP'}))
+        self.assertEqual(app.enroll_address({'REMOTE_ADDR': '127.0.0.1', 'HTTP_X_REAL_IP': '10.1.1.8'}), '10.1.1.8')
+
+    def test_forwarded_address_is_only_trusted_from_configured_proxies(self):
+        env = {'REMOTE_ADDR': '10.1.1.2', 'HTTP_X_REAL_IP': '10.1.1.8'}
+        self.assertIsNone(app.enroll_address(env), 'Standard: nur Loopback ist vertrauenswürdig')
+        with patch.dict(os.environ, {'SCHULLINUX_TRUSTED_PROXIES': '10.1.1.2, 192.168.0.0/24'}):
+            self.assertEqual(app.enroll_address(env), '10.1.1.8')
+            self.assertEqual(app.enroll_address({**env, 'REMOTE_ADDR': '192.168.0.9'}), '10.1.1.8')
+            self.assertIsNone(app.enroll_address({**env, 'REMOTE_ADDR': '10.1.1.3'}))
+            self.assertIsNone(app.enroll_address({**env, 'REMOTE_ADDR': '127.0.0.1'}), 'die Liste ersetzt den Standard')
+        with patch.dict(os.environ, {'SCHULLINUX_TRUSTED_PROXIES': 'unsinn,,'}):
+            self.assertIsNone(app.enroll_address(env))
+            self.assertIsNone(app.enroll_address({'REMOTE_ADDR': '', 'HTTP_X_REAL_IP': '10.1.1.8'}))
+        self.assertEqual(app.enroll_address({'REMOTE_ADDR': '::1', 'HTTP_X_REAL_IP': '2001:db8:1:2:aaaa::1'}), '2001:db8:1:2::/64')
+        self.assertEqual(app.enroll_address({'REMOTE_ADDR': '::ffff:127.0.0.1', 'HTTP_X_REAL_IP': '::ffff:10.1.1.8'}), '10.1.1.8', 'IPv4 in IPv6-Schreibweise zählt als IPv4')
+
+    def test_failed_attempt_flood_writes_a_bounded_number_of_audit_rows(self):
+        for _ in range(20):
+            self.enroll('AAAA-AAAA-AAAA')
+        with app.con() as c:
+            rows = c.execute("SELECT COUNT(*) FROM audit WHERE action='agent_registrierung_fehlgeschlagen'").fetchone()[0]
+        self.assertLessEqual(rows, 2)
 
     def test_features_are_stored_and_returned(self):
         d = self.create(features={'screen': True, 'control': False, 'files': False, 'internet': True, 'maintenance': True, 'auto_update': False})

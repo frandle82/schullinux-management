@@ -14,7 +14,9 @@ import agent_update
 import onboarding
 
 LOG = logging.getLogger("schullinux.agent")
-DB_WORKERS = 8  # gleichzeitige Datenbankvorgänge (kurz: Millisekunden); feste Obergrenze unabhängig von der Zahl der Geräte
+DB_WORKERS = 8  # gleichzeitige Auftragsprüfungen je Meldung (überwiegend Lesen; Ablauf und Zustellung schreiben kurz, Sperren sind selten); feste Obergrenze unabhängig von der Zahl der Geräte
+WRITE_WORKERS = 4  # Schreibvorgänge (Meldungen, Bilder, Berichte): warten sie auf eine Sperre, bleiben die Abfragen der übrigen Geräte unberührt (0.15.1)
+IO_WORKERS = 2  # Dateien lesen (Agent-Pakete): ein großer Download blockiert weder Abfragen noch Schreibvorgänge
 MAX_HEADER = 16384
 SHOT_PATH = re.compile(r"/v1/screenshot/([0-9a-f]{32})")
 UPDATE_PATH = re.compile(r"/v1/update/([0-9.]{5,20})/(manifest\.json|manifest\.sig|package\.tar\.gz)")
@@ -39,6 +41,8 @@ class AsyncServer:
         self.socket.setblocking(False)
         self.server_address = self.socket.getsockname()
         self.executor = ThreadPoolExecutor(max_workers=DB_WORKERS, thread_name_prefix="sl-agent-db")
+        self.writers = ThreadPoolExecutor(max_workers=WRITE_WORKERS, thread_name_prefix="sl-agent-wr")
+        self.files = ThreadPoolExecutor(max_workers=IO_WORKERS, thread_name_prefix="sl-agent-io")
         self.loop, self.events, self.active, self.total = None, {}, {}, 0
         self.stopped, self.ready = threading.Event(), threading.Event()
         self.stop_requested = False
@@ -130,7 +134,8 @@ class AsyncServer:
             self.socket.close()
         except OSError:
             pass
-        self.executor.shutdown(wait=False, cancel_futures=True)
+        for pool in (self.executor, self.writers, self.files):
+            pool.shutdown(wait=False, cancel_futures=True)
 
     # Weckrufe aus anderen Threads (agent_server.notify)
 
@@ -150,6 +155,12 @@ class AsyncServer:
 
     def run(self, function, *args):
         return self.loop.run_in_executor(self.executor, function, *args)
+
+    def write(self, function, *args):
+        return self.loop.run_in_executor(self.writers, function, *args)
+
+    def read_file(self, function, *args):
+        return self.loop.run_in_executor(self.files, function, *args)
 
     @staticmethod
     async def answer(writer, status, value=None, raw=None, content_type="application/json; charset=utf-8"):
@@ -226,7 +237,7 @@ class AsyncServer:
                 await self.answer(writer, 403, {"ok": False})
                 return None
             raw = await reader.readexactly(length)
-            ok = await self.run(core.store_shot, self.connect_db, print_, shot.group(1), raw, (headers.get("content-type") or "").split(";")[0].strip())
+            ok = await self.write(core.store_shot, self.connect_db, print_, shot.group(1), raw, (headers.get("content-type") or "").split(";")[0].strip())
             await self.answer(writer, 200 if ok else 403, {"ok": ok})
             return None
         if length is None:
@@ -238,7 +249,7 @@ class AsyncServer:
             except (ValueError, RecursionError):
                 await self.answer(writer, 400, {"error": "Meldung ungültig"})
                 return None
-            status, value = await self.run(onboarding.store_report, self.connect_db, print_, data)
+            status, value = await self.write(onboarding.store_report, self.connect_db, print_, data)
             await self.answer(writer, status, value)
             return None
         if path != "/v1/heartbeat" or not 0 < length <= core.MAX_BODY:
@@ -249,7 +260,7 @@ class AsyncServer:
         except (ValueError, RecursionError):
             await self.answer(writer, 400, {"error": "Meldung ungültig"})
             return None
-        early, device_id = await self.run(core.heartbeat_begin, self.connect_db, print_, data, address)
+        early, device_id = await self.write(core.heartbeat_begin, self.connect_db, print_, data, address)
         if early:
             await self.answer(writer, *early)
             return None
@@ -279,8 +290,11 @@ class AsyncServer:
                     wait.result()
                 except (asyncio.TimeoutError, TimeoutError):
                     pass
+            alive = not gone.done()
         finally:
             gone.cancel()
+        # Trennte der Client schon, bevor etwas gesendet wurde, gehen zugestellte Aufträge zurück in die Warteschlange (0.15.1).
+        response = await self.write(core.settle, self.connect_db, response, lambda: alive)
         await self.answer(writer, *response)
 
     # GET
@@ -310,8 +324,10 @@ class AsyncServer:
                 job = c.execute("SELECT 1 FROM agent_update_jobs WHERE device_id=? AND kind='update' AND target_version=? AND delivered_at IS NOT NULL "
                                 "AND state IN ('downloading','verifying')", (row["device_id"], version)).fetchone()
                 found = agent_update.package_file(c, version, name) if job else None
-            return (200, found.read_bytes()) if found else (404, {"error": "Nicht gefunden"})
+            return (200, found) if found else (404, {"error": "Nicht gefunden"})
         status, value = await self.run(package)
+        if status == 200:
+            value = await self.read_file(value.read_bytes)  # große Datei: eigener Pool, nicht der der Datenbankabfragen
         if status == 200:
             return await self.answer(writer, 200, raw=value, content_type="application/octet-stream")
         await self.answer(writer, status, value)

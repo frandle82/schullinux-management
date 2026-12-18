@@ -1,0 +1,1 @@
+5ea374e86d65911c  # Entwicklung (lokal, ~/.schullinux-signing/update-signing.key); signiert nur Testpakete, nie ein Release

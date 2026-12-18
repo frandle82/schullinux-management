@@ -12,6 +12,39 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TRUST = ROOT / "deployment" / "trust"
+DEV_KEYS = ROOT / "deployment" / "dev-keys.txt"  # Kennungen reiner Entwicklungsschlüssel: sie signieren Testpakete, nie ein Release
+RELEASE_KEYS = ROOT / "deployment" / "release-keys.txt"  # Erlaubnisliste: nur diese Kennungen dürfen ein Release signieren (leer, bis ein Release-Schlüssel freigegeben ist)
+
+
+def key_list(path, required=False):
+    try:
+        return {line.split("#")[0].strip() for line in path.read_text().splitlines() if line.split("#")[0].strip()}
+    except OSError:
+        if required:
+            sys.exit(f"deployment/{path.name} fehlt; ohne diese Liste ist kein Release-Bau möglich.")
+        return set()
+
+
+def dev_key_ids():
+    return key_list(DEV_KEYS)
+
+
+def refuse_key_in_repository(key):
+    """Private Schlüssel gehören nie in das Repository (auch nicht ignoriert): Pfade unterhalb der Projektwurzel werden abgelehnt."""
+    resolved = Path(key).expanduser().resolve()
+    for ancestor in (resolved, *resolved.parents):
+        # Dateisystemvergleich statt Zeichenfolge (macOS ignoriert Groß-/Kleinschreibung); jeder Git-Arbeitsbaum zählt als Repository.
+        if ancestor.exists() and (os.path.samefile(ancestor, ROOT) or (ancestor / ".git").exists()):
+            sys.exit(f"{key} liegt im Repository. Private Schlüssel gehören außerhalb (z. B. ~/.schullinux-signing, besser ein Hardwaretoken).")
+
+
+def refuse_dev_key_for_release(identifier, release):
+    if not release:
+        return
+    if identifier in dev_key_ids():
+        sys.exit(f"Der Schlüssel {identifier} ist ein Entwicklungsschlüssel (deployment/dev-keys.txt) und signiert kein Release. Release-Schlüssel erzeugen: agentpkg.py keygen --role release")
+    if identifier not in key_list(RELEASE_KEYS, required=True):
+        sys.exit(f"Der Schlüssel {identifier} steht nicht in deployment/release-keys.txt (Erlaubnisliste für Release-Schlüssel, Freigabe durch Andreas).")
 loader = importlib.machinery.SourceFileLoader("schullinux_updater", str(ROOT / "client" / "schullinux-updater"))
 spec = importlib.util.spec_from_loader("schullinux_updater", loader)
 updater = importlib.util.module_from_spec(spec)
@@ -71,9 +104,11 @@ def sign(key, data):
 
 def cmd_keygen(args):
     directory = Path(args.dir).expanduser()
+    refuse_key_in_repository(directory)
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     os.chmod(directory, 0o700)  # ein schon vorhandener, offener Ordner wird nicht übernommen
-    key = directory / "update-signing.key"
+    release = args.role == "release"
+    key = directory / ("release-signing.key" if release else "update-signing.key")
     if key.exists():
         sys.exit(f"{key} existiert bereits und wird nicht überschrieben.")
     old_umask = os.umask(0o077)  # der Schlüssel entsteht nie lesbar für andere
@@ -86,13 +121,20 @@ def cmd_keygen(args):
     identifier = updater.key_id(public)
     TRUST.mkdir(parents=True, exist_ok=True)
     (TRUST / f"{identifier}.pub").write_bytes(public)
-    print(f"Privater Schlüssel: {key} (sichern, niemals weitergeben)\nÖffentlicher Schlüssel: {TRUST / (identifier + '.pub')} (ins Repository)\nKennung: {identifier}")
+    if release:
+        # Release-Schlüssel: öffentlicher Teil in den Vertrauensordner und, nach Freigabe durch Andreas, in deployment/release-keys.txt (Rotation siehe docs/UPDATE_SECURITY.md); der private Teil verlässt die Signaturstation nicht.
+        print(f"Privater Release-Schlüssel: {key} (offline sichern, niemals ins Repository, niemals weitergeben)\nÖffentlicher Schlüssel: {TRUST / (identifier + '.pub')} (ins Repository)\nKennung: {identifier} (nach Freigabe in deployment/release-keys.txt eintragen)")
+    else:
+        # Entwicklungsschlüssel für Testpakete: Kennung von Hand in deployment/dev-keys.txt eintragen; `check --release` verlangt, dass seine .pub vor einem Release wieder aus deployment/trust/ verschwindet.
+        print(f"Privater Entwicklungsschlüssel: {key}\nÖffentlicher Schlüssel: {TRUST / (identifier + '.pub')}\nKennung: {identifier} (kein Release-Schlüssel; in deployment/dev-keys.txt eintragen und vor dem Release aus deployment/trust/ entfernen)")
 
 
 def cmd_build(args):
     key = Path(args.key).expanduser()
+    refuse_key_in_repository(key)
     public = subprocess.run(["openssl", "ec", "-in", str(key), "-pubout"], check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
     identifier = updater.key_id(public)
+    refuse_dev_key_for_release(identifier, getattr(args, "release", False) is True)
     if not (TRUST / f"{identifier}.pub").is_file():
         sys.exit("Der öffentliche Schlüssel dieses Signaturschlüssels fehlt in deployment/trust/.")
     revoke = sorted(set(args.revoke or []))
@@ -185,7 +227,9 @@ def build_deb(version):
 
 def cmd_deb(args):
     key = Path(args.key).expanduser()
+    refuse_key_in_repository(key)
     public = subprocess.run(["openssl", "ec", "-in", str(key), "-pubout"], check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
+    refuse_dev_key_for_release(updater.key_id(public), getattr(args, "release", False) is True)
     if not (TRUST / f"{updater.key_id(public)}.pub").is_file():
         sys.exit("Der öffentliche Schlüssel dieses Signaturschlüssels fehlt in deployment/trust/.")
     version = client_version()
@@ -217,8 +261,11 @@ def cmd_debcheck(args):
         sig = Path(str(deb) + ".sig")
         identifier = verify_detached(deb, sig) if sig.is_file() else None
         stale = deb.read_bytes() != build_deb(deb.name.split("_")[1]) if deb.name.split("_")[1] == client_version() else False
-        if not identifier or stale:
+        dev = bool(getattr(args, "release", False) is True and identifier in dev_key_ids() and deb.name.split("_")[1] == client_version())
+        if not identifier or stale or dev:
             problems += 1
+            if dev:
+                print(f"FEHLER {deb.name}: mit Entwicklungsschlüssel {identifier} signiert; für ein Release mit dem Release-Schlüssel neu bauen")
         print(("OK  " if identifier and not stale else "FEHLER ") + deb.name + (f" (Schlüssel {identifier})" if identifier else " Signatur ungültig") + (" weicht von client/ ab: neu bauen" if stale else ""))
     return 1 if problems else 0
 
@@ -229,6 +276,11 @@ def package_dirs(out):
 
 def cmd_check(args):
     problems = 0
+    if getattr(args, "release", False) is True:
+        for pub in sorted(TRUST.glob("*.pub")):
+            if pub.stem in dev_key_ids():
+                problems += 1
+                print(f"FEHLER deployment/trust/{pub.name}: Entwicklungsschlüssel darf in einem Release kein Vertrauensanker sein (widerrufen und entfernen, siehe docs/UPDATE_SECURITY.md)")
     for directory in package_dirs(args.out):
         try:
             manifest, identifier = updater.verify_package((directory / "manifest.json").read_bytes(), (directory / "manifest.sig").read_bytes(), [TRUST])
@@ -240,6 +292,8 @@ def cmd_check(args):
                             continue
                         if (Path(work) / entry["path"]).read_bytes() != source_of(entry["path"]).read_bytes():
                             raise updater.UpdateError("stale", f"{entry['path']} weicht von client/ ab: Paket neu bauen")
+            if getattr(args, "release", False) is True and directory.name == agent_version() and identifier in dev_key_ids():
+                raise updater.UpdateError("dev_key", f"mit Entwicklungsschlüssel {identifier} signiert; für ein Release neu mit dem Release-Schlüssel bauen")
             print(f"OK  {directory.name} (Schlüssel {identifier})")
         except (updater.UpdateError, OSError) as error:
             problems += 1
@@ -255,17 +309,22 @@ def main():
     sub = parser.add_subparsers(dest="cmd", required=True)
     k = sub.add_parser("keygen")
     k.add_argument("--dir", default="~/.schullinux-signing")
+    k.add_argument("--role", choices=("dev", "release"), default="dev", help="release: Schlüssel für Veröffentlichungen (Standard dev: nur Tests)")
     b = sub.add_parser("build")
     b.add_argument("--key", default="~/.schullinux-signing/update-signing.key")
     b.add_argument("--out", default=str(ROOT / "agent-packages"))
+    b.add_argument("--release", action="store_true", help="Release-Bau: lehnt Entwicklungsschlüssel ab")
     b.add_argument("--revoke", action="append", metavar="KENNUNG", help="Signaturschlüssel widerrufen (mehrfach möglich); dessen .pub muss aus deployment/trust/ entfernt sein")
     c = sub.add_parser("check")
     c.add_argument("--out", default=str(ROOT / "agent-packages"))
+    c.add_argument("--release", action="store_true", help="Release-Prüfung: Pakete mit Entwicklungsschlüssel gelten als Fehler")
     d = sub.add_parser("deb")
     d.add_argument("--key", default="~/.schullinux-signing/update-signing.key")
     d.add_argument("--out", default=str(ROOT / "agent-packages"))
+    d.add_argument("--release", action="store_true", help="Release-Bau: lehnt Entwicklungsschlüssel ab")
     e = sub.add_parser("debcheck")
     e.add_argument("--out", default=str(ROOT / "agent-packages"))
+    e.add_argument("--release", action="store_true", help="Release-Prüfung: aktuelles Paket mit Entwicklungsschlüssel gilt als Fehler")
     args = parser.parse_args()
     return {"keygen": cmd_keygen, "build": cmd_build, "check": cmd_check, "deb": cmd_deb, "debcheck": cmd_debcheck}[args.cmd](args) or 0
 

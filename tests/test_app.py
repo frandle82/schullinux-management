@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import io, json, os, shlex, tempfile, threading, time, unittest, urllib.request, zipfile
+from unittest.mock import patch
 from pathlib import Path
 TMP=tempfile.TemporaryDirectory(); os.environ['SCHULLINUX_DATA_DIR']=TMP.name; os.environ['SCHULLINUX_DB']=str(Path(TMP.name)/'db.sqlite'); os.environ['SCHULLINUX_INITIAL_PASSWORD']='SicheresTestpasswort!'
 import app
@@ -78,6 +79,32 @@ class AppTest(unittest.TestCase):
   self.assertNotEqual(self.call('/api/devices/status')[0],'200 OK')
  def test_host_validation(self):
   self.assertRaises(ValueError,app.host,'bad host!')
+ def test_distribution_writes_a_part_file_and_renames_it(self):
+  seen=[]
+  with patch.object(app,'sftp',lambda host,commands:seen.append(commands)):
+   app.transfer_to_device('pc1',Path('/tmp/Arbeitsblatt.pdf'))
+  put,rm,rename=seen[0]
+  part=shlex.split(put)[2]
+  self.assertRegex(part,r'^unterricht/\.part-[0-9a-f]{12}$')
+  self.assertEqual(shlex.split(rename)[1:],[part,'unterricht/Arbeitsblatt.pdf'])
+  self.assertTrue(rm.startswith('-rm '),'ein fehlendes Ziel darf den Vorgang nicht abbrechen')
+ def test_incomplete_upload_leaves_no_partial_file(self):
+  head=self.admin_session()
+  class Short:
+   def read(self,n):return b'x'*10 if not getattr(self,'done',False) and not setattr(self,'done',True) else b''
+  env={'REQUEST_METHOD':'POST','PATH_INFO':'/x','CONTENT_LENGTH':'100','HTTP_X_FILENAME':'a.txt','wsgi.input':Short(),'HTTP_COOKIE':head['Cookie'],'HTTP_X_CSRF_TOKEN':head['X-CSRF-Token']}
+  before=set((app.DATA/'uploads').glob('*')) if (app.DATA/'uploads').exists() else set()
+  with self.assertRaises(ValueError):app.save_upload(env)
+  self.assertEqual(set((app.DATA/'uploads').glob('*')),before)
+ def test_exam_end_still_locks_when_collecting_fails(self):
+  with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(661,'PC-661','10.9.9.61',1)")
+  self.addCleanup(lambda:app.con().execute('DELETE FROM devices WHERE id=661').connection.commit())
+  calls=[]
+  row={'devices':'[661]','title':'T','id':0,'results':'{}'}
+  def boom(u,devices):raise OSError('Platte voll')
+  with patch.object(app,'collect_archive',boom),patch.object(app,'device_action',lambda u,d,a,p:calls.append(a) or []):
+   with self.assertRaises(OSError):app.finish_exam({'username':'admin'},{'collect':True,'lock':True},row)
+  self.assertEqual(calls,['nachricht','sperren'],'Nachricht und Sperre laufen trotz Fehler beim Einsammeln')
  def test_collect_creates_authenticated_zip(self):
   with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(99,'Test-PC','10.1.1.195',1)")
   _,h,login=self.call('/api/login','POST',{'username':'admin','password':'SicheresTestpasswort!'})

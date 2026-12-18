@@ -5,7 +5,7 @@ Die Identität eines Clients ist allein der Fingerabdruck seines Zertifikats in 
 Angaben aus dem Zertifikatsantrag oder aus Meldungen ordnen nie ein Gerät zu.
 """
 import agent_update, onboarding
-import hashlib, ipaddress, json, logging, os, re, secrets, socket, ssl, subprocess, sys, tempfile, threading, time
+import hashlib, ipaddress, json, logging, os, re, secrets, select, socket, ssl, subprocess, sys, tempfile, threading, time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -61,6 +61,12 @@ CODE_FORMAT = re.compile(r"[A-HJKMNP-Z2-9]{4}-?[A-HJKMNP-Z2-9]{4}-?[A-HJKMNP-Z2-
 ENROLL_LIMIT, ENROLL_WINDOW, ENROLL_LOCK = 60, 600, 60  # Erraten bleibt aussichtslos (59 Bit); die kurze Sperre begrenzt nur Verfügbarkeitsangriffe
 ENROLL_FAILS, ENROLL_LOCKED = [], [0.0]
 ENROLL_GUARD = threading.Lock()
+# 0.15.1: Begrenzung je Adresse (nur wenn Nginx sie als X-Real-IP weiterreicht), gleichzeitiges Signieren, Protokollflut
+ENROLL_ADDR_LIMIT, ENROLL_ADDR_LOCK, ENROLL_ADDR_MAX = 10, 300, 2048
+ENROLL_ANY_LIMIT = 600  # Fehlversuche je ENROLL_WINDOW über alle Adressen: fängt Angreifer ab, die den Adressheader wechseln (Nginx ohne X-Real-IP) oder viele Adressen nutzen
+ENROLL_ADDR = {}  # Adresse -> [Zeiten fehlgeschlagener Versuche]
+ENROLL_SIGNING = threading.BoundedSemaphore(2)  # openssl-Prozesse gleichzeitig
+ENROLL_AUDIT = [0.0, 0]  # Zeitpunkt des letzten Eintrags, Versuche seit dem
 FEATURES = ("screen", "control", "files", "internet", "maintenance", "auto_update")
 HOSTKEY = re.compile(r"(ssh-ed25519|ecdsa-sha2-nistp256|ssh-rsa) [A-Za-z0-9+/=]{20,800}")
 
@@ -91,19 +97,39 @@ def normalize_token(value):
     return value
 
 
-def enroll_failed():
+def enroll_failed(address=None):
     with ENROLL_GUARD:
         now = time.monotonic()
+        if address:
+            # Mit bekannter Adresse sperrt zuerst die Adresse; die gemeinsame Grenze ist höher, sonst genügten wenige Geräte, um die Registrierung für alle zu sperren.
+            if len(ENROLL_ADDR) >= ENROLL_ADDR_MAX and address not in ENROLL_ADDR:
+                ENROLL_ADDR.pop(next(iter(ENROLL_ADDR)))  # Speicher begrenzen
+            ENROLL_ADDR[address] = [x for x in ENROLL_ADDR.get(address, []) if x > now - ENROLL_ADDR_LOCK] + [now]
         ENROLL_FAILS[:] = [x for x in ENROLL_FAILS if x > now - ENROLL_WINDOW] + [now]
-        if len(ENROLL_FAILS) >= ENROLL_LIMIT:
+        if len(ENROLL_FAILS) >= (ENROLL_ANY_LIMIT if address else ENROLL_LIMIT):
             ENROLL_FAILS.clear()
             ENROLL_LOCKED[0] = now + ENROLL_LOCK
 
 
-def enroll_wait():
+def enroll_wait(address=None):
     with ENROLL_GUARD:
-        left = ENROLL_LOCKED[0] - time.monotonic()
+        now = time.monotonic()
+        left = ENROLL_LOCKED[0] - now
+        if address and len(ENROLL_ADDR.get(address, [])) >= ENROLL_ADDR_LIMIT:
+            left = max(left, ENROLL_ADDR[address][-1] + ENROLL_ADDR_LOCK - now)  # Eine Adresse sperrt nur sich selbst, nicht alle
         return int(left) + 1 if left > 0 else 0
+
+
+def enroll_audit_due():
+    """Fehlgeschlagene Versuche höchstens einmal je Sekunde ins Sicherheitsprotokoll (eine Flut füllt sonst die Datenbank).
+    Rückgabe: Zahl der Versuche seit dem letzten Eintrag (mindestens 1) oder 0, wenn jetzt nicht protokolliert wird; unterdrückte Versuche gehen nicht verloren."""
+    with ENROLL_GUARD:
+        now = time.monotonic()
+        ENROLL_AUDIT[1] += 1
+        if now - ENROLL_AUDIT[0] < 1:
+            return 0
+        ENROLL_AUDIT[0], count, ENROLL_AUDIT[1] = now, ENROLL_AUDIT[1], 0
+        return count
 
 
 class JobRefused(Exception):
@@ -302,15 +328,15 @@ def clean_hostkeys(value):
     return [k for k in (value if isinstance(value, list) else [])[:4] if isinstance(k, str) and HOSTKEY.fullmatch(k)]
 
 
-def enroll(connect, data_dir, names, token, csr, hostname=None, hostkeys=None):
+def enroll(connect, data_dir, names, token, csr, hostname=None, hostkeys=None, address=None):
     """(device_id, Zertifikat, CA-Zertifikat). Der Code gilt genau einmal, höchstens 15 Minuten und nur für das vorgesehene Gerät."""
-    wait = enroll_wait()
+    wait = enroll_wait(address)
     if wait:
         raise EnrollLocked(wait)
     try:
         token = normalize_token(token)
     except PermissionError:
-        enroll_failed()
+        enroll_failed(address)
         raise
     digest, now = token_hash(token), int(time.time())
     with connect() as c:
@@ -318,10 +344,11 @@ def enroll(connect, data_dir, names, token, csr, hostname=None, hostkeys=None):
                             (now, digest, now)).rowcount
         row = c.execute("SELECT device_id,features FROM enrollment_tokens WHERE token_hash=?", (digest,)).fetchone()
     if not claimed:
-        enroll_failed()
+        enroll_failed(address)
         raise PermissionError("Registrierungscode ungültig, abgelaufen oder bereits verwendet")
     try:
-        certificate, print_, ca = sign_client(data_dir, names, csr)
+        with ENROLL_SIGNING:
+            certificate, print_, ca = sign_client(data_dir, names, csr)
     except BaseException:
         with connect() as c:
             c.execute("UPDATE enrollment_tokens SET used_at=NULL WHERE token_hash=?", (digest,))
@@ -530,6 +557,33 @@ def notify(devices=None):
         event.set()
     for hook in list(WAKE_HOOKS):
         hook(devices)
+
+
+GENERATION, GENERATION_LOCK = {}, threading.Lock()  # je Gerät: Nummer der jüngsten offenen Meldung (0.15.1)
+
+
+def new_generation(device_id):
+    """Jede geprüfte Meldung eines Geräts erhält eine höhere Nummer; nur die jüngste darf Aufträge zustellen. Ältere offene Meldungen
+    desselben Geräts (WLAN-Wechsel, Neustart des Agenten) stammen von einer toten oder abgelösten Verbindung und würden den Auftrag verlieren."""
+    with GENERATION_LOCK:
+        GENERATION[device_id] = GENERATION.get(device_id, 0) + 1
+        return GENERATION[device_id]
+
+
+def is_current(device_id, generation):
+    with GENERATION_LOCK:
+        return GENERATION.get(device_id) == generation
+
+
+def requeue_undelivered(connect, commands):
+    """Zugestellt, aber die Verbindung war schon geschlossen, bevor irgendein Byte gesendet wurde: der Client hat den Auftrag nie gesehen.
+    Zurück auf 'pending' (nur genau diese Aufträge, nur aus 'delivered'); die Gültigkeit des Auftrags läuft unverändert weiter."""
+    ids = [x["id"] for x in commands if isinstance(x, dict) and x.get("id")]
+    if not ids:
+        return 0
+    with connect() as c:
+        return c.execute("UPDATE agent_jobs SET status='pending',delivered_at=NULL WHERE status='delivered' AND id IN (%s)" % ",".join("?" * len(ids)),
+                         ids).rowcount
 
 
 def reachable(c, capability):
@@ -945,6 +999,7 @@ def heartbeat_begin(connect, print_, data, peer=None):
     """Erster Teil jeder Meldung: prüfen und speichern. (Antwort, Geräte-ID): Antwort ist bei abgelehnter Meldung gesetzt, sonst None."""
     if not isinstance(data, dict) or data.get("protocol") != PROTOCOL:
         return (400, {"error": "Protokollversion nicht unterstützt"}), None
+    data.pop("_generation", None)  # interner Schlüssel: ein Client darf sich keine Generation vorgeben
     if not valid_report(data):
         return (400, {"error": "Meldung ungültig"}), None
     with connect() as c:
@@ -990,6 +1045,8 @@ def heartbeat_begin(connect, print_, data, peer=None):
         streams = data.get("streams", [])
         live_end(c, "device_id=? AND mode='steuern' AND answer IS NOT NULL AND id NOT IN (%s)" % ",".join("?" * len(streams)),
                  (device_id, *streams))
+    data["_generation"] = new_generation(device_id)  # intern; nie aus der Meldung des Clients übernommen (siehe unten)
+    notify([device_id])  # ältere offene Meldung dieses Geräts beenden sich sofort
     return None, device_id
 
 
@@ -998,6 +1055,9 @@ def heartbeat_poll(connect, print_, data, device_id, first, deadline):
     with connect() as c:  # eine Verbindung je Durchlauf
         if not c.execute(ACTIVE_SQL, (print_,)).fetchone():
             return REFUSED, first
+        if not is_current(device_id, data.get("_generation")):
+            # Abgelöst durch eine jüngere Meldung desselben Geräts: nichts zustellen, sofort beenden.
+            return (200, {"protocol": PROTOCOL, "interval": INTERVAL, "commands": [], "live": [], "superseded": True}), first
         commands = pending_commands(c, device_id)
         live_expire(c)
         live = live_active(c, device_id)
@@ -1015,7 +1075,16 @@ def heartbeat_deadline(data):
     return time.monotonic() + min(data.get("wait", 0), LONG_POLL)
 
 
-def heartbeat(connect, print_, data, authenticated=lambda: None, peer=None):
+def settle(connect, response, alive):
+    """Ist die Verbindung vor dem Senden bereits geschlossen, bekommt der Client keine Aufträge: sie gehen zurück in die Warteschlange."""
+    status, value = response
+    if status == 200 and value.get("commands") and not alive():
+        requeue_undelivered(connect, value["commands"])
+        return 200, {**value, "commands": []}
+    return response
+
+
+def heartbeat(connect, print_, data, authenticated=lambda: None, peer=None, alive=lambda: True):
     """(HTTP-Status, Antwort). Hält die Anfrage bis zu "wait" Sekunden offen, solange kein Auftrag vorliegt."""
     early, device_id = heartbeat_begin(connect, print_, data, peer)
     if early:
@@ -1028,7 +1097,7 @@ def heartbeat(connect, print_, data, authenticated=lambda: None, peer=None):
         wake.clear()  # vor der Prüfung: ein Weckruf währenddessen bleibt gesetzt und geht nicht verloren
         response, first = heartbeat_poll(connect, print_, data, device_id, first, deadline)
         if response:
-            return response
+            return settle(connect, response, alive)
         wake.wait(max(0.0, min(deadline - time.monotonic(), POLL_FALLBACK)))
 
 
@@ -1077,6 +1146,13 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             timer.cancel()
 
+    def peer_open(self):
+        """Der Client sendet nach seiner Meldung nichts mehr: lesbar heißt geschlossen (EOF) oder gestört."""
+        try:
+            return not select.select([self.connection], [], [], 0)[0]
+        except (OSError, ValueError):
+            return False
+
     def abort(self):
         try:
             # Am TLS-Objekt vorbei, das gerade im Anfrage-Thread benutzt wird.
@@ -1115,7 +1191,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(400, {"error": "Meldung ungültig"})
         print_ = fingerprint(self.connection.getpeercert(binary_form=True))
         # Die Frist gilt bis zur geprüften Meldung, nicht für das anschließende Warten auf Aufträge.
-        self.answer(*heartbeat(self.server.connect_db, print_, data, self.timer.cancel, self.client_address[0]))
+        self.answer(*heartbeat(self.server.connect_db, print_, data, self.timer.cancel, self.client_address[0], self.peer_open))
 
     def do_GET(self):
         """Update-Paket für genau den Agenten, dem ein Auftrag für diese Version zugestellt wurde (mTLS, Port 8444); /v1/setup-extras für Reparaturen."""

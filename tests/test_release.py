@@ -18,7 +18,7 @@ class ReleaseTest(unittest.TestCase):
    self.assertIn(text,ui)
  def test_install_has_safety_measures(self):
   install=(ROOT/'scripts/install.sh').read_text(); update=(ROOT/'scripts/update.sh').read_text(); launcher=(ROOT/'scripts/schullinux-update').read_text()
-  self.assertIn('Debian',install); self.assertIn('schullinux.service',install); self.assertIn('keine Änderung an Nginx oder TLS',update); self.assertIn('restore()',update); self.assertIn('/var/lib/schullinux',update)
+  self.assertIn('Debian',install); self.assertIn('schullinux.service',install); self.assertIn('Nginx wird nur um die Zeile X-Real-IP ergänzt',update); self.assertIn('restore()',update); self.assertIn('/var/lib/schullinux',update)
   self.assertIn('-rc\\.[1-9][0-9]*',launcher)
   self.assertIn('Ungültiges Anwendungsverzeichnis',update)
  def test_non_root_service_and_tls(self):

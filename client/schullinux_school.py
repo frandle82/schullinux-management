@@ -84,6 +84,41 @@ def identity_matches(config, der):
     return spki_sha256_of_der(der) == server["tls_spki_sha256"] != ""
 
 
+P256_SPKI = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")  # Kopf von SubjectPublicKeyInfo für EC P-256
+
+
+def update_key_id(pem):
+    """Kennung eines Update-Prüfschlüssels (gleiche Ableitung wie client/schullinux-updater key_id: Anfang des SHA-256 von SubjectPublicKeyInfo).
+    Leer, wenn es kein EC-P-256-Schlüssel ist. Nur zum Vergleichen: Schlüssel aus der Schulkonfiguration werden nie installiert."""
+    if isinstance(pem, str):
+        pem = pem.encode()
+    if not isinstance(pem, bytes) or len(pem) > 1024 or b"BEGIN PUBLIC KEY" not in pem:
+        return ""
+    try:
+        out = _openssl(["pkey", "-pubin", "-outform", "DER"], pem)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    der = out.stdout
+    if out.returncode != 0 or len(der) != len(P256_SPKI) + 65 or not der.startswith(P256_SPKI):
+        return ""
+    return hashlib.sha256(der).hexdigest()[:16]
+
+
+def config_update_key_ids(config):
+    """(Kennungen der update_keys, Zahl ungültiger Einträge). Die Beschriftung "id" der Konfiguration zählt nicht, nur der Schlüssel selbst."""
+    entries = config.get("update_keys")
+    if not isinstance(entries, list):
+        return set(), 1
+    ids, bad = set(), 0
+    for entry in entries:
+        found = update_key_id(entry.get("public_key_pem")) if isinstance(entry, dict) else ""
+        if found:
+            ids.add(found)
+        else:
+            bad += 1
+    return ids, bad
+
+
 CODE_CHARS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # ohne 0, 1, I, L, O
 
 

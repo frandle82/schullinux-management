@@ -25,6 +25,12 @@ SERVER_CERT = Path("/etc/schullinux-agent-server.crt")
 SSH_DIR = Path("/etc/ssh")
 MACHINE_ID = Path("/etc/machine-id")
 AGENT_USER = "slmc-agent"
+STUDENT = "schueler"
+SESSION_AGENT = Path("/usr/local/libexec/schullinux-session-agent")
+SYSTEM_PROGRAMS = ("/usr/bin/", "/usr/lib/", "/bin/", "/lib/")  # root-eigene Verzeichnisse für den Interpreter des Sitzungs-Agenten
+# Vertrauensanker des Updaters: nur lesen. Schlüssel aus der Schulkonfiguration werden hier nie eingetragen (docs/UPDATE_SECURITY.md).
+UPDATE_TRUST = Path("/etc/schullinux-update/trust")
+UPDATE_REVOKED = Path("/etc/schullinux-update/revoked")
 SUPPORTED = {"ubuntu": (22, 4), "debian": (12, 0), "linuxmint": (21, 0), "zorin": (16, 0)}
 TOOLS = ("openssl", "systemctl", "systemd-run", "loginctl", "runuser", "python3", "sshd", "useradd")
 CODE = re.compile(r"[A-HJKMNP-Z2-9]{4}-?[A-HJKMNP-Z2-9]{4}-?[A-HJKMNP-Z2-9]{4}")
@@ -432,6 +438,92 @@ def check(cid, group, state, level, detail=""):
     return {"id": cid, "group": group, "state": state, "level": level, "detail": detail[:200]}
 
 
+def root_owned_file(path):
+    """Reguläre Datei, root-eigen, weder für Gruppe noch andere schreibbar."""
+    try:
+        info = os.stat(path)
+    except OSError:
+        return False
+    return stat.S_ISREG(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
+
+
+def system_interpreter(path):
+    """Der Interpreter liegt in einem root-eigenen Systemverzeichnis; eine vom Schüler kopierte Datei zählt nicht."""
+    real = os.path.realpath(path)
+    return real.startswith(SYSTEM_PROGRAMS) and root_owned_file(real)
+
+
+def session_agent_running(proc="/proc", agent=SESSION_AGENT, uid=None, interpreter_ok=system_interpreter):
+    """Läuft der installierte Sitzungs-Agent unter dem Schülerbenutzer? Geprüft wird aus /proc, nicht über einen Namenstreffer:
+    echte Benutzerkennung (alle vier) gleich der des Schülers, /proc/<pid>/exe (vom Kernel gesetzt) ist ein root-eigener Systeminterpreter und die
+    Kommandozeile ist genau Interpreter [-I] <installierter Pfad> [--child]. Ein Prozess, der nur den Namen im Text trägt (sleep, grep, Editor,
+    kopierte Programme im Schülerverzeichnis), erfüllt das nicht. Grenze: Code des Schülers kann den echten Interpreter mit nachgebauter Kommandozeile
+    starten; die Anzeige ist ein Hinweis, keine Sicherheitsgrenze."""
+    if uid is None:
+        try:
+            uid = pwd.getpwnam(STUDENT).pw_uid
+        except KeyError:
+            return False
+    if not root_owned_file(agent) or os.path.realpath(agent) != str(agent):
+        return False
+    try:
+        entries = [e for e in os.listdir(proc) if e.isdigit()]
+    except OSError:
+        return False
+    for pid in entries:
+        base = Path(proc, pid)
+        try:
+            status = (base / "status").read_text(errors="replace")
+            ids = next(line.split()[1:] for line in status.splitlines() if line.startswith("Uid:"))
+            if len(ids) != 4 or any(int(x) != uid for x in ids):
+                continue
+            args = (base / "cmdline").read_bytes()[:4096].rstrip(b"\0").decode(errors="replace").split("\0")
+            exe = os.readlink(base / "exe")
+        except (OSError, StopIteration, ValueError):
+            continue
+        rest = args[1:]
+        if rest[:1] == ["-I"]:
+            rest = rest[1:]
+        if rest[:1] == [str(agent)] and rest[1:] in ([], ["--child"]) and interpreter_ok(exe):
+            return True
+    return False
+
+
+def update_key_state(config, installed=None, revoked=None):
+    """Vergleich der update_keys einer Schulkonfiguration mit den installierten Prüfschlüsseln. Nur Lesen: es wird nie ein Schlüssel übernommen.
+    Rückgabe (Zustand, Code, Text). Unbekannte oder widerrufene Schlüssel der Konfiguration sind ein Fehler, zusätzliche installierte nur ein Hinweis."""
+    if installed is None:
+        installed = set()
+        try:
+            files = sorted(UPDATE_TRUST.glob("*.pub"))
+        except OSError:
+            files = []
+        for path in files:
+            try:
+                found = school_module().update_key_id(path.read_bytes()[:2048])
+            except OSError:
+                continue
+            if found:
+                installed.add(found)
+    if revoked is None:
+        try:
+            revoked = set(UPDATE_REVOKED.read_text().split())
+        except OSError:
+            revoked = set()
+    trusted = installed - revoked
+    wanted, bad = school_module().config_update_key_ids(config)
+    if bad:
+        return "error", "update_keys_invalid", "Die Schulkonfiguration enthält ungültige Prüfschlüssel. Sie werden nicht übernommen."
+    unknown = sorted(wanted - trusted)
+    if unknown:
+        text = ("widerrufen: " if wanted & revoked else "unbekannt: ") + ", ".join(unknown[:3])
+        return "error", "update_keys_mismatch", f"Prüfschlüssel der Schulkonfiguration vertraut dieses Gerät nicht ({text}). Nicht übernommen; neues Client-Paket über den geprüften Kanal installieren."
+    extra = sorted(trusted - wanted)
+    if extra:
+        return "needs", "update_keys_extra", "Dieses Gerät vertraut Prüfschlüsseln, die nicht in der Schulkonfiguration stehen (" + ", ".join(extra[:3]) + "). Schulkonfiguration oder Client-Paket abgleichen."
+    return "ok", "update_keys_ok", "Prüfschlüssel stimmen mit der Schulkonfiguration überein"
+
+
 def diagnose():
     checks = []
     if registered():
@@ -457,21 +549,25 @@ def diagnose():
         checks.append(check("agent_service", "system", "needs", "installed", "Dienst läuft, hat sich aber noch nicht erfolgreich gemeldet"))
     else:
         checks.append(check("agent_service", "system", "error", "installed", "Der Agentendienst läuft nicht (journalctl -u schullinux-agent)"))
-    updater_ok = Path("/usr/local/libexec/schullinux-updater").is_file() and bool(list(Path("/etc/schullinux-update/trust").glob("*.pub")))
-    checks.append(check("auto_updates", "system", "ok" if updater_ok else "error", "configured" if updater_ok else "installed",
-                        "Updater und Prüfschlüssel vorhanden" if updater_ok else "Updater oder Prüfschlüssel fehlen"))
+    updater_ok = Path("/usr/local/libexec/schullinux-updater").is_file() and bool(list(UPDATE_TRUST.glob("*.pub")))
+    if not updater_ok:
+        checks.append(check("auto_updates", "system", "error", "installed", "Updater oder Prüfschlüssel fehlen"))
+    else:
+        config = stored_config()
+        state, code, text = update_key_state(config) if config else ("ok", "", "Updater und Prüfschlüssel vorhanden")
+        checks.append(check("auto_updates", "system", state, "configured" if state == "ok" else "installed", text if state == "ok" else f"{code}: {text}"))
     gst = run(["python3", "-I", "-c", "import gi\ngi.require_version('Gst','1.0')\nfrom gi.repository import Gst\nGst.init(None)\nraise SystemExit(0 if all(Gst.ElementFactory.find(e) for e in ('ximagesrc','x264enc','webrtcbin')) else 1)"]).returncode == 0
-    session = run(["pgrep", "-f", "schullinux-session-agent"]).returncode == 0
-    installed = Path("/usr/local/libexec/schullinux-session-agent").is_file() and Path("/etc/xdg/autostart/schullinux-session-agent.desktop").is_file()
-    wait = "Der Sitzungsdienst wird nach der nächsten Anmeldung des Schülers verfügbar."
+    session = session_agent_running()
+    installed = root_owned_file(SESSION_AGENT) and Path("/etc/xdg/autostart/schullinux-session-agent.desktop").is_file()
+    wait = "Kein echter Sitzungs-Agent des Schülers gefunden (Prüfung von Programm, Pfad und Benutzer). Er startet nach der nächsten Anmeldung des Schülers."
     checks.append(check("screen_share", "teaching", ("ok" if session else "needs") if gst and installed else "error", "functional" if gst and installed and session else "installed",
-                        "Bildschirmübertragung vorbereitet" + ("" if session else ". " + wait) if gst and installed else "GStreamer-Pakete oder Sitzungs-Agent fehlen"))
+                        "Bildschirmübertragung vorbereitet" + ("" if session else ". " + wait) if gst and installed else "GStreamer-Pakete fehlen oder Sitzungs-Agent fehlt bzw. ist nicht root-eigen installiert"))
     control = Path("/etc/schullinux-remote-control").is_file()
     checks.append(check("remote_control", "teaching", "ok" if control else "needs", "configured" if control else "installed",
                         "Fernsteuerung am Client freigegeben" if control else "Am Client noch nicht freigegeben (bewusste Bestätigung nötig)"))
     for cid in ("screen_lock", "messages"):
         checks.append(check(cid, "teaching", ("ok" if session else "needs") if installed else "error", "functional" if session and installed else "installed",
-                            "Sitzungs-Agent läuft" if session and installed else (wait if installed else "Sitzungs-Agent fehlt")))
+                            "Sitzungs-Agent läuft" if session and installed else (wait if installed else "Sitzungs-Agent fehlt oder ist nicht root-eigen installiert")))
     transfer_user = run(["id", "slmc-transfer"]).returncode == 0
     sshd_conf = Path("/etc/ssh/sshd_config.d/schullinux-transfer.conf").is_file()
     keys = Path("/etc/ssh/authorized_keys/slmc-transfer")

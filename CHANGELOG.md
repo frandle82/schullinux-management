@@ -1,5 +1,18 @@
 # Änderungsprotokoll
 
+## v0.15.1 (in Vorbereitung, nicht veröffentlicht)
+
+**Stabilisierung und Sicherheit, Testversion.** Keine Änderung am Agentenprotokoll, am Agent-Paket (bleibt 0.7.2) und an der Datenbank; bereits registrierte Clients bleiben kompatibel. Hardware-Mindestanforderungen unverändert. Nur der Server wird aktualisiert; die Client-Korrekturen wirken erst mit einem neuen Client-Paket (.deb, bei `/prepare-release`).
+
+- **Doppelte offene Meldungen:** Generationszähler je Gerät; nur die jüngste offene Meldung stellt zu, ältere enden sofort. Aufträge, die an eine bereits geschlossene Verbindung gehen sollten, werden zurückgelegt statt `unknown` zu werden (nie doppelt zugestellt).
+- **Asynchroner Server (weiterhin nicht Standard):** getrennte Pools für Abfragen, Schreibvorgänge und Dateien; lange Schreibvorgänge und große Paket-Downloads blockieren die Abfragen anderer Geräte nicht mehr.
+- **Registrierung:** Begrenzung je Adresse (`X-Real-IP`), höchstens zwei Signierprozesse, gedrosseltes Sicherheitsprotokoll bei Fehlversuchen. Der Header wird nur von vertrauenswürdigen Proxys angenommen (Standard Loopback, erweiterbar über `SCHULLINUX_TRUSTED_PROXIES`).
+- **Nginx-Ergänzung automatisiert:** `deployment/server/nginx-real-ip.sh` (idempotent, mit Sicherung, `nginx -t` und Rollback); `scripts/update.sh` ruft es nach erfolgreichem Start auf, ein Fehler dort macht das Update nicht rückgängig. Neuinstallationen erhalten die Zeile über `nginx/schullinux.conf`.
+- **Client-Einrichtung:** Diagnose des Sitzungs-Agenten über `/proc` (Benutzer, Interpreter, Pfad) statt `pgrep -f`; Abgleich der `update_keys` der Schulkonfiguration mit den installierten Schlüsseln (nie stille Übernahme).
+- **Dateiübertragung:** Prüfungsende sperrt auch dann, wenn das Einsammeln scheitert (Fehler wird danach gemeldet, Prüfung bleibt offen); Verteilung atomar (`.part` und Umbenennen); abgebrochene Uploads hinterlassen keine Teildatei.
+- **Release-Schlüsselkonzept:** Entwicklungsschlüssel (`deployment/dev-keys.txt`) signieren kein Release (`agentpkg.py build|deb|check|debcheck --release`); private Schlüssel im Repository werden abgelehnt und per Test ausgeschlossen; `keygen --role release|dev`. Der Entwicklungsschlüssel `5ea374e86d65911c` ist **kein** produktiver Vertrauensschlüssel; der Wechsel auf einen Release-Schlüssel steht vor der Produktivfreigabe an (siehe UPDATE_SECURITY.md).
+- **Tests:** `tests/test_browser.sh` sucht Chromium/Chrome unter Linux und macOS; fehlt der Browser (oder `node`), gilt der Browsertest als **nicht bestanden** (Exit 2), nie als übersprungen.
+
 ## v0.15.0
 
 **Server-Performance und Skalierung, Testversion.** Zielwert: 50 Clients und drei Lehrkräfte auf 4 Kernen und 4 GB RAM. Die Hardware-Mindestanforderungen bleiben unverändert, bis eine Praxismessung vorliegt. Keine Änderung am Agentenprotokoll und am Client-Paket; bereits registrierte Clients bleiben kompatibel.

@@ -500,6 +500,10 @@ class DiagnoseTest(unittest.TestCase):
         for forbidden in ('restart', 'reboot', 'poweroff', 'xdotool', 'systemctl", "start', 'unlink', 'write_text', 'rmtree', 'nft", "add'):
             self.assertNotIn(forbidden, body, forbidden)
 
+    def test_session_agent_check_is_a_proc_check_not_a_name_search(self):
+        source = (ROOT / 'client/schullinux-client-setup').read_text()
+        self.assertNotIn('"pgrep", "-f"', source)
+
     def test_report_gives_up_after_two_failures_so_setup_never_waits_on_a_dead_server(self):
         calls = []
 
@@ -518,6 +522,196 @@ class DiagnoseTest(unittest.TestCase):
         self.assertEqual(clean['ssh'], {'transfer_public_key': good})
         self.assertEqual(clean['features'], {'files': True})
         self.assertEqual(clean['school_networks'], ['10.1.0.0/16'])
+
+
+class SessionAgentProcTest(unittest.TestCase):
+    """Gefälschte /proc-Struktur: nur der installierte Sitzungs-Agent des Schülers zählt, nicht jeder Prozess mit dem Namen im Text."""
+    STUDENT_UID = 1500
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(os.path.realpath(self.tmp.name))
+        self.proc = self.base / 'proc'
+        self.proc.mkdir()
+        self.agent = self.base / 'libexec' / 'schullinux-session-agent'
+        self.agent.parent.mkdir()
+        self.agent.write_text('x')
+        (self.base / 'usr-bin').mkdir()
+        (self.base / 'usr-bin' / 'python3').write_text('x')
+        (self.base / 'home').mkdir()
+        (self.base / 'home' / 'python3').write_text('x')
+        self.n = 100
+        patcher = patch.object(setup, 'root_owned_file', lambda path: True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def add(self, args, exe=None, uid=None):
+        self.n += 1
+        d = self.proc / str(self.n)
+        d.mkdir()
+        uid = self.STUDENT_UID if uid is None else uid
+        (d / 'status').write_text(f'Name:\tx\nUid:\t{uid}\t{uid}\t{uid}\t{uid}\n')
+        (d / 'cmdline').write_bytes(b'\0'.join(a.encode() for a in args) + b'\0')
+        os.symlink(exe or self.base / 'usr-bin' / 'python3', d / 'exe')
+
+    def running(self, agent=None):
+        ok = lambda path: str(path).startswith(str(self.base / 'usr-bin'))
+        return setup.session_agent_running(proc=str(self.proc), agent=agent or self.agent, uid=self.STUDENT_UID, interpreter_ok=ok)
+
+    def test_real_supervisor_is_found(self):
+        self.assertFalse(self.running())
+        self.add(['/usr/bin/python3', '-I', str(self.agent)])
+        self.assertTrue(self.running())
+
+    def test_child_form_is_found(self):
+        self.add(['/usr/bin/python3', '-I', str(self.agent), '--child'])
+        self.assertTrue(self.running())
+
+    def test_name_in_any_other_process_does_not_count(self):
+        self.add(['sleep', 'schullinux-session-agent'])
+        self.add(['grep', '-f', 'schullinux-session-agent'])
+        self.add(['/usr/bin/python3', '-I', '/home/schueler/schullinux-session-agent'])
+        self.add(['/usr/bin/python3', '-I', str(self.agent), '--other'])
+        self.add(['/usr/bin/python3', '-I', str(self.agent), '--child', 'x'])
+        self.add(['/usr/bin/python3', '-c', 'import time', str(self.agent)])
+        self.assertFalse(self.running())
+
+    def test_copied_interpreter_in_student_directory_does_not_count(self):
+        self.add(['/home/schueler/python3', '-I', str(self.agent)], exe=self.base / 'home' / 'python3')
+        self.assertFalse(self.running())
+
+    def test_other_user_does_not_count(self):
+        self.add(['/usr/bin/python3', '-I', str(self.agent)], uid=0)
+        self.add(['/usr/bin/python3', '-I', str(self.agent)], uid=1501)
+        self.assertFalse(self.running())
+
+    def test_mixed_real_and_effective_uid_does_not_count(self):
+        self.add(['/usr/bin/python3', '-I', str(self.agent)])
+        (self.proc / str(self.n) / 'status').write_text(f'Uid:\t{self.STUDENT_UID}\t0\t0\t0\n')
+        self.assertFalse(self.running())
+
+    def test_agent_file_must_be_root_owned_and_not_a_symlink(self):
+        self.add(['/usr/bin/python3', '-I', str(self.agent)])
+        with patch.object(setup, 'root_owned_file', lambda path: False):
+            self.assertFalse(self.running())
+        link = self.base / 'libexec' / 'link'
+        os.symlink(self.agent, link)
+        self.add(['/usr/bin/python3', '-I', str(link)])
+        self.assertFalse(self.running(agent=link))
+
+    def test_vanished_or_unreadable_process_is_skipped(self):
+        broken = self.proc / '7'
+        broken.mkdir()
+        (broken / 'status').write_text(f'Uid:\t{self.STUDENT_UID}\t{self.STUDENT_UID}\t{self.STUDENT_UID}\t{self.STUDENT_UID}\n')
+        self.add(['/usr/bin/python3', '-I', str(self.agent)])
+        self.assertTrue(self.running())
+
+    def test_interpreter_must_live_in_a_system_directory(self):
+        self.assertFalse(setup.system_interpreter(str(self.base / 'home' / 'python3')))
+        self.assertFalse(setup.system_interpreter('/home/schueler/python3'))
+        self.assertFalse(setup.system_interpreter('/tmp/usr/bin/python3'))
+
+
+class UpdateKeyCompareTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        self.trust = self.base / 'trust'
+        self.trust.mkdir()
+        self.revoked = self.base / 'revoked'
+
+    def key(self, name):
+        key = self.base / f'{name}.key'
+        openssl('ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', str(key))
+        return openssl('ec', '-in', str(key), '-pubout').stdout.decode()
+
+    def install(self, name, pem):
+        (self.trust / f'{name}.pub').write_text(pem)
+        return school.update_key_id(pem)
+
+    def config(self, *pems, ids=None):
+        return {'update_keys': [{'id': (ids or ['k%d' % i for i in range(len(pems))])[i], 'public_key_pem': p} for i, p in enumerate(pems)]}
+
+    def compare(self, config):
+        with patch.object(setup, 'UPDATE_TRUST', self.trust), patch.object(setup, 'UPDATE_REVOKED', self.revoked):
+            return setup.update_key_state(config)
+
+    def snapshot(self):
+        return {p.name: p.read_bytes() for p in self.trust.iterdir()}
+
+    def test_same_keys_are_ok(self):
+        a, b = self.key('a'), self.key('b')
+        self.install('a', a), self.install('b', b)
+        self.assertEqual(self.compare(self.config(a, b))[:2], ('ok', 'update_keys_ok'))
+
+    def test_unknown_key_in_the_school_config_is_an_error_and_is_not_adopted(self):
+        a, rogue = self.key('a'), self.key('rogue')
+        self.install('a', a)
+        before = self.snapshot()
+        state, code, text = self.compare(self.config(a, rogue))
+        self.assertEqual((state, code), ('error', 'update_keys_mismatch'))
+        self.assertIn(school.update_key_id(rogue), text)
+        self.assertIn('Nicht übernommen', text)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_config_label_cannot_pass_for_an_installed_key(self):
+        a, rogue = self.key('a'), self.key('rogue')
+        self.install('a', a)
+        self.assertEqual(self.compare(self.config(rogue, ids=['a']))[:2], ('error', 'update_keys_mismatch'))
+
+    def test_client_with_additional_keys_only_gets_a_hint(self):
+        a, b = self.key('a'), self.key('b')
+        self.install('a', a), self.install('b', b)
+        self.assertEqual(self.compare(self.config(a))[:2], ('needs', 'update_keys_extra'))
+
+    def test_revoked_key_in_the_config_is_an_error_even_if_the_file_is_still_there(self):
+        a, b = self.key('a'), self.key('b')
+        self.install('a', a)
+        gone = self.install('b', b)
+        self.revoked.write_text(gone + '\n')
+        state, code, text = self.compare(self.config(a, b))
+        self.assertEqual((state, code), ('error', 'update_keys_mismatch'))
+        self.assertIn('widerrufen', text)
+
+    def test_invalid_entries_are_an_error(self):
+        a = self.key('a')
+        self.install('a', a)
+        rsa = self.base / 'rsa.key'
+        openssl('genrsa', '-out', str(rsa), '2048')
+        rsa_pub = openssl('rsa', '-in', str(rsa), '-pubout').stdout.decode()
+        for bad in ({'update_keys': 'x'}, {}, self.config(a, 'kein Schlüssel'), self.config(a, rsa_pub), {'update_keys': [None]}):
+            self.assertEqual(self.compare(bad)[:2], ('error', 'update_keys_invalid'), bad)
+
+    def test_empty_trust_directory_with_keys_in_config_is_an_error(self):
+        self.assertEqual(self.compare(self.config(self.key('a')))[:2], ('error', 'update_keys_mismatch'))
+
+    def diagnose(self, stored):
+        with patch.object(setup, 'registered', lambda: False), patch.object(setup, 'run', lambda args, **kw: subprocess.CompletedProcess(args, 1, stdout='')), \
+                patch.object(setup, 'STATE', Path('/nonexistent-state')), patch.object(setup, 'UPDATE_TRUST', self.trust), patch.object(setup, 'UPDATE_REVOKED', self.revoked), \
+                patch.object(setup, 'stored_config', lambda: stored), patch.object(Path, 'is_file', lambda path, real=Path.is_file: real(path) or str(path).endswith('schullinux-updater')):
+            return {c['id']: c for c in setup.diagnose()}
+
+    def test_diagnose_reports_the_mismatch_with_a_code_and_never_touches_the_trust_anchor(self):
+        a, rogue = self.key('a'), self.key('rogue')
+        self.install('a', a)
+        before = self.snapshot()
+        by = self.diagnose(self.config(a, rogue))
+        self.assertEqual(by['auto_updates']['state'], 'error')
+        self.assertTrue(by['auto_updates']['detail'].startswith('update_keys_mismatch:'), by['auto_updates']['detail'])
+        self.assertEqual(self.snapshot(), before)
+        self.assertFalse(self.revoked.exists())
+
+    def test_diagnose_without_stored_config_keeps_the_old_result(self):
+        self.install('a', self.key('a'))
+        self.assertEqual(self.diagnose(None)['auto_updates']['state'], 'ok')
+
+    def test_the_client_setup_never_writes_the_trust_anchor(self):
+        source = (ROOT / 'client/schullinux-client-setup').read_text()
+        for line in (l for l in source.splitlines() if 'UPDATE_TRUST' in l or 'UPDATE_REVOKED' in l or 'schullinux-update/trust' in l):
+            for forbidden in ('write', 'copy', 'move', 'replace', 'symlink', 'mkdir', 'chmod', 'unlink'):
+                self.assertNotIn(forbidden, line, line)
 
 
 class HelperTest(unittest.TestCase):
