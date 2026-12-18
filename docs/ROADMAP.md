@@ -11,8 +11,11 @@ Reihenfolge ist Planung, keine Freigabe einzelner Features oder Releases. Aufgab
 
 0.14.0 Geräteeinrichtung: Dashboard-Assistent, Schulkonfiguration statt Fingerabdruck, GTK-Einrichtungsprogramm, Serienanlage, Diagnose und Reparatur (Testversion, in Vorbereitung, nicht veröffentlicht).
 
+0.15.0 Server-Performance und Skalierung, Systemzustand (Testversion, in Vorbereitung, nicht veröffentlicht, nur simuliert gemessen; docs/LASTTEST_0.15.0.md).
+
 ## Geplant
 - **Zurückgestellt (Entscheidung Andreas, 18.12.2026, wird vorerst nicht benötigt):** Eigener Präsentationsmodus ohne Veyon (ein Encode, Weiterverteilung, Anzeige-Client). In `agent-only` meldet die API dafür eine deutsche Fehlermeldung.
+- **0.16 (Kandidaten):** persistente mTLS-Agentenverbindung (erfordert ein neues signiertes Agentenpaket), ASGI und Server-Sent Events für das Dashboard, asynchroner Agentenserver als Standard nach Praxisabnahme, Senkung der Hardware-Mindestanforderungen nur nach Messung.
 - Messungen auf echter Hardware; Abgleich der Update-Schlüssel der Schulkonfiguration mit den installierten Schlüsseln am Client (Härtung, docs/ONBOARDING.md).
 - Danach: Entfernen der übrigen Veyon-Abhängigkeiten (Livebild-Rückfall, Prüfungs- und Präsentationsmodus).
 - 1.0.0 Praktische Abnahme, Last- und Sicherheitstests an echter Hardware.

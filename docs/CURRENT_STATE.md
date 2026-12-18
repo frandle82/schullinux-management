@@ -22,6 +22,7 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 | Zentrale Agent-Updates, Agent-Verwaltung, Registrierung per Code, Client-Setup, .deb (0.13.0) | ja | ja (Attrappen) | nein | 0.13.0 |
 | Sicherheitskorrekturen N1–N4, N8, B1–B4 (0.13.2): Updater, Widerruf von Schlüsseln, `known_hosts`, Installer, Zertifikatserneuerung | ja | ja (Attrappen, 478 Tests) | nein | 0.13.2 |
 | Geräteeinrichtung (0.14.0): Dashboard-Assistent in fünf Schritten, Serienanlage, Diagnose, öffentliche Seite `/setup`, Schulkonfiguration (Methode A/B/C), GTK-Programm „SchulLinux Einrichtung“, Fortschritts- und Prüfmeldungen, Reparatur, Image-Vorbereitung | ja | ja (Attrappen; Browsertest nur Chrome; GTK-Oberfläche nie ausgeführt, nur ihre Logik) | nein | nein |
+| Server-Performance und Systemzustand (0.15.0): WAL, ereignisbasierte Zustellung, Pools, Übertragungsplätze, optionaler asynchroner Agentenserver, Bereich „Systemzustand“, Installer-Dateiliste | ja | ja (661 Tests, Browsertest) | nein (nur Simulation auf einem Mac) | nein (in Vorbereitung) |
 | Benutzeranzeige, Online-Status, Screenshots, Prüfungsnachrichten ohne Veyon (0.13.0) | ja | ja | Testclient Terra: Screenshot, Vorschau, Live-Ansicht nach Korrektur laufend (0.13.1 behebt den Fehler `try_pull_sample` dauerhaft) | 0.13.1 |
 
 ## Praktisch bestätigt
@@ -42,7 +43,7 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 - Veyon-WebAPI: 32 gleichzeitige Verbindungen, aufgeteilt in 10 Befehle, 18 Leseverbindungen, 2 einmalige Abrufe (deployment/README.md, „Viele Geräte“).
 - Server: `wsgiref`, ein Thread je Anfrage, höchstens 32 gleichzeitig; Standardbibliothek, kein Produktions-WSGI-Server.
 - Die Fehlversuch-Sperre (5 Fehlversuche je Benutzername in 10 Minuten, 5 Minuten Sperre) liegt nur im Speicher und gilt je Benutzername, nicht je Adresse, weil Nginx die Client-Adresse nicht weiterreicht und das Update Nginx nicht ändert. Wer einen Benutzernamen kennt, kann dessen Anmeldung kurz sperren.
-- Uploads zum Verteilen erlauben weiterhin keine Umlaute im Dateinamen; `scripts/install.sh` ist auf einem leeren Server nicht erprobt und installiert `client/` nicht (nur `scripts/update.sh`).
+- Uploads zum Verteilen erlauben weiterhin keine Umlaute im Dateinamen; `scripts/install.sh` installiert ab 0.15.0 `client/` und alle Module (gemeinsame Dateiliste mit `update.sh`), ist aber nur im Testmodus (`tests/test_install.sh`), nicht auf einem leeren Server erprobt.
 - Keine kryptografische Prüfung der Release-Tags durch den Launcher.
 - Niedrige Restrisiken aus der Sicherheitsprüfung 0.9.2/0.11.0: zurückgeholte Abgaben erscheinen beim aktuellen Gerät (Präfix `frueher-`); polkit-Sperre gegen linger erst ab polkit 0.106; Sub-UID-Prozesse nur über das Beenden der Benutzer-Slice erfasst; Tastaturbelegung bei mehreren Layout-Gruppen; ein hängender Start blockiert die Meldeschleife des Agenten bis 15 s.
 
@@ -51,3 +52,5 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 - Praxisabnahme 0.11.1 (TESTPROZEDUR.md, Update über v0.12.0, da es keinen Tag v0.11.1 gibt) auf dem Testserver, anschließend Entscheidung über die Produktivfreigabe.
 - Praxisabnahme 0.12.0 mit einem Testclient ohne Veyon (PRAXISABNAHME_0.12.0.md), Last auf echter Hardware (LASTTEST_0.12.0.md).
 - Verbleibende Veyon-Abhängigkeiten: VEYON_DEPENDENCIES.md.
+- Praxisabnahme 0.15.0 (PRAXISABNAHME_0.15.0.md): Messung auf echter Server- und Clienthardware (x86-64, Raspberry Pi 5), echter asynchroner Betrieb, iPad/Safari für „Systemzustand“. Bis dahin Hardware-Mindestanforderungen unverändert (HARDWARE_REQUIREMENTS.md).
+- Offen aus der Prüfung 0.15.0: Generationszähler bei doppelten offenen Abfragen desselben Geräts, Lesewarteschlange des asynchronen Servers hinter langen Schreibvorgängen, Entscheidung zu Nginx `X-Accel` (`www-data` kann `/var/lib/schullinux` nicht lesen). Aus 0.14.0: fälschbare `pgrep`-Diagnose, nicht verglichene `update_keys`.

@@ -195,3 +195,50 @@ button[aria-disabled=true]{background:#8da2bd;cursor:not-allowed}
 @media(max-width:600px){.eg-steps{grid-template-columns:minmax(0,1fr)}.eg-code{font-size:1.5rem}.eg-check{grid-template-columns:minmax(0,1fr)}.eg-check .chip{min-width:0;justify-self:start}.eg-qr{flex:1 1 100%;width:9rem}.eg-tab{flex:1 1 auto}}
 @media(prefers-reduced-motion:reduce){.eg-pane *{transition:none!important;animation:none!important}}
 @media print{body.printing-codes aside,body.printing-codes .workspace>header,body.printing-codes .selection-bar,body.printing-codes .eg-tabs,body.printing-codes .eg-pane:not(#eg-bulk),body.printing-codes #eg-bulk>.panel:first-child,body.printing-codes .no-print,body.printing-codes .view:not(#einrichtung){display:none!important}body.printing-codes .workspace{padding:0}body.printing-codes .app{display:block}}
+
+/* 0.15: Systemzustand (nur Administratoren). Ein Akzent (Blau); Grün, Bernstein und Rot nur für Zustände, immer mit Zeichen und Text. Zahlen tabellarisch. */
+.sys-toolbar{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:.5rem .75rem;margin:0 0 .75rem}
+.sys-stand{margin:0;color:#42526b;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.sys-toolbar .quiet{min-height:44px;color:#0b57aa;border:1px solid #c9d4e4;background:#fff}.sys-toolbar .quiet:hover{background:#e8f2ff;filter:none}.sys-toolbar .quiet:active{background:#dce9fb}
+#sys-error{margin:0 0 .75rem}
+.sys-banner{margin:0 0 1rem;padding:.75rem 1rem;border:1px solid #c9d4e4;border-radius:.75rem;background:#fff;color:#17233b}.sys-banner>.state{margin:0}
+.sys-banner.ok{border-color:#16794b;background:#f2faf5}.sys-banner.attn{border-color:#8a5a00;background:#fff8e6;color:#4d3300}.sys-banner.unk{border-color:#52627a;background:#f1f4f9}
+.sys-banner-head{display:flex;align-items:center;gap:.75rem}.sys-banner h2{margin:0;font-size:1.25rem}.sys-banner.ok h2{color:#0f5c39}.sys-banner.attn h2{color:#6b4500}
+.sys-mark{flex:none;display:grid;place-items:center;width:2rem;height:2rem;border-radius:50%;border:2px solid currentColor;font-weight:700;line-height:1}
+.sys-banner.ok .sys-mark{color:#0f5c39}.sys-banner.attn .sys-mark{color:#6b4500}.sys-banner.unk .sys-mark{color:#42526b}
+.sys-banner p{margin:.4rem 0 0;max-width:60rem}.sys-banner ul{margin:.4rem 0 0;padding-left:1.4rem;max-width:60rem}.sys-banner li{margin:.15rem 0}.sys-banner .hint{color:inherit;max-width:60rem}
+.sys-grid{display:grid;grid-template-columns:minmax(0,1fr);gap:1rem}
+.sys-panel{min-width:0}.sys-panel h2{margin:0 0 .5rem;font-size:1.1rem}.sys-panel h3{margin:1rem 0 .3rem;font-size:.95rem;font-weight:600;color:#42526b}
+.sys-block:first-child h3{margin-top:0}.sys-block+.sys-block h3{margin-top:1rem}
+.sys-sub{display:block;margin:.1rem 0 0;font-size:.8rem;font-weight:400;color:#42526b;overflow-wrap:anywhere}
+.sys-big{display:flex;flex-wrap:wrap;align-items:baseline;gap:.25rem .6rem;margin:.1rem 0 .4rem}
+.sys-num{font-size:1.9rem;font-weight:600;line-height:1.1;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}.sys-num small{font-size:.9rem;font-weight:400;color:#42526b}
+.sys-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:1rem 1.5rem}
+.sys-trio{display:grid;grid-template-columns:repeat(auto-fit,minmax(13rem,1fr));gap:1rem 2rem}.sys-trio .sys-block h3{margin-top:0}
+.sys-rows{margin:0}.sys-rows>div{display:flex;justify-content:space-between;gap:1rem;padding:.3rem 0;border-bottom:1px solid #e1e8f1}
+.sys-rows dt{color:#42526b;min-width:0}.sys-rows dd{margin:0;text-align:right;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.sys-none{margin:.25rem 0}
+/* Balken: der Strich bei der Grenze und die Marke "über" im Text zeigen den Zustand auch ohne Farbe. */
+.sys-bar{position:relative;display:block;height:.6rem;margin:.2rem 0 .6rem;border-radius:.2rem;background:#e6ecf5}
+.sys-fill{display:block;height:100%;border-radius:.2rem;background:#1769d1}
+.sys-bar.high .sys-fill{background:#b42318}.sys-bar.none{background:repeating-linear-gradient(135deg,#e6ecf5 0 .4rem,#fff .4rem .8rem)}
+.sys-bar.limited::after{content:"";position:absolute;top:-.2rem;bottom:-.2rem;left:var(--limit,90%);width:2px;background:#17233b}
+@media(prefers-reduced-motion:no-preference){.sys-fill{transition:width .15s linear}}
+.sys-rate h3{display:flex;align-items:center;gap:.4rem;margin-top:0}
+.sys-key{display:inline-block;width:1.75rem;border-top:3px solid #1769d1}.sys-key.tx{border-top:3px dashed #52627a}
+.sys-spark{display:block;width:100%;height:4rem;margin:.25rem 0 .5rem;border-bottom:1px solid #c9d4e4;background:#f8fbff}
+.sys-spark polyline{fill:none;stroke-width:2;stroke-linejoin:round;vector-effect:non-scaling-stroke}.sys-spark .rx{stroke:#1769d1}.sys-spark .tx{stroke:#52627a;stroke-dasharray:6 4}
+.sys-details{margin-top:.75rem;border-top:1px solid #e1e8f1}.sys-details summary{display:flex;align-items:center;min-height:44px;font-weight:600;color:#0b57aa}
+.sys-details summary:focus-visible{outline:3px solid #f5a524;outline-offset:2px}
+.sys-table th,.sys-table td{padding:.4rem .5rem}.sys-table tbody th{font-weight:400;text-align:left;border-bottom:1px solid #e1e8f1}.sys-table .num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sys-services,.sys-versions{list-style:none;margin:0;padding:0}
+.sys-services li{display:flex;align-items:center;justify-content:space-between;gap:.75rem;padding:.55rem 0;border-bottom:1px solid #e1e8f1;overflow-wrap:anywhere}.sys-services .sys-sub{display:block}
+.sys-versions li{display:grid;grid-template-columns:minmax(4rem,max-content) minmax(0,1fr) 3rem;align-items:center;gap:.5rem;padding:.2rem 0}.sys-versions .sys-bar{margin:0}.sys-version{overflow-wrap:anywhere}.sys-count{text-align:right;font-variant-numeric:tabular-nums}
+.sys-unknown{font-style:italic}
+/* Breiten: eine Spalte, zwei Spalten (Hochformat iPad), sechs Spalten mit ungleichen Spannen (Querformat, Desktop). */
+@media(min-width:600px){.sys-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.sys-wide{grid-column:1/-1}}
+@media(min-width:1180px){.sys-grid{grid-template-columns:repeat(6,minmax(0,1fr))}.sys-res,.sys-net{grid-column:span 4}.sys-svc,.sys-disk,.sys-agents,.sys-jobs,.sys-live{grid-column:span 2}.sys-info{grid-column:1/-1}}
+@media(max-width:600px){.sys-num{font-size:1.6rem}.sys-banner h2{font-size:1.1rem}}
+
+/* Kopfzeile darf bei schmaler Breite umbrechen, statt die Seite zu verbreitern (0.15.0) */
+.workspace>header>div{min-width:0}.workspace>header p{overflow-wrap:anywhere}.workspace>header button{flex:none}

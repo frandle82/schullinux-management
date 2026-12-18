@@ -1,5 +1,18 @@
 # Änderungsprotokoll
 
+## v0.15.0
+
+**Server-Performance und Skalierung, Testversion.** Zielwert: 50 Clients und drei Lehrkräfte auf 4 Kernen und 4 GB RAM. Die Hardware-Mindestanforderungen bleiben unverändert, bis eine Praxismessung vorliegt. Keine Änderung am Agentenprotokoll und am Client-Paket; bereits registrierte Clients bleiben kompatibel.
+
+- **SQLite im WAL-Modus** (`synchronous` bleibt FULL; `SCHULLINUX_SQLITE_SYNCHRONOUS=NORMAL` nur nach Prüfung), Aktualisierung von `agents` nur bei Änderung, Aufräumlauf höchstens alle 2 s.
+- **Ereignisbasierte Zustellung:** Aufträge wecken nur das betroffene Gerät, eine DB-Verbindung je Abfrage; Rückfallabfrage alle 5 s.
+- **Gemeinsame Pools** nach Aufgabe getrennt (Aktionen, Prüfung, Dateien); höchstens 4 gleichzeitige Dateiübertragungen (Upload, ZIP, Verteilung), weitere erhalten 429; das Prüfungsende wartet bis 120 s.
+- **Optionaler asynchroner Agentenserver** (`agent.json`: `engine` `threads`|`async`, `max_connections`, `per_address`); Standard bleibt `threads`, Python 3.11 oder neuer nötig.
+- **Systemzustand** (nur Administratoren): `GET /api/system` und Dashboard-Bereich mit CPU, RAM, Speicherplatz, Netzwerk, Agenten, Aufträgen, Live-Sitzungen, Übertragungen, Diensten und Versionen, ohne zusätzlichen Dienst.
+- **Installer:** `scripts/install.sh` und `scripts/update.sh` nutzen eine gemeinsame Dateiliste und installieren `onboarding.py` und `client/` vollständig.
+- Optional: `X-Accel-Redirect` für Downloads nur mit `SCHULLINUX_NGINX_ACCEL=1`.
+- Lasttests: `tools/loadtest_scale.py`, `tools/loadtest_tls.py`; Ergebnisse (simuliert) in `docs/LASTTEST_0.15.0.md`.
+
 ## v0.14.2
 
 **Korrekturen zu 0.14.1, nur für den Testserver.** Keine Datenbankänderung, Agent 0.7.2; das Client-Paket ist neu (0.14.2), weil das Einrichtungsprogramm sich geändert hat.

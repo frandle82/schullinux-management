@@ -1,6 +1,6 @@
 # SchulLinux Management Center
 
-Version **0.14.2** (Testversion, noch nicht praktisch abgenommen, nur Testserver; siehe CHANGELOG.md): Einrichtung neuer Schülercomputer über das Dashboard (Geräteeinrichtung) und das Programm „SchulLinux Einrichtung“ ohne Fingerabdruck-Eingabe, zentrale signierte Agent-Updates, Benutzeranzeige und Screenshots ohne Veyon, Betriebsart `agent-only`. Abnahme: [docs/PRAXISABNAHME_0.14.0.md](docs/PRAXISABNAHME_0.14.0.md).
+Version **0.15.0** (Testversion, noch nicht praktisch abgenommen, nur Testserver; siehe CHANGELOG.md): Einrichtung neuer Schülercomputer über das Dashboard (Geräteeinrichtung) und das Programm „SchulLinux Einrichtung“ ohne Fingerabdruck-Eingabe, zentrale signierte Agent-Updates, Benutzeranzeige und Screenshots ohne Veyon, Betriebsart `agent-only`. Abnahme: [docs/PRAXISABNAHME_0.14.0.md](docs/PRAXISABNAHME_0.14.0.md).
 
 ## Entwicklung mit Claude Code und Antigravity
 
