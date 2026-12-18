@@ -618,5 +618,48 @@ class JobTest(unittest.TestCase):
             self.assertNotIn(secret, text)
 
 
+    # 0.15.1: Generationszähler und Verbindungswechsel
+
+    def test_aeltere_offene_meldung_stellt_nichts_zu_und_endet_sofort(self):
+        self.agent(1)
+        job = self.queue('sperren')
+        old = {'protocol': 1, 'version': '0.6.0', 'capabilities': ALL, 'wait': 30}
+        self.assertEqual(agent_server.heartbeat_begin(app.con, 'fp1', old)[0], None)
+        new = {'protocol': 1, 'version': '0.6.0', 'capabilities': ALL, 'wait': 30}
+        self.assertEqual(agent_server.heartbeat_begin(app.con, 'fp1', new)[0], None)
+        stale, _ = agent_server.heartbeat_poll(app.con, 'fp1', old, 1, None, time.monotonic() + 30)
+        self.assertEqual(stale[0], 200)
+        self.assertEqual((stale[1]['commands'], stale[1].get('superseded')), ([], True))
+        self.assertEqual(self.job(job)['status'], 'pending', 'die abgelöste Meldung stellt nicht zu')
+        fresh, _ = agent_server.heartbeat_poll(app.con, 'fp1', new, 1, None, time.monotonic() + 30)
+        self.assertEqual([c['id'] for c in fresh[1]['commands']], [job])
+        self.assertEqual(self.job(job)['status'], 'delivered')
+
+    def test_client_kann_keine_generation_vorgeben(self):
+        self.agent(1)
+        job = self.queue('sperren')
+        forged = {'protocol': 1, 'version': '0.6.0', 'capabilities': ALL, 'wait': 0, '_generation': 999}
+        self.assertEqual(agent_server.heartbeat(app.con, 'fp1', forged)[1]['commands'][0]['id'], job)
+
+    def test_geschlossene_verbindung_legt_zugestellten_auftrag_zurueck(self):
+        self.agent(1)
+        job = self.queue('sperren')
+        status, answer = agent_server.heartbeat(app.con, 'fp1', {'protocol': 1, 'version': '0.6.0', 'capabilities': ALL, 'wait': 0},
+                                                alive=lambda: False)
+        self.assertEqual((status, answer['commands']), (200, []))
+        row = self.job(job)
+        self.assertEqual((row['status'], row['delivered_at']), ('pending', None))
+        self.assertEqual([c['id'] for c in self.deliver()], [job], 'beim nächsten Verbindungsaufbau wird genau einmal zugestellt')
+        self.assertEqual(self.deliver(), [])
+
+    def test_zurueckgelegt_wird_nur_was_zugestellt_und_nicht_bestaetigt_ist(self):
+        self.agent(1)
+        job = self.queue('sperren')
+        self.deliver()
+        self.beat(1, result={'id': job, 'ok': True})
+        self.assertEqual(agent_server.requeue_undelivered(app.con, [{'id': job}, {'id': 'fremd'}]), 0)
+        self.assertEqual(self.job(job)['status'], 'success')
+
+
 if __name__ == '__main__':
     unittest.main()

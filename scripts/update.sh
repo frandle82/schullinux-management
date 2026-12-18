@@ -1,5 +1,5 @@
 #!/bin/bash
-# In-Place-Update: keine Neuinstallation, keine Änderung an Nginx oder TLS.
+# In-Place-Update: keine Neuinstallation, keine Änderung an TLS. Nginx wird nur um die Zeile X-Real-IP ergänzt (deployment/server/nginx-real-ip.sh: Sicherung, nginx -t, Rollback).
 set -Eeuo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 [[ $EUID == 0 || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Als root ausführen'; exit 1; }
@@ -52,7 +52,7 @@ mkdir -p "$backup/systemd"
 mkdir -p "$backup/launcher"
 [[ -f "$UPDATER_BIN" ]] && cp -a "$UPDATER_BIN" "$backup/launcher/schullinux-update"
 trap restore ERR
-# Nur Anwendung und Service-Unit werden aktualisiert. Vorhandene Nginx-/TLS-Konfiguration bleibt unverändert.
+# Anwendung und Service-Unit werden aktualisiert. Vorhandene Nginx-/TLS-Konfiguration bleibt unverändert (Ausnahme: die Zeile X-Real-IP, siehe unten).
 # Welche Dateien installiert werden, steht in scripts/lib-files.sh (Client-Installer wie schullinux-unlock, Einheiten, Vertrauensschlüssel, Server-Skripte, Pakete).
 sl_install_release . "$APP_DIR"
 sl_install_system . "$UNIT_FILE" "$UPDATER_BIN"
@@ -72,6 +72,10 @@ if [[ ${SCHULLINUX_TEST_MODE:-0} != 1 ]]; then
   sleep 1
  done
  [[ $ok == 1 ]]
+fi
+# Nginx-Ergänzung (0.15.1) erst nach erfolgreichem Start: ein Fehler dort macht das Update nicht rückgängig; das Skript spielt seine eigene Sicherung zurück.
+if [[ ${SCHULLINUX_TEST_MODE:-0} != 1 ]]; then
+ bash "$APP_DIR/deployment/server/nginx-real-ip.sh" || echo "Hinweis: Die Nginx-Ergänzung X-Real-IP wurde nicht übernommen (die Registrierungsbegrenzung je Adresse fehlt dann; es gilt nur die gemeinsame Obergrenze). Manuell: sudo bash $APP_DIR/deployment/server/nginx-real-ip.sh" >&2
 fi
 trap - ERR
 echo "Update ${old_version:-unbekannt} → $new_version erfolgreich. Sicherung: $backup"

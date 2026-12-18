@@ -398,6 +398,29 @@ def session_cookie(token,max_age=None):
  secure="" if os.getenv("SCHULLINUX_TEST_INSECURE_COOKIE")=="1" else "; Secure"
  age="" if max_age is None else "; Max-Age=0"
  return f"slmc_session={token}{age}; HttpOnly{secure}; SameSite=Strict; Path=/"
+def trusted_proxies():
+  """Adressen, deren Weiterleitungsheader (X-Real-IP) gelten: nur Nginx auf demselben Rechner (Loopback), erweiterbar über SCHULLINUX_TRUSTED_PROXIES (kommagetrennte Adressen/Netze)."""
+  networks=[]
+  for item in (os.getenv("SCHULLINUX_TRUSTED_PROXIES") or "127.0.0.1,::1").split(","):
+    item=item.strip()
+    if not item:continue
+    try:networks.append(ipaddress.ip_network(item,strict=False))
+    except ValueError:LOG.warning("SCHULLINUX_TRUSTED_PROXIES: ungültiger Eintrag ignoriert")
+  return networks
+def enroll_address(env):
+  """Adresse des Clients für die Begrenzung der Registrierung: nur aus X-Real-IP und nur, wenn die Verbindung von einem vertrauenswürdigen Proxy kommt.
+  Von jedem anderen Absender wird der Header ignoriert (er ließe sich beliebig fälschen). Ohne den Header (ältere Nginx-Einrichtung) bleibt es bei der Begrenzung für alle."""
+  def parse(value):
+   address=ipaddress.ip_address((value or "").strip().split("%")[0])
+   return address.ipv4_mapped if address.version==6 and address.ipv4_mapped else address  # ::ffff:a.b.c.d zählt als a.b.c.d
+  try:peer=parse(env.get("REMOTE_ADDR"))
+  except ValueError:return None
+  if not any(peer in network for network in trusted_proxies()):return None
+  try:address=parse(env.get("HTTP_X_REAL_IP"))
+  except ValueError:return None
+  return str(ipaddress.ip_network(f"{address}/64",strict=False).network_address)+"/64" if address.version==6 else str(address)  # IPv6: je /64, sonst wechselt ein Angreifer die Adresse im Präfix
+
+
 def body(env):
  n=int(env.get("CONTENT_LENGTH") or 0)
  if n>200000: raise ValueError("Anfrage zu groß")
@@ -474,7 +497,10 @@ def sftp(host,commands):
  if run.returncode:raise (SftpLost if run.returncode==255 else RuntimeError)(run.stderr.decode(errors="replace")[-400:])
  return run.stdout.decode(errors="replace")
 def transfer_to_device(host,local,remote="unterricht"):
- sftp(host,[f"put {shlex.quote(str(local))} {shlex.quote(remote+'/'+safe_filename(local.name))}"])
+ # Erst unter einem Punktnamen schreiben (der Abgleich am Client ignoriert ihn), dann umbenennen: ein abgebrochener Vorgang
+ # hinterlässt nie eine abgeschnittene Datei unter dem endgültigen Namen. "-rm" ignoriert Fehler (Ziel existiert noch nicht).
+ name=safe_filename(local.name);part=f"{remote}/.part-{uuid.uuid4().hex[:12]}"
+ sftp(host,[f"put {shlex.quote(str(local))} {shlex.quote(part)}",f"-rm {shlex.quote(remote+'/'+name)}",f"rename {shlex.quote(part)} {shlex.quote(remote+'/'+name)}"])
 def collection_files(host):
  """(abholbare Abgaben, Namen, die nicht abgeholt werden können) aus dem SFTP-Chroot."""
  output=sftp(host,["ls -1 abgabe"]); files=set(); skipped=[]
@@ -507,11 +533,14 @@ def save_upload(env):
  if length<1 or length>MAX_UPLOAD:raise ValueError("Dateigröße ungültig")
  filename=safe_filename(env.get("HTTP_X_FILENAME","")); directory=DATA/"uploads";directory.mkdir(mode=0o700,parents=True,exist_ok=True)
  target=directory/f"{uuid.uuid4().hex}-{filename}";remaining=length
- with transfer_lane("upload"),target.open("xb") as out:
-  while remaining:
-   chunk=env["wsgi.input"].read(min(65536,remaining))
-   if not chunk:target.unlink(missing_ok=True);raise ValueError("Unvollständiger Upload")
-   out.write(chunk);remaining-=len(chunk)
+ try:
+  with transfer_lane("upload"),target.open("xb") as out:
+   while remaining:
+    chunk=env["wsgi.input"].read(min(65536,remaining))
+    if not chunk:raise ValueError("Unvollständiger Upload")
+    out.write(chunk);remaining-=len(chunk)
+ except BaseException:
+  target.unlink(missing_ok=True);raise
  os.chmod(target,0o600);return user,target,filename
 def device_ids(value):
  if not isinstance(value,list) or not value or len(value)>100: raise ValueError("Empfängerauswahl ungültig")
@@ -688,7 +717,7 @@ def internet_set(devices,action,username):
  if by_agent and locked is not None:
   payload=internet_payload()
   with con() as c:commands={x["id"]:agent_server.request_lock(c,x["id"],locked,payload,username) for x in by_agent}
-  agent_server.notify();states=agent_server.wait_results(con,commands,INTERNET_WAIT)
+  agent_server.notify([x["id"] for x in by_agent]);states=agent_server.wait_results(con,commands,INTERNET_WAIT)
  elif by_agent:
   with con() as c:states={s["device_id"]:{**s,"answered":True} for s in agent_server.lock_states(c)}
  for x in by_agent:
@@ -754,19 +783,24 @@ def download(start,path,filename,env=None):
   start("200 OK",headers+[("X-Accel-Redirect","/_protected/collections/"+path.name)]);return [b""]
  start("200 OK",headers+[("Content-Length",str(path.stat().st_size))]); return FileWrapper(path.open("rb"),65536)
 def finish_exam(u,d,row,auto=False):
- ids=json.loads(row["devices"]);devices=selected_devices(ids);end={}
+ ids=json.loads(row["devices"]);devices=selected_devices(ids);end={};collect_error=None
  if devices:
   end["message_results"]=device_action(u,devices,"nachricht",{"text":f"Die Prüfung „{row['title']}“ ist beendet."})
   if d.get("collect"):
    LANE_WAIT.seconds=EXAM_LANE_WAIT
    try:job,collected=collect_archive(u,devices)
+   except Exception as e:
+    collect_error=e  # das Sperren gehört zur Prüfungssicherheit und darf nicht am Einsammeln scheitern; der Fehler wird danach gemeldet
+    LOG.exception("Einsammeln beim Prüfungsende fehlgeschlagen")
+   else:end["collection"]={"id":job,"download":f"/api/files/collections/{job}.zip","results":collected}
    finally:LANE_WAIT.seconds=0
-   end["collection"]={"id":job,"download":f"/api/files/collections/{job}.zip","results":collected}
   if d.get("lock"):end["lock_results"]=device_action(u,devices,"sperren",{"text":f"Die Prüfung „{row['title']}“ ist beendet."})
+  if collect_error:  # Prüfung bleibt offen (Lehrkraft kann erneut einsammeln); Sperre und Nachricht sind bereits ausgeführt
+   audit(u,"pruefung_ende_einsammeln_fehlgeschlagen",ids,{"exam":row["id"],"locked":bool(d.get("lock"))});raise collect_error
  if auto:end["auto"]=True
  results=json.loads(row["results"]);results["end"]=end
  with con() as c:c.execute("UPDATE exams SET status='ended',ended_at=?,results=? WHERE id=? AND status='running'",(int(time.time()),json.dumps(results),row["id"]))
- audit(u,"pruefung_ende",ids,{"exam":row["id"],"auto":auto,"collect":bool(d.get("collect")),"lock":bool(d.get("lock")),"collection_errors":sum(1 for x in end.get("collection",{}).get("results",[]) if not x["ok"])})
+ audit(u,"pruefung_ende",ids,{"exam":row["id"],"auto":auto,"collect":bool(d.get("collect")),"lock":bool(d.get("lock")),"collection_errors":sum(1 for x in end.get("collection",{}).get("results",[]) if not x["ok"] or x.get("skipped"))})
  with con() as c:return c.execute("SELECT * FROM exams WHERE id=?",(row["id"],)).fetchone()
 def claim_exam(exam_id):
  """Reserviert das Beenden, damit Handabschluss und Automatik sich nicht überlappen."""
@@ -816,13 +850,13 @@ def start_live(env,start,u,device_id,offer,mode):
    if not agent_server.config() or device_id not in agent_server.reachable(c,needed):raise ValueError("Für dieses Gerät ist die "+("Fernsteuerung" if mode=="steuern" else "Live-Ansicht")+" nicht verfügbar")
    session=agent_server.live_create(c,u["username"],device_id,offer,mode)
  answer=None
- try:agent_server.notify();answer,error=agent_server.live_wait(con,session,LIVE_WAIT)
+ try:agent_server.notify([device_id]);answer,error=agent_server.live_wait(con,session,LIVE_WAIT)
  except BaseException:
   with con() as c:agent_server.live_end(c,"id=?",(session,))
-  agent_server.notify();raise
+  agent_server.notify([device_id]);raise
  if not answer:
   with con() as c:agent_server.live_end(c,"id=?",(session,))
-  agent_server.notify()
+  agent_server.notify([device_id])
   return respond(start,"504 Gateway Timeout",{"error":error or "Der Client hat nicht rechtzeitig geantwortet"})
  return respond(start,"201 Created",{"id":session,"answer":answer,"renew_after":agent_server.renew_after(mode)})
 JOB_MAP={"sperren":"screen-lock","entsperren":"screen-unlock","eingaben_sperren":"input-lock","eingaben_entsperren":"input-unlock","nachricht":"message","programm":"launch","webseite":"open-url","abmelden":"logout","neustarten":"reboot","herunterfahren":"shutdown","benutzerinfo":"user-info"}
@@ -1297,10 +1331,12 @@ def api(env,start):
   if not settings:raise PermissionError("Die Agent-Registrierung ist nicht eingerichtet")
   d=body(env)
   if not isinstance(d,dict):raise ValueError("Anfrage ungültig")
-  try:device_id,certificate,ca=agent_server.enroll(con,DATA,settings["server_names"],d.get("token") if d.get("token") is not None else d.get("code"),d.get("csr"),d.get("hostname"),d.get("ssh_host_keys"))
+  try:device_id,certificate,ca=agent_server.enroll(con,DATA,settings["server_names"],d.get("token") if d.get("token") is not None else d.get("code"),d.get("csr"),d.get("hostname"),d.get("ssh_host_keys"),address=enroll_address(env))
   except agent_server.EnrollLocked as e:return respond(start,"429 Too Many Requests",{"error":str(e)+f"; bitte {e.wait} Sekunden warten"},[("Retry-After",str(e.wait))])
   except PermissionError:
-   audit({"username":"agent"},"agent_registrierung_fehlgeschlagen",[],{"devices":0,"errors":1});raise
+   count=agent_server.enroll_audit_due()
+   if count:audit({"username":"agent"},"agent_registrierung_fehlgeschlagen",[],{"devices":0,"errors":count})  # count: Versuche seit dem letzten Eintrag
+   raise
   with con() as c:onboarding.note_enrolled(c,device_id)
   audit({"username":"agent"},"agent_registriert",[device_id],{})
   server=settings["server_names"][0];server=f"[{server}]" if ":" in server else server

@@ -55,3 +55,6 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 - Verbleibende Veyon-Abhängigkeiten: VEYON_DEPENDENCIES.md.
 - Praxisabnahme 0.15.0 (PRAXISABNAHME_0.15.0.md): Zielhardware (x86-64 mit 4 Kernen/4 GB, Raspberry Pi 5), 25–200 Clients, iPad/Safari, Agent-Update/Restore, Transfer unter Last, Nginx-Weiterleitung sowie Stromtrennung mit zugestelltem Auftrag. Hardware-Mindestanforderungen bleiben unverändert.
 - Offen aus der Prüfung 0.15.0: Generationszähler bei doppelten offenen Abfragen desselben Geräts, Lesewarteschlange des asynchronen Servers hinter langen Schreibvorgängen, Entscheidung zu Nginx `X-Accel` (`www-data` kann `/var/lib/schullinux` nicht lesen). Aus 0.14.0: fälschbare `pgrep`-Diagnose, nicht verglichene `update_keys`.
+
+## 0.15.1 (Vorbereitung, nicht veröffentlicht)
+Stabilisierung ohne Protokoll-, Datenbank- und Agent-Paket-Änderung; Testbericht und Sicherheitsbefunde: `docs/SICHERHEITSPRUEFUNG_0.15.1.md`, `CHANGELOG.md`. Nicht praktisch bestätigt: Nginx-Skript in echter Umgebung, `rename` nach `-rm` im SFTP-Chroot, Client-Korrekturen (erst mit neuem `.deb`). Hardware-Mindestanforderungen unverändert. Zertifikatserneuerung der Clients bleibt Blocker für die Produktivfreigabe.

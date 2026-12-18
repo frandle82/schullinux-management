@@ -1,5 +1,20 @@
 #!/bin/bash
 set -Eeuo pipefail
+# Browser suchen (CHROMIUM_BIN, sonst Linux- und macOS-Standardpfade). Ohne Browser gilt der Test als NICHT bestanden: er wird nie übersprungen.
+find_browser(){
+  local c
+  if [[ -n "${CHROMIUM_BIN:-}" ]]; then [[ -x "$CHROMIUM_BIN" ]] && { printf '%s' "$CHROMIUM_BIN"; return 0; }; return 1; fi
+  for c in chromium chromium-browser google-chrome google-chrome-stable chrome; do command -v "$c" 2>/dev/null && return 0; done
+  for c in "/Applications/Chromium.app/Contents/MacOS/Chromium" "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"; do [[ -x "$c" ]] && { printf '%s' "$c"; return 0; }; done
+  return 1
+}
+requested="${CHROMIUM_BIN:-}"
+if ! CHROMIUM_BIN=$(find_browser); then
+  echo "FEHLER: Browsertest NICHT bestanden – kein Chromium/Chrome gefunden (CHROMIUM_BIN=${requested:-<leer>} bzw. Standardpfade). Installation: Linux 'apt install chromium', macOS Chrome oder Chromium; oder CHROMIUM_BIN setzen." >&2
+  exit 2
+fi
+export CHROMIUM_BIN
+command -v node >/dev/null || { echo "FEHLER: Browsertest NICHT bestanden – node fehlt." >&2; exit 2; }
 root=$(mktemp -d); server=""; stub=""
 # Bei Fehlern bleiben nur Diagnosedaten (ohne Zugangsdaten) in SLMC_DIAG_DIR zurück; Prozesse und Profil werden immer entfernt.
 cleanup(){ [[ -n "$server" ]] && kill "$server" 2>/dev/null || true; [[ -n "$stub" ]] && kill "$stub" 2>/dev/null || true; if [[ -n "${SLMC_DIAG_DIR:-}" && -f "$root/server.log" ]]; then mkdir -p "$SLMC_DIAG_DIR"; tail -n 50 "$root/server.log" >"$SLMC_DIAG_DIR/server-tail.log" 2>/dev/null || true; fi; rm -rf "$root"; }; trap cleanup EXIT
