@@ -1,6 +1,6 @@
 # Änderungsprotokoll
 
-## v0.16.0 (in Vorbereitung, nicht veröffentlicht)
+## v0.16.0
 
 **Persistenter Agentenkanal, Aufbewahrung und sichere Dateiverwaltung, Testversion.** Baut auf 0.15.1 auf (siehe unten; getrennt vorbereitet, `docs/VERSIONSTRENNUNG.md`). Neues signiertes Agent-Paket 0.8.0 (mit dem Entwicklungsschlüssel signiert, Testartefakt); Agenten bis 0.7.2 laufen unverändert weiter. Hardware-Mindestanforderungen bleiben unverändert (nur simuliert gemessen). Der asynchrone Agentenserver ist **nicht** Standard (erst nach Praxisabnahme).
 
@@ -15,7 +15,7 @@
 - **Sicherheitsprüfung:** unabhängige Prüfung und Nachprüfung aller behobenen hohen und mittleren Befunde (SICHERHEITSPRUEFUNG_0.16.0.md, Abschnitte A–F).
 - **Nicht umgesetzt (Begründung in den Dokumenten):** ASGI/SSE (kein nachgewiesener Nutzen, zurückgestellt), **Client-Zertifikatserneuerung (Blocker für die Produktivfreigabe, Ziel 0.17.0; Entwurf in SICHERHEITSPRUEFUNG_0.16.0.md)**, Wiederaufnahme von Uploads und Fortschrittsanzeige (0.17.0, `docs/KONZEPT_0.17.0_ADVANCED_FILE_MANAGEMENT.md`), Präsentationsmodus (zurückgestellt).
 
-## v0.15.1 (in Vorbereitung, nicht veröffentlicht)
+## v0.15.1
 
 **Stabilisierung und Sicherheit, Testversion.** Keine Änderung am Agentenprotokoll, am Agent-Paket (bleibt 0.7.2) und an der Datenbank; bereits registrierte Clients bleiben kompatibel. Hardware-Mindestanforderungen unverändert. Nur der Server wird aktualisiert; die Client-Korrekturen wirken erst mit einem neuen Client-Paket (.deb, bei `/prepare-release`).
 
