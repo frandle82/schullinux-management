@@ -1235,7 +1235,7 @@ def store_shot(connect, print_, job, raw, content_type):
             del SHOTS[key]
         while len(SHOTS) >= SHOT_KEEP:
             del SHOTS[min(SHOTS, key=lambda k: SHOTS[k][3])]
-        SHOTS[job] = (row["device_id"], raw, fmt, now)
+        SHOTS[job] = (device_id, raw, fmt, now)
     return True
 
 
