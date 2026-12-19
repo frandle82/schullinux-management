@@ -7,7 +7,7 @@ Domainliste und Schulnetze (nur private) prüft schullinux-internet selbst.
 Leistungsaktionen (0.12.0): logout, reboot, shutdown. Der Aufrufer nennt nur den Aktionsnamen; jede
 weitere Angabe, jeder andere Name und jede andere Form der Anfrage wird abgelehnt.
 """
-import json, os, re, subprocess, sys
+import contextlib, fcntl, hashlib, json, os, re, secrets, stat, subprocess, sys, time
 
 INTERNET = "/usr/local/libexec/schullinux-internet"
 ACTIONS = {"internet-status": "status", "internet-lock": "on", "internet-unlock": "off"}
@@ -27,6 +27,17 @@ UPDATE_UNIT = "schullinux-agent-update"
 JOB_ID = re.compile(r"[0-9a-f]{32}")
 VERSION = re.compile(r"(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})\.(0|[1-9][0-9]{0,5})")
 ENV = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
+# Abschluss-ID für Prüfungsabgaben (Konzept 0.17.0, 8.6). Der Auftrag nennt nur die ID (32 Hexzeichen); Pfade und Befehle sind fest.
+# /run/schullinux-transfer gehört root (0700); die Synchronisation liest "closure" nach dem Holen ihrer Sperre und schreibt
+# "closure.result" (nur root). Der Helfer wartet auf den Lauf und liest nur dieses Ergebnis, nie Dateien aus dem Abholordner.
+CLOSURE_DIR = "/run/schullinux-transfer"
+SYNC_PROGRAM = "/usr/local/libexec/schullinux-transfer-sync"
+SYNC_UNIT = "schullinux-transfer-sync.service"
+SYNC_MARK = b"CLOSURE_PROTOCOL = 1"
+CLOSURE_ID = re.compile(r"[0-9a-f]{32}")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+TRUSTED_UID = 0  # Eigentümer von Verzeichnis und Dateien
+CLOSURE_WAIT = 85  # Sekunden insgesamt; der Agent wartet 100 s, die Einheit des Helfers endet nach 120 s
 
 
 def run(args, timeout):
@@ -73,6 +84,104 @@ def start_updater(*args):
     return {"ok": True, "executed": True}
 
 
+def closure_dir():
+    """Verzeichnis als root-eigenes, nur für root zugängliches Verzeichnis öffnen (kein Link, keine fremden Rechte)."""
+    os.makedirs(CLOSURE_DIR, mode=0o700, exist_ok=True)
+    descriptor = os.open(CLOSURE_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    info = os.fstat(descriptor)
+    if info.st_uid != TRUSTED_UID or info.st_mode & 0o077:
+        os.close(descriptor)
+        raise OSError("Verzeichnis nicht root-eigen")
+    return descriptor
+
+
+def closure_supported():
+    """Die installierte Synchronisation kennt die Abschluss-ID (root-eigene Datei mit Kennzeichen)."""
+    try:
+        descriptor = os.open(SYNC_PROGRAM, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            return info.st_uid == TRUSTED_UID and not info.st_mode & 0o022 and SYNC_MARK in handle.read(4 * 1024 * 1024)
+    except OSError:
+        return False
+
+
+def read_closure_result(directory):
+    try:
+        descriptor = os.open("closure.result", os.O_RDONLY | os.O_NOFOLLOW, dir_fd=directory)
+    except OSError:
+        return None
+    with os.fdopen(descriptor, "rb") as handle:
+        info = os.fstat(handle.fileno())
+        if info.st_uid != TRUSTED_UID or info.st_mode & 0o077 or info.st_size > 4096 or not stat.S_ISREG(info.st_mode):
+            return None
+        try:
+            value = json.loads(handle.read(4097))
+        except ValueError:
+            return None
+    return value if isinstance(value, dict) else None
+
+
+def abgabe_abschluss(closure):
+    """ID schreiben (0600, ohne Link-Folgen, atomar), Synchronisation laufen lassen, Ergebnis lesen. Keine Dateiinhalte im Ergebnis."""
+    if not closure_supported():
+        return {"ok": False, "error": "Abschluss-ID nicht unterstützt", "code": "unsupported", "executed": False}
+    deadline = time.monotonic() + CLOSURE_WAIT
+    try:
+        directory = closure_dir()
+    except OSError:
+        return {"ok": False, "error": "Abgabeabgleich nicht eingerichtet", "code": "unsupported", "executed": False}
+    expected = hashlib.sha256(closure.encode()).hexdigest()
+    try:
+        # Aufträge nacheinander: eine zweite ID würde sonst die erste überschreiben, bevor deren Lauf endete.
+        guard = os.open("closure.lock", os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+        try:
+            while True:
+                try:
+                    fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() > deadline:
+                        return {"ok": False, "error": "Ein anderer Abschluss läuft noch", "code": "busy", "executed": False}
+                    time.sleep(0.5)
+            result = None
+            for attempt in range(2):  # zweiter Lauf, falls ein gleichzeitig laufender Abgleich die ID nicht mehr gesehen hat
+                temporary = ".closure-" + secrets.token_hex(8)
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink("closure.result", dir_fd=directory)
+                handle = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+                try:
+                    with os.fdopen(handle, "wb") as out:
+                        out.write(closure.encode() + b"\n")
+                        out.flush()
+                        os.fsync(out.fileno())
+                    os.replace(temporary, "closure", src_dir_fd=directory, dst_dir_fd=directory)
+                except BaseException:
+                    with contextlib.suppress(FileNotFoundError):
+                        os.unlink(temporary, dir_fd=directory)
+                    raise
+                left = max(5, int(deadline - time.monotonic()))
+                try:
+                    run([SYSTEMCTL, "start", SYNC_UNIT], left)  # Rückgabewert bewusst ignoriert: ein unvollständiger Lauf endet mit Fehlercode
+                except subprocess.TimeoutExpired:
+                    return {"ok": False, "error": "Abgabeabgleich dauert zu lange", "code": "failed"}
+                result = read_closure_result(directory)
+                if result and result.get("closure") == expected:
+                    break
+            if not result:
+                return {"ok": False, "error": "Abgabeabgleich ohne Ergebnis", "code": "failed"}
+            digest, complete = result.get("manifest_sha256"), result.get("complete")
+            if not (isinstance(digest, str) and HEX64.fullmatch(digest) and type(complete) is bool):
+                return {"ok": False, "error": "Abgabeabgleich ohne gültiges Ergebnis", "code": "failed"}
+            return {"ok": True, "executed": True, "data": {"closure_ok": result.get("closure") == expected, "manifest_sha256": digest, "complete": complete}}
+        finally:
+            os.close(guard)
+    except (OSError, subprocess.SubprocessError):
+        return {"ok": False, "error": "Abgabeabgleich nicht möglich", "code": "failed"}
+    finally:
+        os.close(directory)
+
+
 def handle(line):
     try:
         request = json.loads(line)
@@ -87,6 +196,10 @@ def handle(line):
             if set(request) != {"action", "job"} or not (isinstance(request["job"], str) and JOB_ID.fullmatch(request["job"])):
                 raise KeyError(name)
             return start_updater("restore", request["job"])
+        if name == "abgabe-abschluss":
+            if set(request) != {"action", "closure"} or not (isinstance(request["closure"], str) and CLOSURE_ID.fullmatch(request["closure"])):
+                raise KeyError(name)
+            return abgabe_abschluss(request["closure"])
         if isinstance(name, str) and name in LEVELS:
             # Genau {"action": Name}: andere Schlüssel sind kein Teil des Vertrags.
             if len(request) != 1:
