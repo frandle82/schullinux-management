@@ -155,6 +155,17 @@ def _reconcile_one(c, row, holds_busy=False):
     with _BUSY_LOCK:
         if not holds_busy and row["id"] in _BUSY:
             return row["received"]  # ein Abschnitt wird gerade geschrieben: nicht kürzen (sonst Datenverlust im laufenden Schreibvorgang)
+        if not holds_busy:
+            _BUSY.add(row["id"])
+    try:
+        return _reconcile_locked(c, row)
+    finally:
+        if not holds_busy:
+            with _BUSY_LOCK:
+                _BUSY.discard(row["id"])
+
+
+def _reconcile_locked(c, row):
     try:
         fd = _open_part(part_path(row["id"]), os.O_RDWR)
     except FileNotFoundError:

@@ -105,7 +105,9 @@ def _lock_file(on):
             _LOCK_HANDLE[0].close()
             _LOCK_HANDLE[0] = None
     except OSError:
-        pass  # Datei nicht anlegbar/öffenbar: kein Zusatzschutz möglich, die Übertragung läuft weiter
+        if on:  # Sperre nicht herstellbar: geschlossen scheitern, nicht ohne Schutz übertragen
+            _LOCK_BLOCKED[0] = True
+            return False
     _LOCK_BLOCKED[0] = False
     return True
 

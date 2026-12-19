@@ -278,7 +278,7 @@ def confirm_renewal(c, fp, renewal_id, previous_fingerprint, now=None, peer_not_
         if not row or not secrets.compare_digest(str(row[2] or ""), renewal_id) or row[3] != previous_fingerprint:
             raise Refused(403, "request", "Bestätigung ungültig")
         device_id, state = row[0], row[1]
-        if not c.execute("SELECT 1 FROM agents a JOIN devices d ON d.id=a.device_id WHERE a.device_id=? AND a.status='active' AND d.enabled=1", (device_id,)).fetchone():
+        if not c.execute("SELECT 1 FROM agents a JOIN devices d ON d.id=a.device_id WHERE a.device_id=? AND a.status='active' AND d.enabled=1 AND (a.certificate_fingerprint=? OR a.certificate_fingerprint=?)", (device_id, previous_fingerprint, fp)).fetchone():
             raise Refused(403, "revoked", "Gerät ist nicht aktiv oder Zertifikat widerrufen")  # unter der Transaktion erneut geprüft
         if state == "active":
             c.commit()

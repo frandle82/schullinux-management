@@ -793,6 +793,7 @@ def sweep(c):
         if started <= now - RUNNING_TIMEOUT:
             c.execute("UPDATE agent_jobs SET status='unknown',error_code='unknown',error='Kein eindeutiges Ergebnis',finished_at=? "
                       "WHERE id=? AND status='running'", (now, row["id"]))
+    c.execute("UPDATE agent_jobs SET params='{}' WHERE action='abgabe-abschluss' AND status NOT IN ('pending','delivered','running') AND params<>'{}'")
     rows = c.execute("SELECT j.id,j.result,a.last_seen_at FROM agent_jobs j JOIN agents a ON a.device_id=j.device_id "
                      "WHERE j.status='success' AND j.action IN ('reboot','shutdown') AND j.finished_at>?",
                      (now - COMPLETION_WINDOW,)).fetchall()

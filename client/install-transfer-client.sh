@@ -39,6 +39,10 @@ rm -f /run/schullinux-transfer/closure /run/schullinux-transfer/closure.result
 ! pgrep -u schueler >/dev/null || { echo "Schüler vor Installation abmelden"; exit 1; }
 # Bestehende Ordner und Dateien bleiben unverändert; Arbeitsdateien kommt neu hinzu. Der Abgleich schützt
 # Unterricht danach selbst (0555) und legt Schülerkopien nur an, wo noch keine Datei liegt (idempotent).
+for d in Unterricht Abgabe Arbeitsdateien; do
+  # Schülerkontrollierte Symlinks nie folgen (sonst chmod/chown auf Ziele außerhalb des Profils)
+  [[ ! -L /home/schueler/$d ]] || rm -f "/home/schueler/$d"
+done
 install -d -m 755 /home/schueler/Unterricht /home/schueler/Abgabe
 install -d -m 700 /home/schueler/Arbeitsdateien
 chown -h schueler:schueler /home/schueler/Unterricht /home/schueler/Abgabe /home/schueler/Arbeitsdateien
