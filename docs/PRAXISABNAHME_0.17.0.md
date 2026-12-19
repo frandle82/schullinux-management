@@ -1,6 +1,6 @@
 # Praxisabnahme 0.17.0 (Dateiverwaltung, Zertifikatslebenszyklus) – für Codex
 
-**Status: nicht durchgeführt.** Die Abnahme führt Codex unabhängig durch. Ein Punkt gilt nur als bestanden, wenn das Ergebnis am echten Gerät beobachtet wurde; Simulationen (LASTTEST_0.17.0.md, automatisierte Tests) ersetzen keinen Punkt. Die Hardware-Mindestanforderungen (HARDWARE_REQUIREMENTS.md) bleiben unverändert. Der Abnahmekandidat ist unveränderlich (UEBERGABE_CODEX_0.17.0.md). Ergebnisspalten: bestanden / nicht bestanden / nicht durchführbar, Beobachtung, Datum.
+**Status: BLOCKIERT.** Die Abnahme führt Codex unabhängig durch. Ein Punkt gilt nur als BESTANDEN, wenn das Ergebnis am echten Gerät beobachtet wurde; Simulationen und automatisierte Tests ersetzen keinen Punkt. Die Hardware-Mindestanforderungen bleiben unverändert. Abnahmekandidat: `69033b41c5fc7e4f2e9777ecacb9ea0719c3aa53`; Übergabe `UEBERGABE_CODEX_0.17.0.md`. Ergebnisspalten verwenden ausschließlich: BESTANDEN, NICHT BESTANDEN, NICHT AUSGEFÜHRT oder BLOCKIERT.
 
 ## A. Offene und teilweise bestandene Szenarien aus 0.16.0 (gelten nicht als erledigt)
 Quelle: PRAXISABNAHME_0.16.0.md. Der Thread-Server ist Standard; die Szenarien mit Kanal einmal mit `"engine": "async"` wiederholen (Anleitung: ASYNC_SERVER.md).
@@ -49,4 +49,12 @@ Quelle: PRAXISABNAHME_0.16.0.md. Der Thread-Server ist Standard; die Szenarien m
 16. Dateiverwaltung (Übertragungen, Bibliothek, Abgaben), Prüfungsübersicht, Systemzustand, Speicher/Aufbewahrung auf iPad/Safari und Firefox; Polling nur bei sichtbarer Ansicht und aktiven Aufträgen (Netzwerkprotokoll); Tastatur- und Screenreader-Bedienung (nicht automatisiert geprüft).
 
 ## Ergebnisse
-Nicht ausgefüllt (Abnahme durch Codex).
+
+### Durchgeführte Tests am Debian-13-Testserver
+
+| Test-ID | Beschreibung | Abnahmekriterium | Testumgebung / Datum | Abnahmekandidat | Messwerte / Nachweis | Ergebnis | Offene Befunde |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| P17-UPDATE-01 | Update des bestehenden Testservers von 0.16.0 auf den Kandidaten mittels `scripts/update.sh` aus dem geprüften Checkout | Update erzeugt eine Sicherung, führt die additiven Migrationen aus und startet die Dienste | Debian 13, x86-64-Testserver, 19.12.2026 | `69033b41c5fc7e4f2e9777ecacb9ea0719c3aa53` | Vorher: Health `0.16.0`, SQLite-Integrität `ok`, WAL. Update meldete `0.16.0 → 0.17.0 erfolgreich`; Sicherung `/var/backups/schullinux-pYYR0lCd`; danach: Dienst aktiv, Health `0.17.0`, SQLite `ok`, WAL; Migrationen `0.17.0-certs`, `0.17.0-exams`, `0.17.0-files`, `0.17.0-library`; Nginx-Route mit Sicherung ergänzt. | BESTANDEN | Erhalt einzelner Nutz-, Raum-, Geräte-, Material-, Prüfungs- und Zertifikatsdaten wurde in diesem Lauf nicht erneut fachlich geprüft. |
+| P17-ROLLBACK-01 | Lokaler Rückfall vom installierten Kandidaten auf die vor dem Update erzeugte Sicherung | Alte Version startet wieder; Health, Datenbankintegrität und Nginx-Konfiguration sind gültig | Debian 13, x86-64-Testserver, 19.12.2026 | Rückweg von `69033b41c5fc7e4f2e9777ecacb9ea0719c3aa53` nach 0.16.0 | Rücksicherung aus `/var/backups/schullinux-pYYR0lCd` meldete `ROLLBACK_OK`; `VERSION=0.16.0`; `SERVICE=active`; Health `{"status": "ok", "version": "0.16.0"}`; `PRAGMA integrity_check=ok`; `/usr/sbin/nginx -t`: Konfiguration erfolgreich. Der lokale Health-Endpunkt war während des Dienststarts kurz nicht erreichbar und anschließend erfolgreich. Externer HTTPS-Health-Check bestätigte 0.16.0. | BESTANDEN | Agenten-Kompatibilität, ausstehende Zertifikatserneuerung und fachliche Datenpersistenz wurden nicht getestet. |
+
+Die beiden Ergebnisse belegen ausschließlich den ausgeführten Server-Update- und Rücksicherungsweg. Alle übrigen Szenarien in Abschnitt A und B bleiben **NICHT AUSGEFÜHRT** oder **BLOCKIERT**, bis sie mit den jeweils geforderten Geräten, Browsern und Datenfällen praktisch nachgewiesen sind.
