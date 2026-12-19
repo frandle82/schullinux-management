@@ -4,7 +4,7 @@ Alles hier ist Lesen, Prüfen oder Speichern von Meldungen. Das Modul führt nic
 noch private Geräteschlüssel. Prüfungen melden nur, was tatsächlich geprüft wurde (Datei gelesen, Port verbunden, Signatur verifiziert).
 Vertrauensmodell: docs/ONBOARDING.md.
 """
-import base64, hashlib, importlib.machinery, importlib.util, ipaddress, json, os, re, socket, ssl, subprocess, tempfile, time
+import base64, certlife, hashlib, importlib.machinery, importlib.util, ipaddress, json, os, re, socket, ssl, subprocess, tempfile, time
 from pathlib import Path
 
 _loader = importlib.machinery.SourceFileLoader("schullinux_school", str(Path(__file__).resolve().parent / "client" / "schullinux_school.py"))
@@ -87,10 +87,10 @@ def store_report(connect, print_, data):
     if not isinstance(steps, list) or not isinstance(checks, list) or len(steps) > len(STEP_IDS) or len(checks) > MAX_CHECKS:
         return 400, {"error": "Meldung ungültig"}
     with connect() as c:
-        row = c.execute("SELECT device_id FROM agents WHERE certificate_fingerprint=? AND status='active'", (print_,)).fetchone()
-        if not row:
-            return 403, {"error": "Zertifikat ist nicht (mehr) zugelassen"}
-        device_id = row["device_id"]
+        try:
+            device_id = certlife.authenticate(c, print_, "agent")
+        except certlife.Refused as refused:
+            return refused.status, {"error": "Zertifikat ist nicht (mehr) zugelassen"}
         for step in steps:
             if isinstance(step, dict) and step.get("id") in STEP_IDS and step.get("state") in STEP_STATES:
                 set_step(c, device_id, step["id"], step["state"], clean_detail(step.get("detail")))

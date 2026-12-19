@@ -10,6 +10,7 @@ import asyncio, http, json, logging, re, socket, ssl, threading, time
 from concurrent.futures import ThreadPoolExecutor
 
 import agent_channel
+import certlife
 import agent_server as core
 import agent_update
 import onboarding
@@ -34,6 +35,7 @@ class AsyncServer:
 
     def __init__(self, address, context, connect_db, limits=None):
         self.context, self.connect_db = context, connect_db
+        self.data_dir, self.names = (limits or {}).get("data_dir"), (limits or {}).get("server_names", [])
         self.max_connections = (limits or {}).get("max_connections", ASYNC_CONNECTIONS)
         self.per_address = (limits or {}).get("per_address", core.PER_ADDRESS)
         self.channel_enabled = (limits or {}).get("channel", True)
@@ -207,6 +209,7 @@ class AsyncServer:
         if not der:
             return
         print_ = core.fingerprint(der)
+        after = core.peer_not_after(ssl_object)
         first = True
         while True:
             state, keep = None, False
@@ -219,6 +222,7 @@ class AsyncServer:
                         if first:
                             raise
                         return  # ruhende Verbindung (HTTP/1.1, nur Messvariante) vom Client beendet
+                    headers[":after"] = after  # nur intern: ein Client kann keinen Namen mit ":" am Anfang senden
                     if method == "POST":
                         state = await self.post(reader, writer, path, headers, print_, address, deadline)
                         keep = bool(state) and self.keepalive and path == "/v1/heartbeat" and headers.get(":version") == "HTTP/1.1" \
@@ -250,11 +254,10 @@ class AsyncServer:
 
         def device():
             with self.connect_db() as c:
-                row = c.execute(core.ACTIVE_SQL, (print_,)).fetchone()
-            return row["device_id"] if row else None
-        device_id = await self.run(device)
+                return certlife.check(c, print_, "agent", headers.get(":after"))
+        device_id, status = await self.run(device)
         if device_id is None:
-            await self.answer(writer, 403, {"error": "Zertifikat ist nicht (mehr) zugelassen"})
+            await self.answer(writer, *core.refusal(status))
             return None
         writer.write(agent_channel.handshake_response(headers["sec-websocket-key"]))
         await asyncio.wait_for(writer.drain(), agent_channel.SEND_TIMEOUT)
@@ -276,9 +279,9 @@ class AsyncServer:
 
             def allowed():
                 with self.connect_db() as c:  # erst berechtigen, dann lesen
-                    return c.execute("SELECT 1 FROM agent_jobs j JOIN agents a ON a.device_id=j.device_id WHERE j.id=? AND j.action='screenshot' "
-                                     "AND j.status IN ('delivered','running') AND a.certificate_fingerprint=? AND a.status='active'",
-                                     (shot.group(1), print_)).fetchone()
+                    device_id = core.device_for(c, print_)
+                    return device_id is not None and c.execute("SELECT 1 FROM agent_jobs WHERE id=? AND device_id=? AND action='screenshot' "
+                                                               "AND status IN ('delivered','running')", (shot.group(1), device_id)).fetchone()
             if not await self.run(allowed):
                 await self.answer(writer, 403, {"ok": False})
                 return None
@@ -288,6 +291,18 @@ class AsyncServer:
             return None
         if length is None:
             await self.answer(writer, 400, {"error": "Meldung ungültig"})
+            return None
+        if path in ("/v1/renew", "/v1/renew/confirm") and 0 < length <= core.MAX_BODY:
+            try:
+                data = json.loads(await reader.readexactly(length))
+            except (ValueError, RecursionError):
+                await self.answer(writer, 400, {"error": "Meldung ungültig"})
+                return None
+            if path == "/v1/renew":
+                status, value = await self.write(core.renew, self.connect_db, self.data_dir, self.names, print_, data, headers.get(":after"))
+            else:
+                status, value = await self.write(core.renew_confirm, self.connect_db, print_, data, headers.get(":after"))
+            await self.answer(writer, status, value)
             return None
         if path == "/v1/setup-report" and 0 < length <= core.MAX_BODY:
             try:
@@ -306,7 +321,7 @@ class AsyncServer:
         except (ValueError, RecursionError):
             await self.answer(writer, 400, {"error": "Meldung ungültig"})
             return None
-        early, device_id = await self.write(core.heartbeat_begin, self.connect_db, print_, data, address)
+        early, device_id = await self.write(core.heartbeat_begin, self.connect_db, print_, data, address, headers.get(":after"))
         if early:
             await self.answer(writer, *early)
             return None
@@ -350,8 +365,7 @@ class AsyncServer:
         """Update-Paket für genau den Agenten, dem ein Auftrag für diese Version zugestellt wurde; /v1/setup-extras für Reparaturen."""
         def device():
             with self.connect_db() as c:
-                row = c.execute("SELECT device_id FROM agents WHERE certificate_fingerprint=? AND status='active'", (print_,)).fetchone()
-            return row["device_id"] if row else None
+                return core.device_for(c, print_)
         refused = (403, {"error": "Zertifikat ist nicht (mehr) zugelassen"})
         if path == "/v1/setup-extras":
             device_id = await self.run(device)
@@ -365,11 +379,11 @@ class AsyncServer:
 
         def package():
             with self.connect_db() as c:
-                row = c.execute("SELECT device_id FROM agents WHERE certificate_fingerprint=? AND status='active'", (print_,)).fetchone()
-                if not row:
+                device_id = core.device_for(c, print_)
+                if device_id is None:
                     return refused
                 job = c.execute("SELECT 1 FROM agent_update_jobs WHERE device_id=? AND kind='update' AND target_version=? AND delivered_at IS NOT NULL "
-                                "AND state IN ('downloading','verifying')", (row["device_id"], version)).fetchone()
+                                "AND state IN ('downloading','verifying')", (device_id, version)).fetchone()
                 found = agent_update.package_file(c, version, name) if job else None
             return (200, found) if found else (404, {"error": "Nicht gefunden"})
         status, value = await self.run(package)
@@ -387,4 +401,4 @@ def make_server(settings, data_dir, connect_db):
     context.verify_mode = ssl.CERT_REQUIRED
     context.load_cert_chain(directory / "server.crt", directory / "server.key")
     context.load_verify_locations(directory / "ca.crt")
-    return AsyncServer((settings["bind"], settings["port"]), context, connect_db, settings)
+    return AsyncServer((settings["bind"], settings["port"]), context, connect_db, {**settings, "data_dir": data_dir})
