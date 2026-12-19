@@ -19,6 +19,14 @@ class Base(unittest.TestCase):
    for k in app.RETENTION_KEYS:c.execute("DELETE FROM settings WHERE key=?",('retention_'+k,))
    c.execute("DELETE FROM archive_meta");c.execute("DELETE FROM transfers WHERE kind='collect'");c.execute("DELETE FROM exams");c.execute("DELETE FROM settings WHERE key LIKE 'retention_last%'")
   app.SESSIONS.clear()
+ def finish(self,accepted):
+  """Die Übertragung läuft jetzt in der Warteschlange (202): warten, bis sie fertig ist, und das Ergebnis wie früher zusammenstellen."""
+  import transfers
+  self.assertTrue(transfers.wait_idle(20))
+  with app.con() as c:
+   job=dict(c.execute("SELECT * FROM transfer_jobs WHERE id=?",(accepted['id'],)).fetchone());row=c.execute("SELECT details FROM transfers WHERE id=?",(job['archive_id'],)).fetchone()
+  return {**accepted,'state':job['state'],'error_code':job['error_code'],'id':job['archive_id'] or accepted['id'],'job':accepted['id'],
+          'download':f"/api/files/collections/{job['archive_id']}.zip" if job['archive_id'] else None,'results':json.loads(row[0]) if row else []}
  def call(self,path,method='GET',data=None,headers={}):
   raw=json.dumps(data or {}).encode();result=[];path,_,query=path.partition('?')
   env={'REQUEST_METHOD':method,'PATH_INFO':path,'QUERY_STRING':query,'CONTENT_LENGTH':str(len(raw)),'wsgi.input':io.BytesIO(raw),'HTTP_COOKIE':headers.get('Cookie',''),'HTTP_X_CSRF_TOKEN':headers.get('X-CSRF-Token','')}
@@ -98,9 +106,9 @@ class RetentionTest(Base):
   r=app.retention_run();self.assertEqual(r['protected'],2);self.assertTrue(up.exists() and arch.exists());self.assertFalse(other.exists())
  def test_active_transfer_or_ending_exam_defers_everything(self):
   p=self.upload(14,400)
-  app.ACTIVE_TRANSFERS[0]+=1
+  app.transfers._USED['normal']+=1
   try:self.assertTrue(app.retention_run()['deferred'])
-  finally:app.ACTIVE_TRANSFERS[0]-=1
+  finally:app.transfers._USED['normal']-=1
   app.EXAM_ENDING.add('x')
   try:self.assertTrue(app.retention_run()['deferred'])
   finally:app.EXAM_ENDING.discard('x')
@@ -177,7 +185,8 @@ class SpaceTest(Base):
   head=self.login()
   with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(970,'PC-970','pc970',1)")
   with patch.object(app.shutil,'disk_usage',lambda p:type('U',(),{'free':1})()):
-   self.assertEqual(self.call('/api/files/collect','POST',{'device_ids':[970]},head)[0],'507 Insufficient Storage')
+   accepted=self.call('/api/files/collect','POST',{'device_ids':[970]},head);self.assertEqual(accepted[0],'202 Accepted')
+   done=self.finish(accepted[2]);self.assertEqual((done['state'],done['error_code']),('failed','reserve'))  # 507-Grund steht am Auftrag
 class ManifestTest(Base):
  def setUp(self):
   super().setUp()
