@@ -99,6 +99,8 @@ function sysAssess(d) {
     checked.add("Auftragswarteschlange");
     if (jobs.aeltester_offener_s > SYS_LIMITS.auftragAlterS) attention.push("Der älteste offene Auftrag wartet seit " + sysDuration(jobs.aeltester_offener_s) + " (Grenze " + sysDuration(SYS_LIMITS.auftragAlterS) + ").");
   }
+  const certs = sysObj(d.zertifikate);
+  if (sysIsNum(certs.abgelaufen) && certs.abgelaufen > 0) attention.push(sysCount(certs.abgelaufen) + (certs.abgelaufen === 1 ? " Agentenzertifikat ist" : " Agentenzertifikate sind") + " abgelaufen.");
   return { attention, unknown, checked: [...checked] };
 }
 function sysRenderBanner(a) {
@@ -194,6 +196,27 @@ function sysRenderLive(d) {
       sysRows([["Upload aktiv", sysCount(t.upload)], ["Download aktiv", sysCount(t.download)], ["ZIP wird erstellt", sysCount(t.zip)], ["Verteilen aktiv", sysCount(t.verteilen)], ["Übertragungen in 24 Std.", sysCount(files.letzte_24h)]])),
     el("section", { className: "sys-block" }, el("h3", {}, "Anfragen"), sysRows([["Gerade bearbeitet", sysCount(d.anfragen_aktiv)]]))));
 }
+// Persistente Verbindungen, Langabfrage und Verbindungsfehler: der Server liefert sie unter agenten. Fehlt ein Wert, steht das so da, statt eine Null zu behaupten.
+function sysRenderConn(d) {
+  const a = sysObj(d.agenten), shown = v => sysIsNum(v) ? sysCount(v) : SYS_DASH;
+  const missing = ![a.persistent, a.langabfrage, a.verbindungsfehler].some(sysIsNum);
+  sysFill("sys-conn", sysBig(shown(a.persistent), "persistent verbunden"), sysRows([["Persistente Verbindungen", shown(a.persistent)], ["Agenten mit Langabfrage", shown(a.langabfrage)], ["Verbindungsfehler", shown(a.verbindungsfehler)], ["Verbunden insgesamt", shown(a.verbunden)]]),
+    ...(missing ? [sysEmpty("Der Server meldet diese Werte noch nicht.")] : []));
+}
+function sysRenderTransfers(d) {
+  const t = sysObj(d.transfers), ok = Object.keys(t).length > 0, used = t.slots_used, total = t.slots_total;
+  sysFill("sys-xfer", sysBig(sysCount(t.queued), "wartend"), sysRows([["Wartende Übertragungen", sysCount(t.queued)], ["Laufende Übertragungen", sysCount(t.running)], ["Aktive Plätze", sysIsNum(used) && sysIsNum(total) ? sysCount(used) + " von " + sysCount(total) : SYS_DASH]]),
+    sysBar(sysIsNum(used) && sysIsNum(total) && total > 0 ? used / total * 100 : null), ...(ok ? [] : [sysEmpty("Der Server meldet noch keine Übertragungen.")]));
+}
+function sysRenderStore(d) {
+  const s = sysObj(d.storage), ok = Object.keys(s).length > 0;
+  sysFill("sys-store", sysBig(...sysByteParts(s.free_bytes), null), sysRows([["Frei", sysBytes(s.free_bytes)], ["Reserviert für Aufträge und Uploads", sysBytes(s.reserved_bytes)], ["Materialbibliothek", sysBytes(s.library_bytes)]]), ...(ok ? [] : [sysEmpty("Der Server meldet noch keinen Speicherverbrauch für Dateien.")]));
+}
+function sysRenderCerts(d) {
+  const z = sysObj(d.zertifikate), ok = Object.keys(z).length > 0, pending = sysIsNum(z.ausstehend) ? z.ausstehend : null;
+  sysFill("sys-cert", sysBig(sysCount(pending), pending === 1 ? "Erneuerung ausstehend" : "Erneuerungen ausstehend", sysIsNum(z.abgelaufen) && z.abgelaufen > 0 ? sysChip("bad", "✕", sysCount(z.abgelaufen) + " abgelaufen") : null),
+    sysRows([["Gültig", sysCount(z.ok)], ["Läuft bald ab", sysCount(z.bald)], ["Abgelaufen", sysCount(z.abgelaufen)], ["Erneuerung ausstehend", sysCount(z.ausstehend)], ["Nicht unterstützt (Agent vor 0.8.0)", sysCount(z.nicht_unterstuetzt)]]), ...(ok ? [] : [sysEmpty("Der Server meldet noch keine Zertifikatsdaten.")]));
+}
 function sysRenderServices(d) {
   const order = Object.keys(SYS_SERVICES), entries = Object.entries(sysObj(d.dienste)).sort((a, b) => (order.indexOf(a[0]) + 1 || 99) - (order.indexOf(b[0]) + 1 || 99) || a[0].localeCompare(b[0]));
   sysFill("sys-svc", !entries.length ? sysEmpty("Der Server meldet keine Dienste.") : el("ul", { className: "sys-services" },
@@ -217,7 +240,7 @@ function sysShow(d) {
     if (sysHistory.length > SYS_HISTORY) sysHistory.splice(0, sysHistory.length - SYS_HISTORY);
   }
   sysRenderBanner(sysAssess(sysData));
-  for (const render of [sysRenderResources, sysRenderDisk, sysRenderNet, sysRenderAgents, sysRenderJobs, sysRenderLive, sysRenderServices, sysRenderInfo]) render(sysData);
+  for (const render of [sysRenderResources, sysRenderDisk, sysRenderNet, sysRenderAgents, sysRenderJobs, sysRenderLive, sysRenderConn, sysRenderTransfers, sysRenderStore, sysRenderCerts, sysRenderServices, sysRenderInfo]) render(sysData);
   sysUpdated = new Date(sysIsNum(sysData.zeit) ? sysData.zeit * 1000 : Date.now());
   $("#sys-grid").classList.remove("hidden");
   sysShowError("");
@@ -270,7 +293,7 @@ function sysStop() {
 // Verlassen der Ansicht und Abmelden: Abruf beenden und alle Werte aus dem Speicher und der Seite entfernen.
 function sysClear() {
   sysStop(); sysData = null; sysHistory = []; sysBannerKey = ""; sysUpdated = null; sysFails = 0;
-  for (const id of ["sys-res", "sys-disk", "sys-net", "sys-agents", "sys-jobs", "sys-live", "sys-svc", "sys-info", "sys-ifaces-body"]) $("#" + id).replaceChildren();
+  for (const id of ["sys-res", "sys-disk", "sys-net", "sys-agents", "sys-jobs", "sys-live", "sys-conn", "sys-xfer", "sys-store", "sys-cert", "sys-svc", "sys-info", "sys-ifaces-body"]) $("#" + id).replaceChildren();
   $("#sys-grid").classList.add("hidden"); sysShowError("");
   const banner = $("#sys-banner"); banner.className = "sys-banner"; banner.replaceChildren(el("p", { className: "state", role: "status" }, "Systemzustand wird geladen …"));
   $("#sys-stand").textContent = "Der Abruf beginnt, sobald diese Ansicht geöffnet ist.";

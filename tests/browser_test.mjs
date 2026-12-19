@@ -130,13 +130,11 @@ try {
  const collected=await evaluate(`(async()=>{const q=s=>document.querySelector(s),pause=ms=>new Promise(r=>setTimeout(r,ms));
   const evil='<img src=x onerror=alert(1)> Übung (1).odt',long='a'.repeat(120)+'.pdf';
   const results=[{id:1,name:'Voll',ok:true,files:['a.txt'],skipped:[]},{id:2,name:'Lücke',ok:true,files:['a.txt','b.txt'],skipped:[evil,long]},{id:3,name:'Teil',ok:false,files:['a.txt'],skipped:[],error:'1 Datei(en) nicht abgeholt: b.txt'},{id:4,name:'Weg',ok:false,files:[],skipped:[],error:'Zeitüberschreitung'}];
-  const realApi=api;api=async(p,o)=>p==='/api/files/collect'?{results,download:'/api/files/collections/x.zip'}:realApi(p,o);
-  q('[data-view=files]').click();selectedIds.clear();selectedIds.add(Number(devices[0].id));await collect();
+  const realApi=api;q('[data-view=files]').click();resultLines(q('#collection-result'),results);
   const lines=[...document.querySelectorAll('#collection-result p')];
   const full=lines[0].className==='success'&&lines[0].textContent==='Voll: 1 Datei(en)';
   const skipped=lines[1].className==='warn'&&lines[1].textContent.includes('2 Datei(en)')&&lines[1].textContent.includes('2 Dateien nicht eingesammelt: '+evil+', '+long)&&!q('#collection-result img');
   const partial=lines[2].className==='error'&&lines[2].textContent.includes('trotzdem eingesammelt: 1 Datei(en)')&&lines[3].textContent.includes('keine Datei eingesammelt');
-  const summary=q('#status').textContent.includes('unvollständig')&&q('#status').textContent.includes('3 Gerät');
   const fits=document.documentElement.scrollWidth<=window.innerWidth+1;
   const capped=skippedNote({skipped:[...Array.from({length:200},(_,i)=>'f'+i),'… und 7 weitere']}).startsWith('207 Dateien nicht eingesammelt');
   resultLines(q('#collection-result'),[{id:5,name:'Aktion',ok:true},{id:6,ok:false,error:'x'}]);
@@ -145,8 +143,103 @@ try {
   const card=examCard({id:'e',title:'T',username:'admin',status:'ended',started_at:0,ends_at:1,device_ids:[],results:{end:{collection:{download:'#',results}}}});q('#exam-ended').replaceChildren(card);
   const exam=card.textContent.includes('1 von 4 Geräten vollständig eingesammelt')&&card.querySelectorAll('.transfer-result p').length===3&&card.textContent.includes('2 Dateien nicht eingesammelt')&&!card.querySelector('img');
   const examFits=document.documentElement.scrollWidth<=window.innerWidth+1;
-  api=realApi;return {full,skipped,partial,summary,fits,capped,others,exam,examFits};})()`);
+  api=realApi;return {full,skipped,partial,fits,capped,others,exam,examFits};})()`);
  const co=collected.result?.result?.value;if(!co||Object.values(co).some(v=>v!==true))throw Error("Einsammel-Anzeige fehlgeschlagen: "+JSON.stringify(co??collected));
+ // 0.17: Dateiverwaltung, Bibliothek, Prüfungsübersicht, Systemzustand, Speicher. Serverrouten, die es im Testserver nicht gibt, werden im Browser durch Attrappen ersetzt (fetch); der Upload läuft gegen den echten Server.
+ const chk=(name,r)=>{const v=r.result?.result?.value;if(r.result?.exceptionDetails||!v||!Object.keys(v).length||Object.values(v).some(x=>x!==true))throw Error(name+" fehlgeschlagen: "+JSON.stringify(r.result?.exceptionDetails?.exception?.description??v??r));};
+ chk("SHA-256",await evaluate(`(async()=>{const o={},hex=b=>[...new Uint8Array(b)].map(x=>x.toString(16).padStart(2,'0')).join(''),enc=s=>new TextEncoder().encode(s);
+  o.empty=SLSha256.bytes(new Uint8Array(0))==='e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+  o.abc=SLSha256.bytes(enc('abc'))==='ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+  o.two=SLSha256.bytes(enc('abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq'))==='248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1';
+  const h=SLSha256.create(),a=enc('a'.repeat(1000));for(let i=0;i<1000;i++)h.update(a);o.million=h.hex()==='cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0';
+  let edge=true;for(const n of [55,56,57,63,64,65,119,120,128,1000]){const u=new Uint8Array(n).map((_,i)=>(i*7+n)&255);if(SLSha256.bytes(u)!==hex(await crypto.subtle.digest('SHA-256',u)))edge=false;}o.edge=edge;
+  const big=new Uint8Array(9*1048576+13);for(let i=0;i<big.length;i++)big[i]=(i*31+(i>>>8))&255;const f=new File([big],'x.bin'),prog=[];
+  o.file=(await SLSha256.file(f,{block:1048576,onProgress:p=>prog.push(p)}))===hex(await crypto.subtle.digest('SHA-256',big));o.progress=prog.length===10&&prog[9]===1;
+  const ac=new AbortController();ac.abort();o.abort=await SLSha256.file(f,{signal:ac.signal}).then(()=>false,e=>e.name==='AbortError');return o;})()`));
+ chk("Dateiverwaltung (Reiter, Aufträge, Abruf)",await evaluate(`(async()=>{const q=s=>document.querySelector(s),qa=s=>[...document.querySelectorAll(s)],pause=ms=>new Promise(r=>setTimeout(r,ms)),until=async(f,ms=6000)=>{for(let i=0;i<ms/25&&!f();i++)await pause(25);return !!f()},o={};
+  const id=c=>c.repeat(32),S=window.__S={active:true,fail:false,items:[{id:id('1'),title:'Arbeitsblatt Brüche',description:'Klasse 6',category:'Mathe',owner:'lehrerin',current_version:2,size:2048,sha256:'ab'.repeat(32),versions:[{version:1,filename:'bruch-v1.pdf',size:1000,sha256:'cd'.repeat(32),created_at:1700000000,created_by:'lehrerin'},{version:2,filename:'bruch.pdf',size:2048,sha256:'ab'.repeat(32),created_at:1700100000,created_by:'lehrerin'}],created_at:1700000000,updated_at:1700100000},{id:id('2'),title:'Gedichte',description:'',category:'Deutsch',owner:'admin',current_version:1,size:10,sha256:'ef'.repeat(32),versions:[{version:1,filename:'g.txt',size:10,sha256:'ef'.repeat(32),created_at:1700000000,created_by:'admin'}],created_at:1,updated_at:1}]};
+  const res=(n,st,ok)=>({id:n,name:'PC-0'+n,file:'a.pdf',state:st,ok:ok,bytes_done:ok?50:0,size:50,sha256:'x',verification:'sha256',error_code:null,error:null});
+  const base=(c,kind,state,extra)=>Object.assign({id:id(c),kind:kind,state:state,priority:5,owner:'admin',retry_of:null,archive_id:null,download:null,created_at:1700000000,started_at:1700000001,finished_at:null,error_code:null,error:null,bytes_done:50,bytes_total:100,items_done:1,items_total:2,finished:false},extra||{});
+  const all=()=>[base('a','distribute',S.active?'running':'done',{results:[res(1,'ok',true),res(2,S.active?'running':'ok',!S.active)]}),base('b','collect','done',{finished:true,download:'/api/files/collections/x.zip',results:[res(3,'ok',true)]}),base('c','distribute','unknown',{finished:true,results:[res(4,'unknown',false)]})];
+  const brief=t=>{const c=Object.assign({},t);delete c.results;return c;},J=window.__json=(b,s)=>new Response(JSON.stringify(b),{status:s||200,headers:{'Content-Type':'application/json'}});
+  const realFetch=window.__real=window.fetch.bind(window),log=window.__log=[];
+  const R=[[/\\/api\\/transfers$/,'GET',()=>S.fail?J({error:'Testfehler'},500):J({transfers:all().map(brief)})],[/\\/api\\/transfers\\/[0-9a-f]{32}$/,'GET',u=>J(all().find(t=>u.endsWith(t.id))||{})],[/\\/cancel$/,'POST',()=>J({state:'cancelling'})],[/\\/retry$/,'POST',()=>J({id:id('d'),state:'queued'},202)],
+   [/\\/api\\/files\\/collect$/,'POST',()=>J({id:id('e'),state:'queued',status:'/api/transfers/'+id('e')},202)],[/\\/api\\/files\\/distribute$/,'POST',()=>J({id:id('f'),state:'queued'},202)],
+   [/\\/api\\/library\\/usage$/,'GET',()=>J({total_bytes:2058,quota_total:1048576,by_owner:[{owner:'lehrerin',bytes:2048,quota:524288},{owner:'admin',bytes:10,quota:524288}]})],
+   [/\\/api\\/library(\\?.*)?$/,'GET',u=>{const qq=new URLSearchParams(u.split('?')[1]||'').get('q')||'',it=S.items.filter(x=>x.title.toLowerCase().includes(qq.toLowerCase()));return J({total:it.length,items:it})}],[/\\/verify$/,'POST',()=>J({ok:true})],[/\\/api\\/library\\/[0-9a-f]{32}\\/distribute$/,'POST',()=>J({id:id('g'),state:'queued'},202)],[/\\/api\\/library\\/[0-9a-f]{32}$/,'DELETE',()=>J({ok:true})]];
+  window.fetch=async(url,opt)=>{const u=String(url),m=((opt&&opt.method)||'GET').toUpperCase();log.push({u:u,m:m,body:opt&&typeof opt.body==='string'?opt.body:null,at:performance.now()});for(const r of R)if(r[1]===m&&r[0].test(u))return r[2](u,opt);return realFetch(url,opt)};
+  const n=()=>log.filter(x=>x.m==='GET'&&x.u.split('?')[0]==='/api/transfers').length;
+  q('[data-view=files]').click();o.loaded=await until(()=>qa('#tr-list .tr').length===3);
+  o.tabs=qa('#fb-tabs button').map(b=>b.textContent).join('|')==='Übertragungen|Materialbibliothek|Abgaben'&&q('#fb-tabs [aria-current=page]').dataset.fbpane==='transfers';
+  const txt=q('#tr-list').textContent;o.labels=txt.includes('In Bearbeitung')&&txt.includes('Erfolgreich')&&txt.includes('Unbekannter Ausführungszustand')&&txt.includes('nicht automatisch wiederholt')&&qa('#tr-list progress').length>=3;
+  q('#tr-list .tr [aria-expanded]').click();o.devices=await until(()=>qa('#tr-list .tr table tbody tr').length===2)&&q('#tr-list .tr table').textContent.includes('Läuft')&&q('#tr-list .tr table').textContent.includes('Erfolgreich');
+  const c0=n();await pause(4500);const polls=n()-c0;o.polling=polls>=2&&polls<=3;
+  qa('.tr[data-state=unknown] button').find(b=>b.textContent==='Fehlgeschlagene wiederholen').click();await until(()=>log.some(x=>x.m==='POST'&&x.u.endsWith('/retry')));o.retry=log.filter(x=>x.u.endsWith('/retry')).length===1;
+  qa('.tr[data-state=running] button').find(b=>b.textContent==='Abbrechen').click();o.confirm=await until(()=>q('#fb-confirm').open);q('#fb-confirm-ok').click();o.cancel=await until(()=>log.some(x=>x.u.endsWith('/cancel')));
+  q('#fb-tabs [data-fbpane=library]').click();await pause(300);const cl=n();await pause(2600);o.libraryNoPoll=n()===cl&&!q('#fb-library').classList.contains('hidden')&&q('#fb-transfers').classList.contains('hidden');
+  q('#fb-tabs [data-fbpane=transfers]').click();await until(()=>n()>cl);
+  q('[data-view=dashboard]').click();await pause(300);const cv=n();await pause(2600);o.viewNoPoll=n()===cv;
+  q('[data-view=files]').click();await until(()=>n()>cv);const ch=n();Object.defineProperty(document,'hidden',{configurable:true,get:()=>true});document.dispatchEvent(new Event('visibilitychange'));await pause(2600);o.hiddenNoPoll=n()===ch;
+  Object.defineProperty(document,'hidden',{configurable:true,get:()=>false});document.dispatchEvent(new Event('visibilitychange'));o.visibleResumes=await until(()=>n()>ch,1500);
+  FB.pollMs=300;S.fail=true;await trKick();o.errShown=!q('#tr-error').classList.contains('hidden')&&q('#tr-error').getAttribute('role')==='alert'&&qa('#tr-list .tr').length===3;
+  const e0=log.length;await pause(6000);const ts=log.slice(e0).filter(x=>x.u.split('?')[0]==='/api/transfers').map(x=>x.at),g1=ts[1]-ts[0],g2=ts[2]-ts[1];o.backoff=ts.length>=3&&g2>g1*1.5;
+  S.fail=false;S.active=false;FB.pollMs=2000;await trKick();await until(()=>q('#tr-list .tr[data-state=done]'));await pause(300);const cd=n();await pause(2600);o.doneNoPoll=n()===cd&&!trActive();
+  q('#fb-tabs [data-fbpane=submissions]').click();o.archives=await until(()=>q('#sub-list a[href="/api/files/collections/x.zip"]'))&&q('#sub-list').textContent.includes('Erfolgreich');
+  selectedIds.clear();selectedIds.add(Number(devices[0].id));q('#collect-files').click();o.collect202=await until(()=>q('#collection-result').textContent.includes('eingereiht'))&&log.some(x=>x.u.endsWith('/api/files/collect')&&x.body.includes('device_ids'));
+  uploaded.set('a.txt',{name:'a.txt',id:'file1',status:'bereit'});q('#distribute-files').click();o.distribute202=await until(()=>log.some(x=>x.u.endsWith('/api/files/distribute')&&x.body.includes('"file_id":"file1"')));
+  o.noOverflow=document.documentElement.scrollWidth<=window.innerWidth+1;o.touch=qa('#fb-tabs button,#fb-submissions button').every(b=>b.getBoundingClientRect().height>=43.5);
+  return o;})()`));
+ chk("Upload in Stücken (echter Server, simulierter Abbruch)",await evaluate(`(async()=>{const o={},pause=ms=>new Promise(r=>setTimeout(r,ms));const stubbed=window.fetch;window.fetch=window.__real;const real=window.__real,log=[],inits=[];let failPut=0,failAll=false;
+  window.fetch=async(url,opt)=>{const u=String(url),m=((opt&&opt.method)||'GET').toUpperCase();log.push(m+' '+u.split('?')[0]);
+   if(m==='PUT'&&failAll&&window.__put++>=1)throw new TypeError('Failed to fetch');if(m==='PUT'&&failPut>0&&opt.headers['Content-Range'].startsWith('bytes 8388608-')){failPut--;throw new TypeError('Failed to fetch');}
+   const r=await real(url,opt);if(m==='POST'&&u.endsWith('/api/uploads')){const c=r.clone();inits.push(await c.json());}return r;};
+  FB.backoffMs=()=>10;const size=20*1048576+5,data=new Uint8Array(size);for(let i=0;i<size;i+=97)data[i]=(i/97)&255;const file=new File([data],'gross.bin'),states=[];
+  failPut=1;let a;try{a=await fbUpload(file,{purpose:'transfer',onState:s=>states.push(s.phase)});}catch(e){o.err1=String(e.message);}
+  o.done=!!(a&&a.fileId);o.hashPhase=states[0]==='hash'&&states.includes('send');o.retried=states.includes('retry')&&log.filter(x=>x==='PUT /api/uploads/'+(a?a.uploadId:'')).length>=4&&log.some(x=>x.startsWith('HEAD '));
+  const big={name:'riesig.bin',size:101*1048576};const before=log.length;let msg='';try{await fbUpload(big,{purpose:'transfer'});}catch(e){msg=e.message;}o.tooBig=msg.includes('zu groß')&&msg.includes('höchstens')&&log.length===before;
+  failPut=0;failAll=true;window.__put=0;FB.retries=1;let e2=null;const f2=new File([data],'zweite.bin');try{await fbUpload(f2,{purpose:'transfer'});}catch(e){e2=e;}
+  o.resumable=!!e2&&e2.resumable===true&&e2.message.includes('erneut auswählen');fbPendingRender();o.hint=document.querySelector('#fb-pending').textContent.includes('Datei erneut auswählen')&&document.querySelector('#fb-pending').textContent.includes('zweite.bin');
+  failAll=false;FB.retries=5;const n0=inits.length,b=await fbUpload(f2,{purpose:'transfer'});o.resumed=!!b.fileId&&inits[n0].resumed===true&&inits[n0].received>0;
+  o.pendingGone=fbPendingRead().length===0;window.fetch=stubbed;return o;})()`));
+ chk("Bibliothek, Prüfungsübersicht, Systemzustand, Speicher",await evaluate(`(async()=>{const q=s=>document.querySelector(s),qa=s=>[...document.querySelectorAll(s)],pause=ms=>new Promise(r=>setTimeout(r,ms)),until=async(f,ms=5000)=>{for(let i=0;i<ms/25&&!f();i++)await pause(25);return !!f()},o={},S=window.__S,J=window.__json,log=window.__log,real=window.__real;
+  const id=c=>c.repeat(32);let usageBody=null;
+  const stor={settings:{file_max:{value:104857600,default:104857600,min:1048576,max:4294967296},lanes:{value:4,default:4,min:2,max:16}},usage:{uploads:100,collections:2000,exams:3000,library:2058,partial:0,free_bytes:5e9,total_bytes:1e10,reserved_bytes:1000},expiring:[{id:'abc123',category:'collections',kind:'archive',size:2000,expires_at:1700000000,expired:true,blocked_until_downloaded:false}],protected_exams:[{id:'ex1',exam_title:'Klausur 9a',archive_id:'ar1'}]};
+  const R2=[[/\\/api\\/storage$/,'GET',()=>J(stor)],[/\\/api\\/retention$/,'GET',()=>J({uploads_days:30,collections_days:30,exams_days:90,defaults:{uploads_days:30,collections_days:30,exams_days:90},min_days:1,max_days:365,editable:true,last_run:null})],[/\\/api\\/storage\\/deletions$/,'GET',()=>J({deletions:[{at:1700000000,actor:'admin',category:'uploads',count:2,bytes:300,reason:'retention',dry_run:0}]})],[/\\/api\\/storage\\/settings$/,'PUT',()=>J({ok:true})],[/\\/api\\/storage\\/cleanup$/,'POST',(u,opt)=>J({dry_run:JSON.parse(opt.body).dry_run,count:3,bytes:5000})],
+   [/\\/closure$/,'GET',()=>J({id:id('e'),state:'partial',attempt:2,archive_id:'arch12345678',archive_confirmed:false,archive_confirmed_by:null,summary:{expected:5,ok:1,unvollstaendig:1,unverifiziert:1,fehler:1,fehlend:1},devices:[{device_id:1,name:'PC-01',state:'ok',label:'vollständig',verification:'sha256',error:null},{device_id:2,name:'PC-02',state:'unvollstaendig',label:'x',verification:'',error:'Datei fehlt'},{device_id:3,name:'PC-03',state:'unverifiziert',label:'x',verification:'keine Prüfsumme',error:null},{device_id:4,name:'PC-04',state:'fehler',label:'x',verification:'',error:'Zeitüberschreitung'},{device_id:5,name:'PC-05',state:'fehlend',label:'x',verification:'',error:null}]})],[/\\/closure\\/recollect$/,'POST',()=>J({id:id('r'),state:'queued'},202)],[/\\/archive-confirm$/,'POST',()=>J({ok:true})]];
+  const prev=window.fetch;window.fetch=async(url,opt)=>{const u=String(url),m=((opt&&opt.method)||'GET').toUpperCase();for(const r of R2)if(r[1]===m&&r[0].test(u)){log.push({u:u,m:m,body:opt&&typeof opt.body==='string'?opt.body:null,at:performance.now()});return r[2](u,opt)}return prev(url,opt)};
+  // Bibliothek
+  q('[data-view=files]').click();q('#fb-tabs [data-fbpane=library]').click();o.libListed=await until(()=>qa('#lib-list .lib-item').length===2)&&q('#lib-usage progress')!==null&&q('#lib-usage').textContent.includes('lehrerin');
+  const s=q('#lib-search'),r0=log.filter(x=>x.u.includes('/api/library?')).length;for(const v of ['G','Ge','Ged']){s.value=v;s.dispatchEvent(new Event('input'));await pause(60);}await pause(700);
+  o.debounce=log.filter(x=>x.u.includes('/api/library?')).length-r0===1&&log.filter(x=>x.u.includes('q=Ged')).length===1&&qa('#lib-list .lib-item').length===1&&q('#lib-list').textContent.includes('Gedichte');
+  s.value='';s.dispatchEvent(new Event('input'));await until(()=>qa('#lib-list .lib-item').length===2);s.value='zzz';s.dispatchEvent(new Event('input'));o.emptyState=await until(()=>q('#lib-list .state.empty')&&q('#lib-list').textContent.includes('Suchbegriff'));s.value='';s.dispatchEvent(new Event('input'));await until(()=>qa('#lib-list .lib-item').length===2);
+  const first=q('#lib-list .lib-item');if(!first){o.firstMissing=q('#lib-list').textContent.slice(0,200)+'|'+q('#lib-search').value+'|'+libState+'|'+libData.items.length;return o;}first.querySelector('details summary').click();o.versions=await until(()=>first.querySelectorAll('details tbody tr').length===2)&&first.querySelector('details').textContent.includes('bruch-v1.pdf')&&first.querySelector('a[href$="download?version=2"]')!==null&&first.querySelector('a[href$="download?version=1"]')!==null;
+  [...first.querySelectorAll('button')].find(b=>b.textContent==='Integrität prüfen').click();o.verify=await until(()=>q('#lib-list').textContent.includes('Integrität geprüft'));
+  await until(()=>libWorking.size===0);selectedIds.clear();selectedIds.add(Number(devices[0].id));[...q('#lib-list .lib-item').querySelectorAll('button')].find(b=>b.textContent.startsWith('An ausgewählte')).click();await pause(500);o.libDist=await until(()=>log.some(x=>x.u.endsWith('/distribute')&&x.u.includes('/api/library/')&&x.body.includes('"version":2')))&&!q('#fb-transfers').classList.contains('hidden');
+  q('#fb-tabs [data-fbpane=library]').click();await until(()=>qa('#lib-list .lib-item').length===2);[...q('#lib-list .lib-item').querySelectorAll('button')].find(b=>b.textContent==='Löschen').click();o.delAsk=await until(()=>q('#fb-confirm').open)&&q('#fb-confirm-text').textContent.includes('Arbeitsblatt Brüche');q('#fb-confirm-ok').click();o.del=await until(()=>log.some(x=>x.m==='DELETE'&&x.u.includes('/api/library/')));
+  // Prüfungsübersicht
+  q('[data-view=exam]').click();await pause(400);exams=[{id:id('e'),title:'Klausur 9a',username:'admin',status:'ended',started_at:0,ends_at:1,device_ids:[1,2,3,4,5],results:{end:{collection:{download:'#',results:[]}}}}];examState='idle';renderExams();
+  q('#exam-ended .closure button').click();o.closure=await until(()=>q('#exam-ended .cl-summary'));
+  const lab=qa('#exam-ended .cl-summary .chip').map(c=>c.textContent.trim());o.fourCategories=['✓ Vollständig','◐ Unvollständig','? Unverifiziert','✕ Fehlerhaft','– Fehlend'].every(x=>lab.includes(x))&&new Set(lab).size===lab.length;
+  o.rows=qa('#exam-ended .closure tbody tr').length===5&&q('#exam-ended .closure').textContent.includes('Datei fehlt')&&q('#exam-ended .closure').textContent.includes('Durchlauf 2');
+  o.archiveState=q('#exam-ended .cl-archive').textContent.includes('noch nicht bestätigt')&&q('#exam-ended').textContent.includes('keine Bestätigung');
+  qa('#exam-ended tbody input[type=checkbox]')[1].click();await pause(50);qa('#exam-ended .tr-actions button').find(b=>b.textContent.startsWith('Ausgewählte erneut')).click();o.recollectSel=await until(()=>log.some(x=>x.u.endsWith('/closure/recollect')&&x.body==='{"device_ids":[2]}'));
+  await pause(200);qa('#exam-ended .tr-actions button').find(b=>b.textContent==='Fehlgeschlagene erneut einsammeln').click();o.recollectFail=await until(()=>log.some(x=>x.u.endsWith('/closure/recollect')&&x.body==='{"device_ids":[2,3,4,5]}'));
+  qa('#exam-ended .cl-confirm button')[0].click();o.confirmAsk=await until(()=>q('#fb-confirm').open);q('#fb-confirm-ok').click();o.confirmPost=await until(()=>log.some(x=>x.u.endsWith('/archive-confirm')));o.noDownloadConfirm=!log.some(x=>x.u.endsWith('/archive-confirm')&&x.m==='GET');
+  // Systemzustand und Zertifikatsspalte
+  q('[data-view=system]').click();await until(()=>sysActive);sysShow({zeit:1700000000,cpu:{percent:5,cores:4,load:[0,0,0]},agenten:{verbunden:3,gesamt:4,getrennt:1,gesperrt:0,versionen:{'0.8.0':2},persistent:3,langabfrage:0,verbindungsfehler:1},transfers:{queued:2,running:1,slots_used:3,slots_total:4},storage:{free_bytes:5e9,reserved_bytes:1e6,library_bytes:2058},zertifikate:{ok:1,bald:1,abgelaufen:1,ausstehend:2,nicht_unterstuetzt:1}});
+  o.sysCards=q('#sys-xfer').textContent.includes('3 von 4')&&q('#sys-store').textContent.includes('Frei')&&q('#sys-cert').textContent.includes('Erneuerungen ausstehend')&&q('#sys-cert').textContent.includes('Nicht unterstützt')&&q('#sys-conn').textContent.includes('Verbindungsfehler')&&q('#sys-banner').textContent.includes('abgelaufen');
+  q('[data-view=devices]').click();agentsEnabled=true;agents.set(Number(devices[0].id),{device_id:devices[0].id,state:'verbunden',certificate:{state:'nicht_unterstuetzt',not_after:null,last_renewal:null,error:null,warn:null}});agents.set(Number(devices[1].id),{device_id:devices[1].id,state:'verbunden',certificate:{state:'bald',not_after:1800000000,last_renewal:1700000000,error:'Erneuerung fehlgeschlagen',warn:null}});renderAdmin('devices');
+  const th=qa('#devices-table th').map(h=>h.textContent);o.certColumn=th.includes('Zertifikat')&&q('#devices-table').textContent.includes('Agent 0.8.0')&&q('#devices-table').textContent.includes('Läuft bald ab')&&q('#devices-table').textContent.includes('Erneuerung fehlgeschlagen');
+  // Speicher und Aufbewahrung
+  q('[data-view=storage]').click();o.storage=await until(()=>q('#st-body .st-panel')&&qa('#st-body .st-panel').length===7);
+  o.storageParts=q('#st-body').textContent.includes('Prüfungsabgaben')&&q('#st-body a[href="/api/retention/expiring?format=csv"]')!==null&&q('#st-body').textContent.includes('Klausur 9a')&&q('#st-body').textContent.includes('Löschprotokoll')&&q('#st-body').textContent.includes('Aufbewahrung');
+  o.cleanGated=q('#st-clean-run').disabled===true;q('#st-clean-dry').click();o.dry=await until(()=>q('#st-clean-run')&&!q('#st-clean-run').disabled)&&q('#st-clean-out').textContent.includes('Trockenlauf')&&log.some(x=>x.u.endsWith('/api/storage/cleanup')&&x.body==='{"dry_run":true}');
+  q('#st-clean-run').click();o.cleanAsk=await until(()=>q('#fb-confirm').open);q('#fb-confirm-ok').click();o.clean=await until(()=>log.some(x=>x.u.endsWith('/api/storage/cleanup')&&x.body==='{"dry_run":false}'));
+  q('#st-set-file_max').value='50';q('#st-set-form').requestSubmit();o.settingsPut=await until(()=>log.some(x=>x.m==='PUT'&&x.u.endsWith('/api/storage/settings')&&x.body==='{"settings":{"file_max":52428800}}'));
+  // Überlauf in allen neuen Ansichten bei 390 px
+  let wide=[];for(const v of ['files','exam','storage','system','devices']){q('[data-view='+v+']').click();await pause(300);if(document.documentElement.scrollWidth>window.innerWidth+1)wide.push(v);}
+  q('[data-view=files]').click();for(const p of ['library','submissions','transfers']){q('#fb-tabs [data-fbpane='+p+']').click();await pause(300);if(document.documentElement.scrollWidth>window.innerWidth+1)wide.push('files:'+p);}
+  o.noOverflow=wide.length===0;window.fetch=real;q('[data-view=dashboard]').click();return o;})()`));
  // Live-Ansicht mit nachgestellter Verbindung und Serverantworten: Aussetzer, 404, Neuaufbau.
  const stable=await evaluate(`(async()=>{const q=s=>document.querySelector(s),pause=ms=>new Promise(r=>setTimeout(r,ms)),until=async(f,ms=9000)=>{for(let i=0;i<ms/50&&!f();i++)await pause(50);return !!f();};
   const realApi=api,RealPC=window.RTCPeerConnection;let peers=[],posts=0,offline=0,renewals=[],renewed=0,deleted=0;
@@ -212,7 +305,7 @@ try {
   o.page=q('#page-title').textContent==='Systemzustand'&&!q('#system').classList.contains('hidden');
   o.banner=['Alles in Ordnung','Aufmerksamkeit nötig','Zustand nicht prüfbar'].includes(q('#sys-banner h2').textContent);
   o.noError=q('#sys-error').classList.contains('hidden');
-  o.panels=qa('#sys-grid .panel').length===8&&qa('#sys-grid .panel').every(p=>p.textContent.length>20);
+  o.panels=qa('#sys-grid .panel').length===12&&qa('#sys-grid .panel').every(p=>p.textContent.length>20);
   o.services=qa('#sys-svc li').length>=2&&q('#sys-svc').textContent.includes('SchulLinux-Dienst');
   o.version=/[0-9]+[.][0-9]+[.][0-9]+/.test(q('#sys-info').textContent)&&q('#sys-info').textContent.includes('Laufzeit des Systems');
   q('[data-view=dashboard]').click();o.left=q('#sys-grid').classList.contains('hidden')&&sysActive===false;

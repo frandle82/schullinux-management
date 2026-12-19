@@ -45,6 +45,7 @@ function examCard(x) {
     card.append(el("p", {}, el("a", { href: end.download, className: "download" }, "Abgaben herunterladen (ZIP)"), " · " + (end.results.length - problems.length) + " von " + end.results.length + " Geräten vollständig eingesammelt"));
     if (problems.length) { const lines = el("div", { className: "transfer-result" }); resultLines(lines, problems); card.append(lines); }
   }
+  if (!running) card.append(closureBlock(x));
   return card;
 }
 function renderExams() {
@@ -73,7 +74,7 @@ function showExam(view, fresh) {
   clearInterval(examTicker); examTicker = setInterval(tick, 1000);
   if (fresh) loadExams(); else renderExams();
 }
-function resetExam() { clearInterval(examTicker); exams = []; superviseId = null; examState = "idle"; $("#exam-running").replaceChildren(); $("#exam-ended").replaceChildren(); }
+function resetExam() { closures.clear(); closureOpen.clear(); closureChosen.clear(); clearInterval(examTicker); exams = []; superviseId = null; examState = "idle"; $("#exam-running").replaceChildren(); $("#exam-ended").replaceChildren(); }
 $("#exam-form").addEventListener("submit", async e => {
   e.preventDefault(); const form = e.target, button = $("#exam-start"); $("#exam-error").textContent = "";
   const ids = selectedActiveDevices().map(d => Number(d.id));
@@ -103,3 +104,68 @@ $("#exam-end-form").addEventListener("submit", async e => {
     await loadExams(); message("Prüfung beendet" + (col ? ": " + (col.results.length - problems) + " von " + col.results.length + " Abgaben vollständig eingesammelt" : ""), problems > 0);
   } catch (err) { $("#exam-end-error").textContent = err.message; } finally { b.disabled = false; }
 });
+
+// ---------- Abschluss einer Prüfung: Übersicht der Abgaben, erneutes Einsammeln, Bestätigung der Archivierung (0.17) ----------
+const closures = new Map(), closureOpen = new Set(), closureChosen = new Map();
+// Vier Kategorien plus „Fehlend“; jede trägt Zeichen und Wort, die Farbe unterstützt nur.
+const CL_STATES = { ok: ["ok", "✓", "Vollständig"], unvollstaendig: ["warn", "◐", "Unvollständig"], unverifiziert: ["info", "?", "Unverifiziert"], fehler: ["bad", "✕", "Fehlerhaft"], fehlend: ["off", "–", "Fehlend"] };
+const clKey = s => String(s || "").toLowerCase().replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ü/g, "ue").replace(/ß/g, "ss");
+const clInfo = (state, label) => CL_STATES[clKey(state)] || ["off", "?", text(label || state || "Unbekannt")];
+async function closureLoad(x, quiet) {
+  if (!quiet) closures.set(x.id, { loading: true });
+  try { closures.set(x.id, { data: await api("/api/exams/" + encodeURIComponent(x.id) + "/closure") }); }
+  catch (e) { closures.set(x.id, { error: e.message }); }
+  renderExams();
+}
+function closureToggle(x) {
+  if (closureOpen.has(x.id)) closureOpen.delete(x.id); else { closureOpen.add(x.id); closureLoad(x); }
+  renderExams();
+}
+function closureBlock(x) {
+  const open = closureOpen.has(x.id), box = el("div", { className: "closure" });
+  box.append(el("button", { type: "button", className: "quiet small", "aria-expanded": String(open), "data-fk": "cl:" + x.id, onclick: () => closureToggle(x) }, open ? "Abgabenübersicht ausblenden" : "Abgabenübersicht anzeigen"));
+  if (!open) return box;
+  const c = closures.get(x.id);
+  if (!c || c.loading) box.append(el("p", { className: "state loading", role: "status" }, "Abgabenübersicht wird geladen …"));
+  else if (c.error) box.append(el("p", { className: "state error", role: "alert" }, "Die Abgabenübersicht konnte nicht geladen werden: " + c.error + " "), el("button", { type: "button", className: "quiet small", onclick: () => closureLoad(x) }, "Erneut versuchen"));
+  else box.append(closureView(x, c.data));
+  return box;
+}
+function closureView(x, d) {
+  const sum = d.summary || {}, devs = d.devices || [], chosen = closureChosen.get(x.id) || new Set(), view = el("div", { className: "closure-body" });
+  view.append(el("h4", {}, "Abgaben (Durchlauf " + (d.attempt || 1) + ")"));
+  view.append(el("ul", { className: "cl-summary", "aria-label": "Zusammenfassung der Abgaben" }, el("li", {}, el("span", { className: "chip off" }, "Erwartet"), el("strong", { className: "num" }, " " + (sum.expected == null ? "–" : sum.expected))),
+    ...[["ok", sum.ok], ["unvollstaendig", sum.unvollstaendig], ["unverifiziert", sum.unverifiziert], ["fehler", sum.fehler], ["fehlend", sum.fehlend]].map(([k, n]) => { const [kind, mark, label] = CL_STATES[k]; return el("li", {}, fbChip(kind, mark, label), el("strong", { className: "num" }, " " + (n == null ? "–" : n))); })));
+  view.append(el("p", { className: "hint" }, "Vollständig: alle Dateien angekommen und per Prüfsumme bestätigt. Unvollständig: Dateien fehlen. Unverifiziert: angekommen, aber nicht geprüft. Fehlerhaft: Übertragung oder Prüfung fehlgeschlagen. Fehlend: keine Abgabe eingegangen."));
+  const confirmed = !!d.archive_confirmed;
+  view.append(el("p", { className: "cl-archive" }, "Archivierung: ", confirmed ? fbChip("ok", "✓", "bestätigt" + (d.archive_confirmed_by ? " von " + text(d.archive_confirmed_by) : "")) : fbChip("warn", "▲", "noch nicht bestätigt"),
+    d.archive_id ? el("span", { className: "mono" }, " Archiv " + String(d.archive_id).slice(0, 12)) : el("span", { className: "hint" }, " Noch kein Archiv vorhanden.")));
+  if (!devs.length) view.append(el("p", { className: "state empty" }, "Für diese Prüfung liegen keine Geräteergebnisse vor."));
+  else {
+    const body = devs.map(v => { const [kind, mark, label] = clInfo(v.state, v.label), id = Number(v.device_id);
+      return el("tr", {}, el("td", {}, el("input", { type: "checkbox", checked: chosen.has(id), "aria-label": text(v.name || "Gerät " + id) + " zum erneuten Einsammeln auswählen", onchange: e => { const set = closureChosen.get(x.id) || new Set(); e.target.checked ? set.add(id) : set.delete(id); closureChosen.set(x.id, set); renderExams(); } })),
+        el("th", { scope: "row" }, text(v.name || "Gerät " + id)), el("td", {}, fbChip(kind, mark, label)), el("td", {}, text(v.verification || "–")), el("td", {}, text(v.error || ""))); });
+    view.append(el("div", { className: "table-wrap" }, el("table", { className: "grid-table fb-table" }, el("caption", { className: "sr-only" }, "Ergebnis je Gerät"),
+      el("thead", {}, el("tr", {}, el("th", { scope: "col" }, el("span", { className: "sr-only" }, "Auswahl")), ...["Gerät", "Ergebnis", "Prüfung", "Hinweis"].map(h => el("th", { scope: "col" }, h)))), el("tbody", {}, ...body))));
+  }
+  const failedIds = devs.filter(v => clKey(v.state) !== "ok").map(v => Number(v.device_id)), chosenIds = [...chosen].filter(id => devs.some(v => Number(v.device_id) === id));
+  view.append(el("div", { className: "tr-actions" },
+    el("button", { type: "button", "data-fk": "cl-sel:" + x.id, disabled: !chosenIds.length, onclick: () => closureRecollect(x, chosenIds) }, "Ausgewählte erneut einsammeln" + (chosenIds.length ? " (" + chosenIds.length + ")" : "")),
+    el("button", { type: "button", className: "quiet small", "data-fk": "cl-fail:" + x.id, disabled: !failedIds.length, onclick: () => closureRecollect(x, failedIds) }, "Fehlgeschlagene erneut einsammeln"),
+    el("button", { type: "button", className: "quiet small", onclick: () => closureLoad(x, true) }, "↻ Aktualisieren")));
+  view.append(el("div", { className: "notice cl-confirm" }, el("p", {}, el("strong", {}, "Archivierung bestätigen")), el("p", {}, "Das Herunterladen des ZIP-Archivs ist keine Bestätigung. Bestätigen Sie erst, wenn Sie das Archiv an einem sicheren Ort gespeichert und geöffnet haben. Die Bestätigung wird mit Ihrem Namen protokolliert."),
+    el("button", { type: "button", "data-fk": "cl-confirm:" + x.id, disabled: confirmed || !d.archive_id, onclick: () => closureConfirm(x, d) }, confirmed ? "Archivierung bestätigt" : "Archivierung bestätigen")));
+  return view;
+}
+async function closureRecollect(x, ids) {
+  try {
+    const r = await api("/api/exams/" + encodeURIComponent(x.id) + "/closure/recollect", { method: "POST", body: JSON.stringify(ids && ids.length ? { device_ids: ids } : {}) });
+    message("Erneutes Einsammeln für " + ids.length + " Gerät(e) eingereiht (Auftrag " + String(r.id || "").slice(0, 8) + "). Fortschritt unter „Dateien“, Übertragungen."); fbSay("Erneutes Einsammeln eingereiht.");
+    closureChosen.delete(x.id); await closureLoad(x, true);
+  } catch (e) { message(e.message, true); }
+}
+async function closureConfirm(x, d) {
+  if (!await fbConfirm("Archivierung bestätigen?", "Bestätigen Sie nur, wenn Sie das Archiv der Prüfung „" + text(x.title) + "“ gesichert und geprüft haben. Das bloße Herunterladen bestätigt nichts.", "Archivierung bestätigen")) return;
+  try { await api("/api/exams/" + encodeURIComponent(x.id) + "/archive-confirm", { method: "POST", body: "{}" }); message("Archivierung bestätigt"); fbSay("Archivierung bestätigt."); await closureLoad(x, true); }
+  catch (e) { message(e.message, true); }
+}
