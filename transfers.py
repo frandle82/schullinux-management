@@ -84,7 +84,12 @@ def active():
         return _USED["normal"] + _USED["exam"]
 
 
+_LOCK_BLOCKED = [False]
+RETENTION_BUSY = "Aufbewahrung läuft, bitte in einigen Sekunden erneut versuchen."
+
+
 def _lock_file(on):
+    """on=True: geteilte Sperre sichern. False-Rückgabe = die Aufbewahrung hält die exklusive Sperre; neue Plätze werden dann verweigert."""
     try:
         if on and _LOCK_HANDLE[0] is None:
             DATA.mkdir(parents=True, exist_ok=True)
@@ -93,13 +98,16 @@ def _lock_file(on):
                 fcntl.flock(handle, fcntl.LOCK_SH | fcntl.LOCK_NB)
             except OSError:
                 handle.close()
-                return
+                _LOCK_BLOCKED[0] = True
+                return False
             _LOCK_HANDLE[0] = handle
         elif not on and _LOCK_HANDLE[0] is not None:
             _LOCK_HANDLE[0].close()
             _LOCK_HANDLE[0] = None
     except OSError:
-        pass  # geteilte Sperre ist nur Zusatzschutz für die Aufbewahrung; Fehler verhindern nie eine Übertragung
+        pass  # Datei nicht anlegbar/öffenbar: kein Zusatzschutz möglich, die Übertragung läuft weiter
+    _LOCK_BLOCKED[0] = False
+    return True
 
 
 def _try_take(exam, lanes, reserved):
@@ -108,8 +116,9 @@ def _try_take(exam, lanes, reserved):
         return False
     if not exam and (_USED["normal"] >= max(lanes - reserved, 1) or _EXAM_WAITING[0] > 0):
         return False
+    if not _lock_file(True):
+        return False
     _USED["exam" if exam else "normal"] += 1
-    _lock_file(True)
     return True
 
 
@@ -124,6 +133,8 @@ def acquire(exam=False, wait=0):
             while not _try_take(exam, s["lanes"], s["lanes_exam_reserved"]):
                 left = deadline - time.monotonic()
                 if not wait or left <= 0:
+                    if _LOCK_BLOCKED[0]:
+                        raise Busy(RETENTION_BUSY)
                     raise Busy(f"Es laufen bereits {s['lanes']} Dateiübertragungen. Bitte in einigen Sekunden erneut versuchen.")
                 _COND.wait(min(left, 1.0))
         finally:
@@ -367,13 +378,17 @@ def _claim(c, now):
         if not chosen:
             _end(c, started)
             return None
+        if not _lock_file(True):  # Aufbewahrung läuft: Auftrag bleibt queued
+            _end(c, started)
+            return None
         cur = c.execute("UPDATE transfer_jobs SET state='running',started_at=?,boot_id=? WHERE id=? AND state='queued'", (now, BOOT_ID, chosen[0]))
         _end(c, started)
         if not cur.rowcount:
+            if _USED["normal"] + _USED["exam"] == 0:
+                _lock_file(False)
             return None
         token = "exam" if chosen[1] else "normal"
         _USED[token] += 1
-        _lock_file(True)
         return chosen[0], token
 
 
@@ -494,6 +509,8 @@ def retry(c, job_id, owner, is_admin=False, items=None, now=None):
     items: optionale Liste von seq zur weiteren Einschränkung. Doppelklick liefert den bereits offenen Wiederholungsauftrag."""
     job = _job(c, job_id)
     _authorize(job, owner["id"], is_admin)
+    if job["kind"] == "exam_collect":
+        raise BadState("Prüfungsabholungen werden nicht hier wiederholt; bitte POST /api/exams/<id>/closure/recollect verwenden")
     if job["state"] in ("queued", "running", "cancelling"):
         raise BadState("Der Auftrag läuft noch")
     existing = c.execute("SELECT id FROM transfer_jobs WHERE retry_of=? AND state IN ('queued','running','cancelling')", (job_id,)).fetchone()

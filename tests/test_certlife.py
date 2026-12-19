@@ -222,6 +222,7 @@ class LifeTest(unittest.TestCase):
         self.due()
         self.renew()
         certlife.reenroll(self.c, 1, 'fp-neu', NOW)
+        self.c.execute("UPDATE agents SET certificate_fingerprint='fp-neu' WHERE device_id=1")  # setzt in der Praxis enroll()
         self.assertEqual(dict(self.rows()), {'fp1': 'revoked', 'new1': 'revoked', 'fp-neu': 'active'})
         self.assertEqual(certlife.authenticate(self.c, 'fp-neu', 'agent', now=NOW), 1)
 

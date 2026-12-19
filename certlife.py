@@ -46,7 +46,17 @@ def _table(c, name):
 
 def migrate(c):
     """Idempotent. Füllt aus agents nach (Quelle 'estimated'; der nächste TLS-Handschlag überschreibt mit 'peer')."""
-    for statement in DDL:
+    c.execute(DDL[0])
+    if _table(c, "agents") and _table(c, "devices"):
+        # Invariante agents.certificate_fingerprint = aktives Zertifikat: die in agents referenzierte Zeile gewinnt, weitere aktive Zeilen
+        # des Geräts werden mit Grund widerrufen (vor dem Anlegen des Eindeutigkeitsindex, damit eine zweite aktive Zeile nicht still bleibt).
+        for device_id, fp in c.execute("SELECT a.device_id,a.certificate_fingerprint FROM agents a WHERE a.status='active' AND a.certificate_fingerprint IS NOT NULL "
+                                       "AND EXISTS(SELECT 1 FROM devices d WHERE d.id=a.device_id)").fetchall():
+            own = c.execute("SELECT state FROM agent_certs WHERE fingerprint=?", (fp,)).fetchone()
+            if own is None or own[0] == "active":
+                c.execute("UPDATE agent_certs SET state='revoked',revoked_at=?,revoke_reason='migration-superseded' WHERE device_id=? AND state='active' AND fingerprint<>?",
+                          (now_s(), device_id, fp))
+    for statement in DDL[1:]:
         c.execute(statement)
     if _table(c, "agents") and _table(c, "devices"):
         c.execute("INSERT OR IGNORE INTO agent_certs(fingerprint,device_id,state,not_before,not_after,not_after_source,created_at,activated_at,"
@@ -89,7 +99,7 @@ def _adopt(c, fp, now):
 
 
 def _load(c, fp):
-    return c.execute("SELECT ac.device_id,ac.state,ac.not_after,ac.not_after_source,ac.renewed_from,a.status,d.enabled "
+    return c.execute("SELECT ac.device_id,ac.state,ac.not_after,ac.not_after_source,ac.renewed_from,a.status,d.enabled,a.certificate_fingerprint "
                      "FROM agent_certs ac LEFT JOIN agents a ON a.device_id=ac.device_id LEFT JOIN devices d ON d.id=ac.device_id "
                      "WHERE ac.fingerprint=?", (fp,)).fetchone()
 
@@ -107,7 +117,7 @@ def authenticate(c, fp, purpose, peer_not_after=None, now=None):
         row = _load(c, fp)
     if row is None:
         raise Refused(403, "unknown", "Zertifikat ist nicht (mehr) zugelassen")
-    device_id, state, not_after, source, renewed_from, agent_status, enabled = row
+    device_id, state, not_after, source, renewed_from, agent_status, enabled, agent_fp = row
     if peer_not_after is not None and state != "revoked" and (not_after != peer_not_after or source != "peer"):
         c.execute("UPDATE agent_certs SET not_after=?,not_after_source='peer' WHERE fingerprint=?", (int(peer_not_after), fp))
         not_after, source = int(peer_not_after), "peer"
@@ -115,6 +125,8 @@ def authenticate(c, fp, purpose, peer_not_after=None, now=None):
         raise Refused(403, "revoked", "Zertifikat ist nicht (mehr) zugelassen")
     if state == "retiring":
         raise Refused(409, "superseded", "Zertifikat wurde durch ein neueres abgelöst")
+    if purpose != "confirm" and state == "active" and agent_fp != fp:
+        raise Refused(403, "state", "Zertifikat ist nicht (mehr) zugelassen")  # agents verweist auf ein anderes Zertifikat
     wanted = ("pending",) if purpose == "confirm" else ("active",)
     if not (state in wanted or (purpose == "confirm" and state == "active" and renewed_from)):
         raise Refused(403, "state", "Zertifikat ist nicht (mehr) zugelassen")
@@ -140,7 +152,7 @@ def state_of(c, fp):
         return "revoked"
     if row[1] == "retiring":
         return "retiring"
-    return "active" if row[1] == "active" and row[5] == "active" else "revoked"
+    return "active" if row[1] == "active" and row[5] == "active" and row[7] == fp else "revoked"
 
 
 def revoke_all(c, device_id, reason="revoked", now=None):
@@ -238,7 +250,8 @@ def prepare_second(c, device_id, fp, key_id, now, ca):
     cur = c.execute("SELECT state FROM agent_certs WHERE fingerprint=?", (fp,)).fetchone()
     if not cur or cur[0] != "active":
         raise Refused(403, "state", "Zertifikat ist nicht (mehr) zugelassen")
-    if not c.execute("SELECT 1 FROM agents WHERE device_id=? AND status='active'", (device_id,)).fetchone():
+    if not c.execute("SELECT 1 FROM agents a JOIN devices d ON d.id=a.device_id WHERE a.device_id=? AND a.status='active' AND d.enabled=1 AND a.certificate_fingerprint=?",
+                     (device_id, fp)).fetchone():
         raise Refused(403, "revoked", "Zertifikat ist nicht (mehr) zugelassen")
     pending = c.execute("SELECT renewal_id,certificate,not_after,fingerprint,key_id FROM agent_certs WHERE device_id=? AND state='pending'", (device_id,)).fetchone()
     if pending and pending[4] == key_id:
@@ -265,6 +278,8 @@ def confirm_renewal(c, fp, renewal_id, previous_fingerprint, now=None, peer_not_
         if not row or not secrets.compare_digest(str(row[2] or ""), renewal_id) or row[3] != previous_fingerprint:
             raise Refused(403, "request", "Bestätigung ungültig")
         device_id, state = row[0], row[1]
+        if not c.execute("SELECT 1 FROM agents a JOIN devices d ON d.id=a.device_id WHERE a.device_id=? AND a.status='active' AND d.enabled=1", (device_id,)).fetchone():
+            raise Refused(403, "revoked", "Gerät ist nicht aktiv oder Zertifikat widerrufen")  # unter der Transaktion erneut geprüft
         if state == "active":
             c.commit()
             return {"device_id": device_id, "not_after": row[5], "changed": False}

@@ -27,25 +27,25 @@ r=s.add_parser("retention-run",help="Abgelaufene Uploads/Abgaben jetzt löschen"
 serve=s.add_parser("serve"); serve.add_argument("--bind",default="127.0.0.1"); serve.add_argument("--port",default=8000,type=int)
 args=p.parse_args()
 if args.cmd=="check-compatibility": compatibility_check(); print("Kompatibilität OK")
-elif args.cmd=="migrate": init_db(); print("Migration 0.2.1 OK")
+elif args.cmd=="migrate": init_db(recover=False); print("Migration 0.2.1 OK")
 elif args.cmd=="set-control-mode":
- init_db()
+ init_db(recover=False)
  with con() as c:
   if args.only_if_unset and agent_server.get_setting(c,"control_mode",None) is not None: print("Betriebsart bleibt unverändert")
   else: agent_server.set_setting(c,"control_mode",args.mode,"manage.py"); print("Betriebsart:",args.mode)
 elif args.cmd=="retention-show":
- init_db()
+ init_db(recover=False)
  with con() as c: print(json.dumps(retention_status(c),indent=1,ensure_ascii=False))
 elif args.cmd=="retention-set":
- init_db(); values={k:v for k,v in vars(args).items() if k.endswith("_days") and v is not None}
+ init_db(recover=False); values={k:v for k,v in vars(args).items() if k.endswith("_days") and v is not None}
  if not values: p.error("Mindestens --uploads, --collections oder --exams angeben")
  try:
   with con() as c: print(json.dumps(retention_save(c,values,"manage.py"),indent=1))
  except ValueError as e: p.error(str(e))
 elif args.cmd=="retention-run":
- init_db(); print(json.dumps(retention_run(dry_run=args.dry_run,actor="manage.py"),indent=1,ensure_ascii=False))
+ init_db(recover=False); print(json.dumps(retention_run(dry_run=args.dry_run,actor="manage.py"),indent=1,ensure_ascii=False))
 elif args.cmd=="create-admin":
- init_db(); pw=getpass.getpass("Passwort (mind. 12 Zeichen): ")
+ init_db(recover=False); pw=getpass.getpass("Passwort (mind. 12 Zeichen): ")
  if len(pw)<12: p.error("Passwort muss mindestens 12 Zeichen haben")
  with con() as c:c.execute("INSERT INTO users(username,password,role,created_at) VALUES(?,?,?,?)",(args.username,password_hash(pw),"administrator",now()))
 elif args.cmd=="serve":

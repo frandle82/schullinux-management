@@ -8,7 +8,7 @@ from http import cookies
 from pathlib import Path
 from socketserver import ThreadingMixIn
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, quote, urlsplit
 from urllib.request import Request, urlopen
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
@@ -130,15 +130,17 @@ def backup_before_migration():
    if c.execute("SELECT 1 FROM sqlite_master WHERE name='schema_migrations'").fetchone() and c.execute("SELECT 1 FROM schema_migrations WHERE version='0.17.0-files'").fetchone():return
    target=DATA/"backups";target.mkdir(mode=0o700,parents=True,exist_ok=True);storage.backup(c,target/f"db-vor-0.17.0-{int(time.time())}.sqlite")
  except sqlite3.Error:LOG.exception("Sicherung vor der Migration fehlgeschlagen")
-def init_db():
+def init_db(recover=True):
+ """recover=False (manage.py-Unterbefehle außer serve): laufende Aufträge des Dienstes bleiben unberührt."""
  DATA.mkdir(parents=True,exist_ok=True)
  enable_wal()
  backup_before_migration()
  with con() as c:
   migrate(c)
-  agent_server.recover(c)
-  tw();transfers.recover(c,uuid.uuid4().hex);exams_close.recover(c);c.commit()  # running/cancelling -> unknown, nie automatische Wiederholung
-  c.execute("UPDATE maintenance_runs SET status='interrupted',finished_at=? WHERE status='running'",(int(time.time()),))
+  if recover:
+   agent_server.recover(c)
+   tw();transfers.recover(c);exams_close.recover(c);c.commit()  # Zeilen fremder Dienstlaufkennung: running/cancelling -> unknown, nie automatische Wiederholung
+   c.execute("UPDATE maintenance_runs SET status='interrupted',finished_at=? WHERE status='running'",(int(time.time()),))
   pw=os.getenv("SCHULLINUX_INITIAL_PASSWORD")
   if pw and not c.execute("SELECT 1 FROM users").fetchone(): c.execute("INSERT INTO users(username,password,role,created_at) VALUES(?,?,?,?)",("admin",password_hash(pw),"administrator",now()))
 def columns(c,table): return {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
@@ -558,6 +560,8 @@ def collect_from_device(device,target):
   try:
    sftp(device["host"],[f"get {shlex.quote('abgabe/'+filename)} {shlex.quote(str(local))}"])
    os.chmod(local,0o600)  # sftp übernimmt die Rechte des Originals, auch ohne Leserecht
+   if local.stat().st_size>MAX_UPLOAD:
+    local.unlink(missing_ok=True);raise ValueError(f"Datei größer als {MAX_UPLOAD//2**20} MB, verworfen")  # kein Schüler-Datenträgerfüller im Archiv
    received.append((filename,local))
   except Exception as e:
    LOG.warning("Abgabe %r von %s nicht abgeholt: %s",filename,device["host"],e)
@@ -1144,12 +1148,17 @@ def maint_state():
    runs.setdefault(r["device_id"],{})[r["action"]]={"status":r["status"],"username":r["username"],"started_at":r["started_at"],"finished_at":r["finished_at"],"result":json.loads(r["result"])}
  for d in devices:d["runs"]=runs.get(d["id"],{})
  return devices
+def content_disposition(filename):
+ """RFC 6266/5987: ASCII-Rückfall filename="..." plus filename*=UTF-8''..., nie Steuerzeichen, Anführungszeichen oder Nicht-Latin-1 im Header (WSGI verlangt Latin-1)."""
+ name=str(filename).replace("\\","/").rsplit("/",1)[-1] or "download"
+ fallback="".join(ch if " "<=ch<="~" and ch not in '"\\;%' else "_" for ch in name)[:150] or "download"
+ return f"attachment; filename=\"{fallback}\"; filename*=UTF-8''{quote(name,safe='')}"
 def download(start,path,filename,env=None,ctype="application/zip"):
  """Archiv ausliefern. Ist SCHULLINUX_NGINX_ACCEL=1 gesetzt (Umgebung des Dienstes, nicht vom Client beeinflussbar) und der interne Ort
  /_protected/collections/ in Nginx eingerichtet (docs/PERFORMANCE_OPTIMIZATION.md, optional), liefert Nginx die Datei aus und der
  Anfrageplatz ist sofort wieder frei. Ohne diese Einrichtung (alle bestehenden Installationen) gilt der bisherige Weg;
  die Berechtigung prüft immer zuvor der Server."""
- headers=[("Content-Type",ctype),("Content-Disposition",f'attachment; filename="{filename}"'),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff")]
+ headers=[("Content-Type",ctype),("Content-Disposition",content_disposition(filename)),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff")]
  if os.getenv("SCHULLINUX_NGINX_ACCEL")=="1" and path.parent==(DATA/"collections").resolve() and re.fullmatch(r"[0-9a-f]{32}\.zip",path.name):
   start("200 OK",headers+[("X-Accel-Redirect","/_protected/collections/"+path.name)]);return [b""]
  size=path.stat().st_size;headers.append(("Accept-Ranges","bytes"))
