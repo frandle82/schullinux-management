@@ -275,6 +275,25 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(transfers.active(), 0)
 
 
+class ChunkWaitTest(unittest.TestCase):
+    """Lasttest 0.17.0: ein Upload-Abschnitt wartet kurz auf einen Platz, statt bei belegten Plätzen sofort abgewiesen zu werden."""
+    def test_waiting_acquire_succeeds_when_a_normal_lane_frees_up(self):
+        held = []
+        with patch.dict(transfers._USED, {"normal": 0, "exam": 0}):
+            for _ in range(3):
+                held.append(transfers.acquire(False, 0))
+            with self.assertRaises(transfers.Busy):
+                transfers.acquire(False, 0)
+            threading.Timer(0.2, lambda: transfers.release(held.pop())).start()
+            start = time.monotonic()
+            token = transfers.acquire(False, 3)
+            self.assertLess(time.monotonic() - start, 2.5)
+            transfers.release(token)
+            for t in held:
+                transfers.release(t)
+
+
+
 class HttpTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

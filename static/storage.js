@@ -55,7 +55,7 @@ function stSettings() {
     try {
       const changed = {}; for (const k of keys) { const v = Math.round(Number($("#st-set-" + k).value) * div(k)); if (v !== s[k].value) changed[k] = v; }
       if (!Object.keys(changed).length) { msg.textContent = "Keine Änderung."; return; }
-      await api("/api/storage/settings", { method: "PUT", body: JSON.stringify({ settings: changed }) });
+      await api("/api/storage/settings", { method: "PUT", body: JSON.stringify(changed) });
       msg.textContent = "Gespeichert."; fbSay("Einstellungen gespeichert."); stLoad();
     } catch (err) { msg.className = "save-result error"; msg.textContent = "Nicht gespeichert: " + err.message; } finally { b.disabled = false; }
   });

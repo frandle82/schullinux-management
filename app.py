@@ -80,6 +80,7 @@ TRANSFER_LANES=4
 EXAM_LANE_WAIT=transfers.EXAM_LANE_WAIT  # Prüfungsende wartet auf einen freien Übertragungsplatz, statt das Einsammeln zu verlieren (die Prüfung ist dann längst beendet)
 LANE_WAIT=threading.local()  # seconds: wie lange dieser Thread auf einen Übertragungsplatz warten darf (Prüfungsende)
 @contextmanager
+UPLOAD_CHUNK_WAIT=8  # Sekunden: ein Upload-Abschnitt (höchstens 8 MiB) wartet kurz auf einen Platz, statt bei belegten Plätzen sofort 429 zu bekommen (Lasttest 0.17.0: sonst verhungern Uploads)
 def transfer_lane(kind,wait=None):
  """Synchroner Übertragungsplatz für Altaufrufer (Prüfungsabschluss, Ein-Anfrage-Upload); belegt dieselben Plätze wie die Warteschlange.
  Mit LANE_WAIT (Prüfungsende) zählt der Aufruf als Abschluss und darf auch den reservierten Platz nutzen."""
@@ -1944,7 +1945,7 @@ def api(env,start):
    with con() as c:
     row=uploads.status(c,u["id"],uid,u["role"]=="administrator")
     if total!=row["size"]:raise ValueError("Gesamtgröße passt nicht zur Sitzung")
-    with transfer_lane("upload"):received=uploads.put_chunk(c,row_owner(c,uid),uid,a,env["wsgi.input"],length)
+    with transfer_lane("upload",wait=UPLOAD_CHUNK_WAIT):received=uploads.put_chunk(c,row_owner(c,uid),uid,a,env["wsgi.input"],length)
     out={"id":uid,"received":received,"size":row["size"],"state":"open"}
     if received==row["size"] and row["purpose"]=="transfer":
      uploads.finalize(c,row_owner(c,uid),uid);file_id=f"{uuid.uuid4().hex}-{row['filename']}";directory=DATA/"uploads";directory.mkdir(mode=0o700,parents=True,exist_ok=True)

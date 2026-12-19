@@ -82,7 +82,7 @@ function libVerify(it) {
   return libRun(it, async () => {
     try {
       const r = await api("/api/library/" + encodeURIComponent(it.id) + "/verify", { method: "POST", body: "{}" });
-      const good = typeof r.ok === "boolean" ? r.ok : !/mismatch|failed|fehl/.test(String(r.state || ""));
+      const good = r.status === "ok";
       libSay(it, good ? "success" : "error", good ? "Integrität geprüft: Größe und Prüfsumme stimmen mit dem Eintrag überein." : "Integrität verletzt: " + text(r.error || "Die Datei weicht vom gespeicherten Stand ab.") + " Bitte die Datei neu hochladen.");
     } catch (e) { libSay(it, "error", "Prüfung fehlgeschlagen: " + e.message); }
   });
