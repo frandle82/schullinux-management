@@ -66,9 +66,9 @@
  ],
  "format": 1,
  "key_id": "5ea374e86d65911c",
- "max_server": "0.115.0",
+ "max_server": "0.116.0",
  "min_agent": "0.6.0",
- "min_server": "0.16.0",
+ "min_server": "0.17.0",
  "product": "schullinux-agent",
  "released": "2026-12-19",
  "requires": [

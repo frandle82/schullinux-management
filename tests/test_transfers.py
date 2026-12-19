@@ -45,6 +45,7 @@ class QueueTest(unittest.TestCase):
         self.addCleanup(lambda: transfers.wait_idle(5))
         for k in ("normal", "exam"):
             transfers._USED[k] = 0
+        transfers._JOBS_RUNNING[0] = 0
         transfers.EXECUTORS.clear()
         transfers.configure(con=con, data=self.tmp.name, executors={k: self.blocking for k in ("distribute", "collect", "exam_collect", "zip")},
                             queue_max=20, per_user_max=5)
@@ -93,15 +94,35 @@ class QueueTest(unittest.TestCase):
         self.assertEqual([r["state"] for r in view["results"]], ["ok", "ok"])
 
     def test_priority_order_and_exam_reserved_lane(self):
-        jobs = [self.submit(owner={"id": i, "username": f"u{i}"}) for i in (1, 2, 3, 4)]  # 3 normale Plätze, einer wartet
-        self.assertTrue(until(lambda: len(self.started) == 3))
-        self.assertEqual(self.state(jobs[3]), "queued")
+        jobs = [self.submit(owner={"id": i, "username": f"u{i}"}) for i in (1, 2, 3, 4)]  # 2 Aufträge gleichzeitig (C17-003), der dritte normale Platz bleibt Abschnitten
+        self.assertTrue(until(lambda: len(self.started) == 2))
+        self.assertEqual([self.state(j) for j in jobs[2:]], ["queued", "queued"])
         exam = self.submit("exam_collect")  # Abschluss nutzt den reservierten Platz, ohne dass ein laufender Auftrag abgebrochen wird
         self.assertTrue(until(lambda: exam in self.started))
-        self.assertEqual([self.state(j) for j in jobs[:3]], ["running"] * 3)
-        self.assertEqual(self.state(jobs[3]), "queued")
+        self.assertEqual([self.state(j) for j in jobs[:2]], ["running"] * 2)
+        self.assertEqual([self.state(j) for j in jobs[2:]], ["queued", "queued"])
         self.gate.set()
         self.assertTrue(until(lambda: self.state(jobs[3]) == "done"))
+
+    def test_long_jobs_leave_one_normal_lane_for_synchronous_chunks(self):
+        """C17-003: Verteilungen belegen höchstens zwei normale Plätze; ein Upload-Abschnitt bekommt den dritten sofort, ohne auf einen Auftrag zu warten."""
+        jobs = [self.submit(owner={"id": i, "username": f"u{i}"}) for i in (1, 2, 3)]
+        self.assertTrue(until(lambda: len(self.started) == 2))
+        self.assertEqual(transfers.active(), 2)
+        chunk = transfers.acquire(False, 0)  # ohne Warten: ein Platz ist frei
+        self.assertEqual(transfers.active(), 3)
+        with self.assertRaises(transfers.Busy):
+            transfers.acquire(False, 0)  # normale höchstens 3
+        transfers.pump()
+        self.assertEqual(self.state(jobs[2]), "queued")  # der Abschnittsplatz ist nie ein Auftragsplatz
+        transfers.release(chunk)
+        transfers.pump()
+        self.assertEqual(self.state(jobs[2]), "queued")  # Aufträge belegen auch danach nur zwei Plätze
+        self.gate.set()
+        self.assertTrue(until(lambda: self.state(jobs[2]) == "done"))
+
+    def test_job_lane_limit_follows_configuration(self):
+        self.assertEqual([transfers.job_lanes(n, 1) for n in (2, 3, 4, 8)], [1, 1, 2, 6])
 
     def test_waiting_exam_beats_waiting_normal_and_no_new_normal_starts(self):
         for k, v in (("normal", 3), ("exam", 1)):
@@ -279,7 +300,10 @@ class ChunkWaitTest(unittest.TestCase):
     """Lasttest 0.17.0: ein Upload-Abschnitt wartet kurz auf einen Platz, statt bei belegten Plätzen sofort abgewiesen zu werden."""
     def test_waiting_acquire_succeeds_when_a_normal_lane_frees_up(self):
         held = []
-        with patch.dict(transfers._USED, {"normal": 0, "exam": 0}), patch.object(transfers, "_settings", lambda: {"lanes": 4, "lanes_exam_reserved": 1}):
+        tmp = tempfile.TemporaryDirectory()  # C17-004: die Sperrdatei .transfer.lock gehört ins Datenverzeichnis, nie ins Arbeitsverzeichnis (Repository)
+        self.addCleanup(tmp.cleanup)
+        with patch.dict(transfers._USED, {"normal": 0, "exam": 0}), patch.object(transfers, "_settings", lambda: {"lanes": 4, "lanes_exam_reserved": 1}), \
+                patch.object(transfers, "DATA", Path(tmp.name)):
             for _ in range(3):
                 held.append(transfers.acquire(False, 0))
             with self.assertRaises(transfers.Busy):

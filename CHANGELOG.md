@@ -1,6 +1,6 @@
 # Änderungsprotokoll
 
-## v0.17.0 (Entwicklungsstand, nicht veröffentlicht, `VERSION` bleibt 0.16.0)
+## v0.17.0 (Abnahmekandidat, nicht veröffentlicht, kein Tag; `VERSION` 0.17.0)
 
 **Advanced File Management und Lebenszyklus der Client-Zertifikate.** Entwicklung auf `feat/v0.17.0-dateiverwaltung` (Basis `049512f`); praktische Abnahme durch Codex (docs/UEBERGABE_CODEX_0.17.0.md). Der Thread-Server bleibt Standard (docs/ASYNC_SERVER.md).
 
@@ -13,6 +13,7 @@
 - **Oberfläche (REA):** Dateiverwaltung mit Übertragungen, Materialbibliothek, Abgaben; Prüfungsübersicht; Systemzustand (Kanäle, Übertragungen, Speicher, Zertifikate); Zertifikatsstatus je Gerät; Verwaltung „Speicher und Aufbewahrung“.
 - **P0 Zustellverzug 107 s (0.16.0, Szenario 7):** Ursache laut Quellcode: Sitzungsfähigkeiten werden erst mit der dritten Meldung gemeldet (2 × 25 s); Korrektur im Agent 0.9.0 mit Regressionstest. Praktische Bestätigung offen.
 - **Behoben nebenbei:** doppeltes Prüfungsende nach Neustart (Abschlusszeile in der Datenbank statt Prozessspeicher), Modulnamenkonflikt zweier Tests.
+- **Kandidatenidentität und Befunde der unabhängigen Prüfung (Codex, 19.12.2026):** C17-001 `VERSION`, `app.py`, README, Agent-Paketmanifest (`min_server` 0.17.0) und Installationspaket `schullinux-client_0.17.0_all.deb` konsistent auf 0.17.0 (mit dem Entwicklungsschlüssel signiert, Testartefakte), Übergabe `docs/UEBERGABE_CODEX_0.17.0.md`; C17-003 normale Aufträge belegen höchstens zwei Übertragungsplätze (`lanes − lanes_exam_reserved − 1`), der dritte normale Platz bleibt Upload-Abschnitten (Lasttest 100 Clients: 0 statt 2 Upload-Zeitlimits); C17-004 `.transfer.lock` aus dem Repository entfernt und ignoriert (entsteht zur Laufzeit im Datenverzeichnis). C17-002 (Praxisnachweise) bleibt offen und ist Gegenstand der Abnahme.
 - **Sicherheitsprüfung:** SICHERHEITSPRUEFUNG_0.17.0.md. **Lasttest (simuliert):** LASTTEST_0.17.0.md.
 - **Migration:** additiv und idempotent; `schema_migrations`-Einträge `0.17.0-*`; DB-Sicherung vor der Migration; Rückfall auf 0.16.0 möglich (neue Tabellen werden ignoriert).
 - **Nicht umgesetzt:** Async-Server als Standard, ASGI/SSE, Freigabe von Bibliotheksmaterial an Kollegen (nur konzeptionell), Deduplizierung, praktische Abnahme, Release-Schlüssel.

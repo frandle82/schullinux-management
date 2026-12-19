@@ -3,6 +3,8 @@
 Abhängigkeiten (Datenbankverbindung, Ausführer je Auftragsart) übergibt app.py per configure(...); dieses Modul importiert nie app.
 - Platzplaner: lanes Plätze (Standard 4), normale Aufträge höchstens lanes-lanes_exam_reserved, Abschlüsse (P0) dürfen jeden freien Platz.
   Wartet ein Abschluss, startet kein neuer normaler Auftrag; laufende werden nie abgebrochen.
+  C17-003: normale Aufträge (Verteilen, Einsammeln, ZIP) belegen zusammen höchstens lanes-lanes_exam_reserved-1 Plätze (Standard 2); der letzte normale Platz bleibt
+  kurzen synchronen Aufrufen (Upload-Abschnitt, Ein-Anfrage-Upload), die sonst hinter minutenlangen Verteilungen verhungern.
 - Jeder laufende Auftrag hat einen eigenen Ausführer-Thread (kein gemeinsamer Pool). Unterrichtsaktionen belegen nie einen Platz.
 - Zustände siehe Vertrag 8.3; jeder Übergang ist eine kurze BEGIN-IMMEDIATE-Transaktion, nie Netz/SFTP/Hash darin.
 - Zielgeräte je Auftrag unveränderlich: Spalten device_id/device_name/file_name/source_* werden nach dem Anlegen nie geändert."""
@@ -28,6 +30,7 @@ BOOT_ID = uuid.uuid4().hex
 _COND = threading.Condition()
 _USED = {"normal": 0, "exam": 0}
 _EXAM_WAITING = [0]
+_JOBS_RUNNING = [0]  # laufende normale Aufträge dieses Prozesses (ohne Abschlüsse und synchrone Abschnitte), für die Grenze job_lanes
 _LOCK_HANDLE = [None]
 _THREADS = {}
 _TICKER = [None]
@@ -110,6 +113,11 @@ def _lock_file(on):
             return False
     _LOCK_BLOCKED[0] = False
     return True
+
+
+def job_lanes(lanes, reserved):
+    """Höchstzahl gleichzeitig laufender normaler Aufträge; der letzte normale Platz bleibt kurzen synchronen Aufrufen (Minimum 1 Auftrag)."""
+    return max(lanes - reserved - 1, 1)
 
 
 def _try_take(exam, lanes, reserved):
@@ -352,6 +360,9 @@ def _run(job_id, token):
             code, message = "error", str(e)[:300]
         _finalize(job_id, code, message)
     finally:
+        with _COND:
+            if token == "normal":
+                _JOBS_RUNNING[0] = max(_JOBS_RUNNING[0] - 1, 0)
         release(token)
         with _COND:
             _THREADS.pop(job_id, None)
@@ -372,7 +383,8 @@ def _claim(c, now):
             total = _USED["normal"] + _USED["exam"]
             if total >= s["lanes"]:
                 break
-            if exam or (_USED["normal"] < max(s["lanes"] - s["lanes_exam_reserved"], 1) and not any(r["priority"] == 0 for r in rows)):
+            if exam or (_USED["normal"] < max(s["lanes"] - s["lanes_exam_reserved"], 1) and _JOBS_RUNNING[0] < job_lanes(s["lanes"], s["lanes_exam_reserved"])
+                        and not any(r["priority"] == 0 for r in rows)):
                 chosen = (row["id"], exam)
                 break
             if not exam:
@@ -391,6 +403,8 @@ def _claim(c, now):
             return None
         token = "exam" if chosen[1] else "normal"
         _USED[token] += 1
+        if token == "normal":
+            _JOBS_RUNNING[0] += 1
         return chosen[0], token
 
 
