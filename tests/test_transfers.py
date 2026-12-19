@@ -279,7 +279,7 @@ class ChunkWaitTest(unittest.TestCase):
     """Lasttest 0.17.0: ein Upload-Abschnitt wartet kurz auf einen Platz, statt bei belegten Plätzen sofort abgewiesen zu werden."""
     def test_waiting_acquire_succeeds_when_a_normal_lane_frees_up(self):
         held = []
-        with patch.dict(transfers._USED, {"normal": 0, "exam": 0}):
+        with patch.dict(transfers._USED, {"normal": 0, "exam": 0}), patch.object(transfers, "_settings", lambda: {"lanes": 4, "lanes_exam_reserved": 1}):
             for _ in range(3):
                 held.append(transfers.acquire(False, 0))
             with self.assertRaises(transfers.Busy):
