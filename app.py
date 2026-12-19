@@ -79,8 +79,8 @@ Busy=transfers.Busy  # 429; die Plätze verwaltet transfers.py (Planer, Wartesch
 TRANSFER_LANES=4
 EXAM_LANE_WAIT=transfers.EXAM_LANE_WAIT  # Prüfungsende wartet auf einen freien Übertragungsplatz, statt das Einsammeln zu verlieren (die Prüfung ist dann längst beendet)
 LANE_WAIT=threading.local()  # seconds: wie lange dieser Thread auf einen Übertragungsplatz warten darf (Prüfungsende)
-@contextmanager
 UPLOAD_CHUNK_WAIT=8  # Sekunden: ein Upload-Abschnitt (höchstens 8 MiB) wartet kurz auf einen Platz, statt bei belegten Plätzen sofort 429 zu bekommen (Lasttest 0.17.0: sonst verhungern Uploads)
+@contextmanager
 def transfer_lane(kind,wait=None):
  """Synchroner Übertragungsplatz für Altaufrufer (Prüfungsabschluss, Ein-Anfrage-Upload); belegt dieselben Plätze wie die Warteschlange.
  Mit LANE_WAIT (Prüfungsende) zählt der Aufruf als Abschluss und darf auch den reservierten Platz nutzen."""
