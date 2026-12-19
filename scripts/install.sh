@@ -36,6 +36,8 @@ fi
 mkdir_owned 755 root root "$APP_DIR"
 mkdir_owned 750 schullinux schullinux "$DATA_DIR"
 mkdir_owned 750 root schullinux "$ETC_DIR"
+# Upload in Stücken und Bibliothek (0.17.0): uploads/.sessions und library, Modus 0700, Eigentümer des Dienstes (Verknüpfungen werden abgelehnt).
+if [[ $TEST == 1 ]]; then sl_prepare_data_dirs "$DATA_DIR"; else sl_prepare_data_dirs "$DATA_DIR" schullinux; fi
 sl_install_release . "$APP_DIR"
 [[ $TEST == 1 ]] || chown -R root:root "$APP_DIR"
 [[ -f "$ETC_DIR/veyon.json" ]] || cat > "$ETC_DIR/veyon.json" <<'EOF'

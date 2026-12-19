@@ -1,5 +1,6 @@
 #!/bin/bash
-# In-Place-Update: keine Neuinstallation, keine Änderung an TLS. Nginx wird nur um die Zeile X-Real-IP ergänzt (deployment/server/nginx-real-ip.sh: Sicherung, nginx -t, Rollback).
+# In-Place-Update: keine Neuinstallation, keine Änderung an TLS. Nginx wird nur ergänzt: Zeile X-Real-IP (deployment/server/nginx-real-ip.sh) und Route /api/uploads für den Upload in Stücken
+# (deployment/server/nginx-uploads.sh); beide mit Sicherung, nginx -t und Rollback. Datenbankmigrationen sind additiv (IF NOT EXISTS) und idempotent; vor dem Update entstehen Dateikopie und SQLite-Sicherung.
 set -Eeuo pipefail
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 [[ $EUID == 0 || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Als root ausführen'; exit 1; }
@@ -35,7 +36,12 @@ restore() {
  [[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || systemctl stop schullinux || true
  # Entfernt auch Dateien, die erst durch den abgebrochenen Updateversuch entstanden sind.
  while IFS= read -r -d '' item; do [[ -e "$backup/code/${item##*/}" ]] || rm -rf -- "$item"; done < <(find "$APP_DIR" -mindepth 1 -maxdepth 1 -print0)
- while IFS= read -r -d '' item; do [[ -e "$backup/data/${item##*/}" ]] || rm -rf -- "$item"; done < <(find "$DATA_DIR" -mindepth 1 -maxdepth 1 -print0)
+ # Erst im abgebrochenen Versuch entstandene Verzeichnisse für Uploads und Bibliothek werden nur entfernt, wenn sie leer sind (keine stillen Löschungen von Nutzerdateien).
+ [[ -e "$backup/data/uploads/.sessions" ]] || rmdir -- "$DATA_DIR/uploads/.sessions" 2>/dev/null || true
+ while IFS= read -r -d '' item; do
+  [[ -e "$backup/data/${item##*/}" ]] && continue
+  if [[ ${item##*/} == library || ${item##*/} == uploads ]]; then rmdir -- "$item" 2>/dev/null || echo "Hinweis: $item enthält Dateien und bleibt erhalten." >&2; else rm -rf -- "$item"; fi
+ done < <(find "$DATA_DIR" -mindepth 1 -maxdepth 1 -print0)
  cp -a "$backup/code/." "$APP_DIR/"
  cp -a "$backup/data/." "$DATA_DIR/"
  [[ -f "$backup/systemd/schullinux.service" ]] && cp -a "$backup/systemd/schullinux.service" "$UNIT_FILE"
@@ -47,6 +53,7 @@ restore() {
 trap '[[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || systemctl start schullinux' ERR
 cp -a "$APP_DIR" "$backup/code"
 cp -a "$DATA_DIR" "$backup/data"
+sl_backup_db "$DATA_DIR/db.sqlite" "$backup/db.sqlite.snapshot"  # konsistenter Stand der Datenbank (Backup-Schnittstelle), unabhängig von WAL-Dateien
 mkdir -p "$backup/systemd"
 [[ -f "$UNIT_FILE" ]] && cp -a "$UNIT_FILE" "$backup/systemd/schullinux.service"
 mkdir -p "$backup/launcher"
@@ -57,10 +64,12 @@ trap restore ERR
 sl_install_release . "$APP_DIR"
 sl_install_system . "$UNIT_FILE" "$UPDATER_BIN"
 [[ ${SCHULLINUX_FORCE_FAIL_AFTER_COPY:-0} != 1 ]] || false # Testhaken; "|| false" löst auch in Bash 3.2 (macOS) den ERR-Trap aus
+# Upload in Stücken und Bibliothek (0.17.0): uploads/.sessions und library (0700, Dienstbenutzer); eine Verknüpfung im Datenverzeichnis bricht das Update ab (Rückbau).
+if [[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]]; then sl_prepare_data_dirs "$DATA_DIR"
+else chown -R schullinux:schullinux "$DATA_DIR"; sl_prepare_data_dirs "$DATA_DIR" schullinux; fi
 if [[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]]; then
  SCHULLINUX_DATA_DIR="$DATA_DIR" SCHULLINUX_DB="$DATA_DIR/db.sqlite" python3 "$APP_DIR/manage.py" migrate
 else
- chown -R schullinux:schullinux "$DATA_DIR"
  runuser -u schullinux -- env SCHULLINUX_DATA_DIR="$DATA_DIR" SCHULLINUX_DB="$DATA_DIR/db.sqlite" python3 "$APP_DIR/manage.py" migrate
 fi
 if [[ ${SCHULLINUX_TEST_MODE:-0} != 1 ]]; then
@@ -73,9 +82,14 @@ if [[ ${SCHULLINUX_TEST_MODE:-0} != 1 ]]; then
  done
  [[ $ok == 1 ]]
 fi
-# Nginx-Ergänzung (0.15.1) erst nach erfolgreichem Start: ein Fehler dort macht das Update nicht rückgängig; das Skript spielt seine eigene Sicherung zurück.
-if [[ ${SCHULLINUX_TEST_MODE:-0} != 1 ]]; then
- bash "$APP_DIR/deployment/server/nginx-real-ip.sh" || echo "Hinweis: Die Nginx-Ergänzung X-Real-IP wurde nicht übernommen (die Registrierungsbegrenzung je Adresse fehlt dann; es gilt nur die gemeinsame Obergrenze). Manuell: sudo bash $APP_DIR/deployment/server/nginx-real-ip.sh" >&2
+# Nginx-Ergänzungen (X-Real-IP seit 0.15.1, Route /api/uploads seit 0.17.0) erst nach erfolgreichem Start: ein Fehler dort macht das Update nicht rückgängig;
+# das jeweilige Skript spielt seine eigene Sicherung zurück. Im Testmodus nur mit gesetztem SCHULLINUX_NGINX_CONF (sonst würde der Produktivpfad angefasst).
+nginx_step() { # Skript, Meldung bei Fehler
+ bash "$APP_DIR/deployment/server/$1" || echo "Hinweis: $2 Manuell: sudo bash $APP_DIR/deployment/server/$1" >&2
+}
+if [[ ${SCHULLINUX_TEST_MODE:-0} != 1 || -n ${SCHULLINUX_NGINX_CONF:-} ]]; then
+ nginx_step nginx-real-ip.sh "Die Nginx-Ergänzung X-Real-IP wurde nicht übernommen (die Registrierungsbegrenzung je Adresse fehlt dann; es gilt nur die gemeinsame Obergrenze)."
+ nginx_step nginx-uploads.sh "Die Nginx-Route /api/uploads wurde nicht übernommen (die Konfiguration blieb unverändert oder wurde aus der Sicherung zurückgespielt); der Upload in Stücken ist bis dahin nicht erreichbar, alle übrigen Funktionen laufen weiter."
 fi
 trap - ERR
 echo "Update ${old_version:-unbekannt} → $new_version erfolgreich. Sicherung: $backup"
