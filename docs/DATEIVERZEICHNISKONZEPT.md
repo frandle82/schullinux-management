@@ -50,3 +50,6 @@ Die Sperre `/run/schullinux-transfer/lock` bleibt gemeinsam. Der Reset (vor Ligh
 
 ## Hinweis zur Nachprüfung
 Der Schreibschutz (Ordner 0555, Dateien 0444) in `~/Unterricht` ist ein Hinweis und **keine Sicherheitsgrenze**: Der Ordner gehört dem Schüler und kann von ihm wieder beschreibbar gemacht werden. Die Erkennung bearbeiteter Dateien (Zustand unter `/var/lib/schullinux-transfer/state.json`, nur root) schützt unabhängig davon vor dem Überschreiben.
+
+## 0.17.0
+Das Verzeichniskonzept (`~/Unterricht`, `~/Arbeitsdateien`, `~/Abgabe`) und alle Schutzmaßnahmen bleiben unverändert (bearbeitete Dateien werden nie überschrieben, neue Fassungen als „Name (neu von Lehrkraft).ext“, Profilreset und lokale Abgabensicherung). Neu: Verteilung aus der Materialbibliothek nutzt dieselben Regeln; Integrität (Größe + SHA-256) auf allen Stufen (FILE_TRANSFER.md); das Abgabe-Manifest trägt zusätzlich das Feld `closure` (Hash der Nonce des Prüfungsabschlusses, API_VERTRAG_PRUEFUNGSABSCHLUSS.md). Der Root-Helfer schreibt die Nonce nur in `/run/schullinux-transfer/` (root-eigen), nie in schülerkontrollierte Pfade; die Synchronisation liest sie nach Erhalt der Sperre.

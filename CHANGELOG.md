@@ -1,5 +1,22 @@
 # Änderungsprotokoll
 
+## v0.17.0 (Entwicklungsstand, nicht veröffentlicht, `VERSION` bleibt 0.16.0)
+
+**Advanced File Management und Lebenszyklus der Client-Zertifikate.** Entwicklung auf `feat/v0.17.0-dateiverwaltung` (Basis `049512f`); praktische Abnahme durch Codex (docs/UEBERGABE_CODEX_0.17.0.md). Der Thread-Server bleibt Standard (docs/ASYNC_SERVER.md).
+
+- **Automatische Zertifikatserneuerung (P0):** `certlife.py`, Tabelle `agent_certs`, zentrale Prüfung `certlife.authenticate` in allen Authentifizierungspfaden, zweiphasiger Wechsel (`/v1/renew`, `/v1/renew/confirm`) mit Schlüsselbesitz-Gegenbeweis, 60 Tage Fenster, Widerruf erfasst alle Zertifikate und beendet offene Kanäle, abgelaufene Zertifikate nur über Registrierungscode. Agent 0.9.0 (Agent 0.8.0 bleibt kompatibel ohne Erneuerung). CERTIFICATE_LIFECYCLE.md.
+- **Asynchrone Dateiübertragung (P0):** dauerhafte Auftragswarteschlange (`transfers.py`), HTTP 202, unveränderliche Zielgeräte, vier Plätze (einer für Prüfungsabschlüsse), Prioritäten, Abbruch, gezieltes Wiederholen, `unknown` nach Neustart ohne stille Wiederholung. FILE_TRANSFER.md.
+- **Upload in Stücken (P1):** `uploads.py`, 8-MiB-Abschnitte mit `Content-Range`, Offsetabfrage, Wiederaufnahme, SHA-256 über die ganze Datei, atomare Übernahme, 24-h-Bereinigung, Limits; routenspezifische Nginx-Anpassung (`deployment/server/nginx-uploads.sh`).
+- **Speicher (P0/P1):** `storage.py` mit transaktionssicherer gemeinsamer Reservierung, Quoten, Mindestreserve (10 %, mindestens 2 GiB), HTTP 507, Abgleich nach Fehlern und Neustarts, Löschprotokoll.
+- **Prüfungsabschluss (P0):** servergenerierte Abschluss-ID (`exams_close.py`) statt Zeitvergleich, Sperre unabhängig von Übertragungsplätzen, Ergebnis je Gerät (vollständig/unvollständig/unverifiziert/fehlerhaft), erneutes Einsammeln, ausdrückliche Archivierungsbestätigung, keine Löschung unbestätigter Prüfungsabgaben. API_VERTRAG_PRUEFUNGSABSCHLUSS.md.
+- **Materialbibliothek (P1):** `library.py`, Versionen, Suche, Quoten 20/5 GiB, Besitzerrechte, Integritätsprüfung, Verteilung. MATERIAL_LIBRARY.md.
+- **Oberfläche (REA):** Dateiverwaltung mit Übertragungen, Materialbibliothek, Abgaben; Prüfungsübersicht; Systemzustand (Kanäle, Übertragungen, Speicher, Zertifikate); Zertifikatsstatus je Gerät; Verwaltung „Speicher und Aufbewahrung“.
+- **P0 Zustellverzug 107 s (0.16.0, Szenario 7):** Ursache laut Quellcode: Sitzungsfähigkeiten werden erst mit der dritten Meldung gemeldet (2 × 25 s); Korrektur im Agent 0.9.0 mit Regressionstest. Praktische Bestätigung offen.
+- **Behoben nebenbei:** doppeltes Prüfungsende nach Neustart (Abschlusszeile in der Datenbank statt Prozessspeicher), Modulnamenkonflikt zweier Tests.
+- **Sicherheitsprüfung:** SICHERHEITSPRUEFUNG_0.17.0.md. **Lasttest (simuliert):** LASTTEST_0.17.0.md.
+- **Migration:** additiv und idempotent; `schema_migrations`-Einträge `0.17.0-*`; DB-Sicherung vor der Migration; Rückfall auf 0.16.0 möglich (neue Tabellen werden ignoriert).
+- **Nicht umgesetzt:** Async-Server als Standard, ASGI/SSE, Freigabe von Bibliotheksmaterial an Kollegen (nur konzeptionell), Deduplizierung, praktische Abnahme, Release-Schlüssel.
+
 ## v0.16.0
 
 **Persistenter Agentenkanal, Aufbewahrung und sichere Dateiverwaltung, Testversion.** Baut auf 0.15.1 auf (siehe unten; getrennt vorbereitet, `docs/VERSIONSTRENNUNG.md`). Neues signiertes Agent-Paket 0.8.0 (mit dem Entwicklungsschlüssel signiert, Testartefakt); Agenten bis 0.7.2 laufen unverändert weiter. Hardware-Mindestanforderungen bleiben unverändert (nur simuliert gemessen). Der asynchrone Agentenserver ist **nicht** Standard (erst nach Praxisabnahme).

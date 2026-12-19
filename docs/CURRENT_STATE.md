@@ -61,3 +61,18 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 - Offen aus der Prüfung 0.16.0 (SICHERHEITSPRUEFUNG_0.16.0.md, Abschnitte C–F): Oberfläche (REA) für Aufbewahrungsfristen, Prüfungsergebnis je Gerät und Kanalanzeige; Besitzer von Uploads; `.part`-Reste im Chroot; Zertifikatserneuerung (Blocker Produktivfreigabe); Release-Schlüssel statt Entwicklungsschlüssel (Blocker Produktivfreigabe); Uhrabhängigkeit des Manifests; Praxisprüfung von Verzeichniskonzept, Path-Unit, `rename` im Chroot, Nginx-Skript; Praxisabnahme und Entscheidung über Standard und Hardware-Mindestanforderungen (**unverändert, bis erfolgreiche praktische Lasttests vorliegen**). Die unabhängige Nachprüfung der behobenen hohen und mittleren Befunde ist erfolgt (Abschnitt F, alle bestätigt; neue Befunde behoben oder dokumentiert).
 - Gelöst in 0.15.1/0.16.0 (nicht praktisch bestätigt): Generationszähler bei doppelten offenen Abfragen, Lesewarteschlange des asynchronen Servers (getrennte Pools), fälschbare `pgrep`-Diagnose, nicht verglichene `update_keys`.
 - Offen aus der Prüfung 0.15.0 (Rest): Generationszähler bei doppelten offenen Abfragen desselben Geräts, Lesewarteschlange des asynchronen Servers hinter langen Schreibvorgängen, Entscheidung zu Nginx `X-Accel` (`www-data` kann `/var/lib/schullinux` nicht lesen). Aus 0.14.0: fälschbare `pgrep`-Diagnose, nicht verglichene `update_keys`.
+
+## Stand 0.17.0 (Entwicklungsstand, Branch `feat/v0.17.0-dateiverwaltung`, nicht veröffentlicht, `VERSION` 0.16.0)
+Alle Bereiche **implementiert** und **automatisch getestet** (`bash scripts/test.sh`, Ergebnisse in UEBERGABE_CODEX_0.17.0.md); **praktisch nicht getestet**, nicht veröffentlicht, nicht produktiv freigegeben. Simulierte Lasttests: LASTTEST_0.17.0.md (keine Hardwareabnahme).
+
+| Bereich | implementiert | automatisch | praktisch | veröffentlicht |
+| --- | --- | --- | --- | --- |
+| Zertifikatserneuerung (certlife.py, Agent 0.9.0) | ja | ja (echtes mTLS, Absturzfälle) | nein | nein |
+| Asynchrone Übertragungsaufträge, Plätze, Vorrang | ja | ja (SFTP-Attrappe) | nein | nein |
+| Upload in Stücken mit Wiederaufnahme, Nginx-Route | ja | ja (Browser, Attrappen; nginx -t nur mit echtem Nginx) | nein | nein |
+| Speicherreservierung, Quoten, 507 | ja | ja | nein | nein |
+| Prüfungsabschluss mit Abschluss-ID, Archivierungsbestätigung | ja | ja (Attrappen für Agent/SFTP) | nein | nein |
+| Materialbibliothek | ja | ja | nein | nein |
+| Oberfläche Dateiverwaltung, Prüfung, Speicher, Zertifikate | ja | ja (Chrome); Firefox/Safari/iPadOS nicht automatisiert | nein | nein |
+| Zustellverzug 107 s (Korrektur Agent 0.9.0) | ja | ja (Regressionstest, gefälschte Uhr) | nein | nein |
+| Async-Server als Standard | nein (Thread-Server bleibt Standard) | – | nein (0.16.0-Szenarien 7–22 offen) | – |
