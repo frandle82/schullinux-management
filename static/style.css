@@ -242,3 +242,48 @@ button[aria-disabled=true]{background:#8da2bd;cursor:not-allowed}
 
 /* Kopfzeile darf bei schmaler Breite umbrechen, statt die Seite zu verbreitern (0.15.0) */
 .workspace>header>div{min-width:0}.workspace>header p{overflow-wrap:anywhere}.workspace>header button{flex:none}
+
+/* 0.17: Dateiverwaltung (Übertragungen, Materialbibliothek, Abgaben), Speicher und Aufbewahrung. Ein Akzent (Blau); Zustände tragen immer Zeichen und Wort. */
+.sr-only{position:absolute;width:1px;height:1px;margin:-1px;padding:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+progress{width:100%;max-width:16rem;height:.65rem;vertical-align:middle;accent-color:#1769d1}
+.fb-btn{display:inline-flex;align-items:center;justify-content:center;min-height:2.25rem;padding:.35rem .7rem;border:1px solid #c9d4e4;border-radius:.5rem;background:#fff;color:#0b57aa;font-size:.85rem;text-decoration:none}
+.fb-btn:hover{background:#e8f2ff}
+.fb-pane .panel{margin-bottom:1rem}.fb-pane .file-layout{grid-template-columns:minmax(0,1fr) minmax(0,1.5fr)}
+.fb-uploads{list-style:none;padding:0}.fb-upload{display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .75rem;margin:.4rem 0}.fb-upname{font-weight:600;overflow-wrap:anywhere}.fb-upload .hint{margin:0;max-width:none}
+#fb-pending .notice{margin:0 0 .75rem}
+.fb-table .num{font-variant-numeric:tabular-nums}.fb-table td.num,.fb-table th.num{white-space:nowrap}.fb-file,.fb-code{overflow-wrap:anywhere}.fb-table progress{width:6rem}.fb-table caption{text-align:left}
+.tr-list,.lib-items{list-style:none;margin:0;padding:0}
+.tr,.lib-item{border:1px solid #e1e8f1;border-radius:.6rem;padding:.75rem 1rem;margin:.6rem 0;background:#fff;min-width:0}
+.tr[data-state=running],.tr[data-state=queued],.tr[data-state=cancelling]{border-color:#1769d1}
+.tr-head{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:.5rem}.tr-head h3,.lib-item h3{margin:0;font-size:1rem;overflow-wrap:anywhere}.tr-id{color:#42526b;font-weight:400;font-size:.85rem}
+.tr-prog{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem .75rem;margin:.5rem 0}.tr-prog progress{flex:1 1 10rem}
+.tr .hint,.lib-item .hint{margin:.2rem 0;max-width:none}
+.tr-actions{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;margin:.6rem 0 .2rem}
+.fb-filter label{display:grid;gap:.25rem;color:#42526b}.fb-filter input,.fb-filter select{border:1px solid #c9d4e4;border-radius:.45rem;padding:.55rem;min-height:2.5rem;font:inherit}.fb-filter input{min-width:min(18rem,70vw)}
+.lib-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(9rem,1fr));gap:.4rem 1rem;margin:.5rem 0}.lib-facts dt{color:#42526b;font-size:.8rem}.lib-facts dd{margin:0;overflow-wrap:anywhere}
+.lib-desc{margin:.3rem 0;color:#42526b;overflow-wrap:anywhere}
+.lib-msg{margin:.4rem 0;font-weight:600;overflow-wrap:anywhere}.lib-msg.success{color:#0f5c39}.lib-msg.error{color:#912018}
+.lib-versions{margin-top:.5rem}.lib-versions summary{min-height:2.5rem;display:flex;align-items:center;font-weight:600;color:#0b57aa}
+.lib-usage-list{list-style:none;margin:0;padding:0}.lib-usage-list li{display:grid;grid-template-columns:minmax(7rem,12rem) minmax(0,1fr) auto;align-items:center;gap:.5rem .75rem;padding:.3rem 0;border-bottom:1px solid #e1e8f1}.lib-usage-list progress{max-width:none}.lib-owner{overflow-wrap:anywhere}
+.fb-pager{display:flex;flex-wrap:wrap;align-items:center;gap:.5rem;margin-top:.75rem}.fb-pager .num{margin-right:auto}
+#fb-confirm,#lib-edit{max-width:min(34rem,94vw)}#fb-confirm .quiet,#lib-edit .quiet{color:#17233b;background:#e6ecf5}#fb-confirm h2,#lib-edit h2{margin-top:0;font-size:1.2rem}
+#lib-edit textarea,.eg-form textarea{border:1px solid #c9d4e4;border-radius:.45rem;padding:.6rem;font:inherit;width:100%;resize:vertical}
+.st-grid{display:grid;gap:1rem;grid-template-columns:minmax(0,1fr)}.st-panel{min-width:0}.st-panel h2{margin-top:0;font-size:1.1rem}
+.st-field{display:grid;gap:.25rem}.st-field input{max-width:16rem}.st-field .hint{margin:0}
+@media(min-width:1000px){.st-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.st-grid .st-panel:nth-child(n+4){grid-column:1/-1}}
+.closure{margin-top:.75rem;border-top:1px solid #e1e8f1;padding-top:.5rem}.closure-body h4{margin:.75rem 0 .4rem}
+.cl-summary{list-style:none;display:flex;flex-wrap:wrap;gap:.5rem 1.25rem;margin:.4rem 0;padding:0}.cl-summary li{display:flex;align-items:center;gap:.3rem}
+.cl-archive{margin:.5rem 0}.cl-confirm{margin-top:.75rem}.cl-confirm p{margin:.25rem 0;max-width:46rem}.cl-confirm button{margin-top:.4rem}
+.cert-cell{display:grid;gap:.15rem;justify-items:start}.cert-cell small{font-size:.8rem}.cert-error{color:#912018;font-size:.8rem;overflow-wrap:anywhere}
+@media(min-width:1180px){.sys-conn,.sys-xfer,.sys-store,.sys-cert{grid-column:span 3}}
+@media(max-width:900px){.fb-pane .file-layout{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.lib-usage-list li{grid-template-columns:minmax(0,1fr)}.tr,.lib-item{padding:.6rem .7rem}.tr-actions>*{flex:1 1 100%}.fb-table th,.fb-table td{padding:.4rem .4rem}}
+@media(pointer:coarse),(max-width:800px){.fb-btn{min-height:44px}.tr-actions button,.fb-pager button,.eg-pane .tr-actions button{min-height:44px}.fb-filter input,.fb-filter select{min-height:44px}.fb-table input[type=checkbox]{width:1.4rem;height:1.4rem}.lib-versions summary{min-height:44px}.fb-table .quiet{min-height:44px}}
+@media(prefers-reduced-motion:reduce){progress{transition:none}}
+/* Reiter und Bereiche der Dateiverwaltung: gleiche Gestaltung wie die Geräteeinrichtung, aber eigene Klassen, damit deren Skripte sie nicht erfassen. */
+.fb-tab{background:transparent;color:#17233b;border-radius:.5rem .5rem 0 0;min-height:44px;padding:.5rem .9rem;border-bottom:3px solid transparent;margin-bottom:-2px}
+.fb-tab:hover{background:#e8f2ff;filter:none}.fb-tab[aria-current=page]{color:#0b57aa;font-weight:700;border-bottom-color:#1769d1;background:#fff}
+.fb-pane .quiet{color:#0b57aa;border:1px solid #c9d4e4;background:#fff}.fb-pane .quiet:hover{background:#e8f2ff;filter:none}.fb-pane .quiet.danger-text{color:#912018}
+.fb-pane button:not(.small){min-height:44px}.fb-pane button:disabled{background:#8da2bd;color:#fff;border-color:transparent}
+.fb-pane .check-row,.fb-pane .eg-form label{min-height:44px}.eg-form{max-width:44rem}.eg-form label{display:grid;gap:.3rem;color:#42526b}
+.fb-pane .eg-form input:not([type=checkbox]),.fb-pane .eg-form select{border:1px solid #c9d4e4;border-radius:.45rem;padding:.55rem;min-height:44px}

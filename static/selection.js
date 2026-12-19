@@ -49,7 +49,7 @@ async function loadAgents() {
     internetStates = states;
     const next = new Map(r.agents.map(a => [a.device_id, a]));
     // Der Meldungsinhalt gehört zum Schlüssel, damit Sperr- und Sitzungsangaben der Karten nachgeführt werden.
-    const key = m => JSON.stringify([...m].map(([id, a]) => [id, a.state, a.report?.screen_lock, a.report?.input_lock, a.report?.graphical, a.report?.user, a.last_seen_at > 0 && Date.now() / 1000 - a.last_seen_at > 600]));
+    const key = m => JSON.stringify([...m].map(([id, a]) => [id, a.state, a.report?.screen_lock, a.report?.input_lock, a.report?.graphical, a.report?.user, a.certificate && a.certificate.state, a.last_seen_at > 0 && Date.now() / 1000 - a.last_seen_at > 600]));
     const changed = internetChanged || agentsEnabled !== r.enabled || key(next) !== key(agents);
     agents = next; agentsEnabled = r.enabled;
     return changed;
