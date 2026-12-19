@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Agent 0.7.0 und Root-Helfer: Aufträge, Prüfung, Frist, Wiederholung, Rückmeldung, Notfallfreigabe. Ohne Root, X11 und Veyon."""
+"""Agent 0.9.0 und Root-Helfer: Aufträge, Prüfung, Frist, Wiederholung, Rückmeldung, Notfallfreigabe. Ohne Root, X11 und Veyon."""
 import json, os, socket, subprocess, sys, tempfile, threading, time, types, unittest
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -62,7 +62,7 @@ class AgentCase(unittest.TestCase):
 
 class VersionAndCapabilityTest(AgentCase):
     def test_version_and_protocol(self):
-        self.assertEqual((agent.VERSION, agent.PROTOCOL), ('0.8.0', 1))
+        self.assertEqual((agent.VERSION, agent.PROTOCOL), ('0.9.0', 1))
 
     def test_the_agent_needs_no_veyon(self):
         self.assertNotIn('veyon', (ROOT / 'client/schullinux-agent').read_text().lower())
@@ -93,7 +93,8 @@ class VersionAndCapabilityTest(AgentCase):
         self.assertEqual(agent.capabilities(), ['heartbeat', 'live', 'screen-lock', 'message', 'user-info'])
         link.caps = []  # älterer Sitzungs-Agent: keine neuen Fähigkeiten
         self.assertEqual(agent.capabilities(), ['heartbeat', 'live'])
-        self.assertLessEqual(len(['heartbeat', 'internet-lock', 'live', 'preview', 'control', *agent.SESSION_CAPS, *agent.POWER_ACTIONS]), 20)
+        self.assertLessEqual(len(['heartbeat', 'internet-lock', 'live', 'preview', 'control', *agent.SESSION_CAPS, *agent.POWER_ACTIONS,
+                                 'agent-update', 'agent-restore', agent.EXAM_CLOSE, agent.CERT_RENEW]), 20)  # Grenze des Servers
 
 
 class ValidationTest(AgentCase):
@@ -402,8 +403,8 @@ class HelperTest(unittest.TestCase):
             self.assertEqual(helper.handle(b'{"action": "internet-lock", "domains": ["a.de"]}'), {'ok': True, 'blocked': True})
 
 
-class HeartbeatTest(AgentCase):
-    """beat() ohne Netzwerk: Inhalt der Meldung, Zustellung von Ereignissen, Wartezeit."""
+class BeatCase(AgentCase):
+    """Grundlage: Zustandsverzeichnis, Meldungen landen in self.sent statt im Netz."""
 
     def setUp(self):
         super().setUp()
@@ -420,6 +421,10 @@ class HeartbeatTest(AgentCase):
     def post(self, url, path, body, context, pin=None):
         self.sent.append(json.loads(json.dumps(body)))
         return self.status, {'commands': []}
+
+
+class HeartbeatTest(BeatCase):
+    """beat() ohne Netzwerk: Inhalt der Meldung, Zustellung von Ereignissen, Wartezeit."""
 
     def test_the_report_has_the_contract_fields_without_a_session(self):
         agent.beat()
@@ -502,6 +507,161 @@ class HeartbeatTest(AgentCase):
             self.assertEqual(len(syncs), 2)  # vor und nach dem Auftrag
             self.assertEqual(agent.step(None), (None, 0))  # zweite Zustellung
         self.assertEqual(len(link.requests), 1)
+
+
+class FakeClock:
+    """Ersetzt das time-Modul des Agenten: nichts wartet wirklich; idle()/sleep rücken nur die Uhr vor."""
+
+    def __init__(self):
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+    def time(self):
+        return 1.7e9 + self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class StartLink(Link):
+    """Sitzungs-Agent, der sich erst zu einem bestimmten Zeitpunkt anmeldet; Fähigkeiten gibt es erst nach dem ersten Abgleich."""
+
+    def __init__(self, clock, connects_at):
+        super().__init__(caps=[])
+        self.clock, self.connects_at, self.synced = clock, connects_at, 0
+
+    def pending_events(self):
+        return []
+
+    def delivered(self, count):
+        pass
+
+    def connected(self):
+        return self.clock.now >= self.connects_at
+
+    def sync(self, sessions):
+        if self.connected():
+            self.synced += 1
+            self.caps = list(agent.SESSION_CAPS)
+        else:
+            self.caps = []
+        return []
+
+
+class StartupDeliveryTest(BeatCase):
+    """P0 (Praxisabnahme 0.16.0, Szenario 7): Fähigkeiten stehen nach Neustart des Agenten ohne mehrere Pausen beim Server.
+    Ohne echtes Warten: gefälschte Uhr, gefälschter Sitzungs-Agent, der sich nach 3 s anmeldet."""
+
+    def setUp(self):
+        super().setUp()
+        self.clock = FakeClock()
+        self.start = self.clock.now
+        for patcher in (patch.object(agent, 'time', self.clock), patch.object(agent, 'student_session', lambda: self.session, create=True),
+                        patch.object(agent, 'REPORTED', None, create=True), patch.object(agent, 'RECAPS', agent.collections.deque(), create=True),
+                        patch.object(agent, 'FAST', {'until': 0.0, 'present': False}, create=True),
+                        patch.object(agent, 'AGENT_STARTUP_UNTIL', 0.0, create=True)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.session = True
+        self.times = []  # (Sekunden seit Start, gemeldete Fähigkeiten)
+        self.answers = []
+
+    def post(self, url, path, body, context, pin=None):
+        self.times.append((self.clock.now - self.start, list(body['capabilities'])))
+        return 200, self.answers.pop(0) if self.answers else {'commands': [], 'interval': 30}
+
+    def loop(self, link, seconds, **kwargs):
+        patcher = patch.object(agent, 'LINK', link)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.helper_socket.touch()
+        while self.clock.now - self.start < seconds:
+            result, pause = agent.step(None, **kwargs)
+            self.clock.now += pause  # idle(): Pause ohne Warten
+        return link
+
+    def first_full(self):
+        return next((t for t, caps in self.times if 'screen-lock' in caps), None)
+
+    def test_the_full_capability_set_reaches_the_server_within_a_few_seconds_of_the_session_agent(self):
+        self.loop(StartLink(self.clock, connects_at=self.start + 3), 120)
+        self.assertIsNotNone(self.first_full())
+        self.assertLessEqual(self.first_full() - 3, 10, self.times)  # vorher: 57 s (zwei Pausen zu je 30 s)
+
+    def test_agent_restart_rechecks_a_late_session_socket_within_ten_seconds_without_run_user_marker(self):
+        """C17-007: Nach einem Dienstneustart kann /run/user kurz fehlen, obwohl der Sitzungs-Agent gleich wieder verbindet.
+        Die zusätzliche, begrenzte Startabfrage darf dann keinen 25-s-Zustelltakt verursachen."""
+        self.session = False
+        agent.AGENT_STARTUP_UNTIL = self.start + agent.AGENT_STARTUP_WINDOW
+        self.loop(StartLink(self.clock, connects_at=self.start + 3), 20)
+        self.assertIsNotNone(self.first_full())
+        self.assertLessEqual(self.first_full(), 10, self.times)
+
+    def test_changed_capabilities_after_sync_are_reported_at_once(self):
+        self.session = False  # kein Startfenster: allein die Änderung nach sync() zählt
+        link = StartLink(self.clock, connects_at=self.start - 1)  # schon verbunden, Fähigkeiten noch leer
+        patch.object(agent, 'LINK', link).start()
+        self.addCleanup(patch.stopall)
+        self.helper_socket.touch()
+        result, pause = agent.step(None)
+        self.assertEqual(pause, 0)  # sofort erneut melden, nicht erst nach interval
+        agent.step(None)
+        self.assertIn('screen-lock', self.times[-1][1])
+        self.assertEqual(agent.step(None)[1], 30)  # danach wieder der übliche Takt
+
+    def test_immediate_reports_are_rate_limited(self):
+        self.session = False
+        link = StartLink(self.clock, connects_at=self.start - 1)
+        patch.object(agent, 'LINK', link).start()
+        self.addCleanup(patch.stopall)
+        self.helper_socket.touch()
+        pauses = []
+        for _ in range(20):
+            link.caps = []  # flatternde Fähigkeiten
+            pauses.append(agent.step(None)[1])
+        self.assertLessEqual(pauses.count(0), 6)
+        self.assertIn(30, pauses)
+
+    def test_without_a_student_session_the_normal_pause_stays(self):
+        self.session = False
+        link = StartLink(self.clock, connects_at=self.start + 10 ** 6)  # Sitzungs-Agent nie da
+        self.loop(link, 200)
+        self.assertEqual([round(b - a) for (a, _), (b, _) in zip(self.times, self.times[1:])], [30] * (len(self.times) - 1))
+
+    def test_the_short_pause_is_bounded_in_time_and_in_length(self):
+        link = StartLink(self.clock, connects_at=self.start + 10 ** 6)  # Sitzung da, Sitzungs-Agent meldet sich nie
+        self.loop(link, 900)
+        gaps = [b - a for (a, _), (b, _) in zip(self.times, self.times[1:])]
+        self.assertLessEqual(max(gaps[:5]), 5.5)
+        self.assertEqual(gaps[-1], 30)  # nach dem Startfenster (300 s) wieder der übliche Takt
+        self.assertLess(len([t for t, _ in self.times if t < 300]), 300 // 1)  # kein Dauerfeuer
+
+    def test_a_startup_poll_does_not_hold_the_request_open(self):
+        waits = []
+        with patch.object(agent, 'beat', lambda result=None, wait=0: waits.append(wait) or {'commands': []}):
+            patch.object(agent, 'LINK', StartLink(self.clock, connects_at=self.start + 10 ** 6)).start()
+            self.addCleanup(patch.stopall)
+            agent.step(None, wait=25)
+        self.assertLessEqual(waits[0], 3)
+
+    def test_an_already_delivered_job_is_never_executed_twice_even_after_a_restart(self):
+        link = StartLink(self.clock, connects_at=self.start - 1)
+        link.sync([])
+        patcher = patch.object(agent, 'LINK', link)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        command = {'id': JOB, 'action': 'screen-unlock', 'params': {}, 'ttl': 30}
+        self.answers = [{'commands': [command], 'interval': 1}, {'commands': [command], 'interval': 1}]
+        result, pause = agent.step(None)
+        self.assertEqual((result['ok'], pause), (True, 0))
+        self.assertEqual(agent.step(None), (None, 0))  # zweite Zustellung im selben Prozess
+        agent.SEEN.clear()  # Neustart: seen.json wird neu geladen
+        agent.load_seen()
+        self.answers = [{'commands': [command], 'interval': 1}]
+        self.assertEqual(agent.step(None), (None, 0))
+        self.assertEqual(len([m for m, _ in link.requests if m['op'] == 'unlock']), 1)
 
 
 class UnlockCommandTest(unittest.TestCase):

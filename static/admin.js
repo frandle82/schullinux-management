@@ -13,8 +13,8 @@ const kinds = {
   },
   devices: {
     noun: "Gerät", endpoint: "/api/devices",
-    head: ["Name", "Host", "MAC-Adresse", "Raum", "Status", "Agent"],
-    rows: () => devices.map(d => ({ item: d, name: d.name, cells: [text(d.name), text(d.host), text(d.mac || "–"), text(d.room || "Ohne Raum"), stateOf(d)[1], agentText(d.id)], mono: [1, 2] })),
+    head: ["Name", "Host", "MAC-Adresse", "Raum", "Status", "Agent", "Zertifikat"],
+    rows: () => devices.map(d => ({ item: d, name: d.name, cells: [text(d.name), text(d.host), text(d.mac || "–"), text(d.room || "Ohne Raum"), stateOf(d)[1], agentText(d.id), agentCertCell(d.id)], mono: [1, 2] })),
     actions: d => agentsEnabled && $("#user-name").textContent.endsWith("administrator") ? [
       el("button", { type: "button", className: "quiet small", "aria-label": "Agent auf " + d.name + " registrieren", onclick: () => registerAgent(d) }, "Agent registrieren"),
       ...(agents.get(Number(d.id))?.state && agents.get(Number(d.id)).state !== "gesperrt" ? [el("button", { type: "button", className: "quiet small danger-text", "aria-label": "Agent auf " + d.name + " sperren", onclick: () => revokeAgent(d) }, "Agent sperren")] : [])
@@ -47,6 +47,22 @@ function el(tag, props = {}, ...children) {
   const node = document.createElement(tag);
   for (const [key, value] of Object.entries(props)) key in node ? node[key] = value : node.setAttribute(key, value);
   node.append(...children); return node;
+}
+// Zertifikatsstatus des Agenten (aus GET /api/agents): Zeichen und Text tragen den Zustand, die Farbe unterstützt nur.
+const CERT_STATES = { ok: ["ok", "✓", "Gültig"], bald: ["warn", "▲", "Läuft bald ab"], abgelaufen: ["bad", "✕", "Abgelaufen"], ausstehend: ["info", "…", "Erneuerung ausstehend"], nicht_unterstuetzt: ["off", "–", "Nicht unterstützt"] };
+function certDate(v) { const d = typeof v === "number" && v > 0 ? new Date(v > 1e11 ? v : v * 1000) : typeof v === "string" && v ? new Date(v) : null; return d && !isNaN(d) ? d.toLocaleDateString("de-DE") : null; }
+function agentCertCell(id) {
+  const agent = agents.get(Number(id)), c = agent && agent.certificate;
+  if (!agent) return "–";
+  if (!c || !c.state) return el("span", { className: "hint" }, "Keine Angabe");
+  const [kind, mark, label] = CERT_STATES[c.state] || ["off", "?", text(c.state)], until = certDate(c.not_after), renewed = certDate(c.last_renewal);
+  const cell = el("span", { className: "cert-cell" }, el("span", { className: "chip " + kind }, el("span", { "aria-hidden": "true" }, mark + " "), label));
+  if (c.state === "nicht_unterstuetzt") cell.append(el("small", { className: "hint" }, "Erneuerung braucht Agent 0.8.0 oder neuer."));
+  if (until) cell.append(el("small", { className: "hint" }, "Gültig bis " + until));
+  if (renewed) cell.append(el("small", { className: "hint" }, "Zuletzt erneuert " + renewed));
+  if (c.error) cell.append(el("small", { className: "cert-error" }, "Fehler: " + text(c.error)));
+  else if (c.warn && typeof c.warn === "string") cell.append(el("small", { className: "hint" }, text(c.warn)));
+  return cell;
 }
 function stateLine(box, kind, message) { box.replaceChildren(el("p", { className: "state " + kind, role: kind === "error" ? "alert" : "status" }, message)); }
 function renderAdmin(kind) {

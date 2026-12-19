@@ -19,6 +19,14 @@ class Base(unittest.TestCase):
    for k in app.RETENTION_KEYS:c.execute("DELETE FROM settings WHERE key=?",('retention_'+k,))
    c.execute("DELETE FROM archive_meta");c.execute("DELETE FROM transfers WHERE kind='collect'");c.execute("DELETE FROM exams");c.execute("DELETE FROM settings WHERE key LIKE 'retention_last%'")
   app.SESSIONS.clear()
+ def finish(self,accepted):
+  """Die Übertragung läuft jetzt in der Warteschlange (202): warten, bis sie fertig ist, und das Ergebnis wie früher zusammenstellen."""
+  import transfers
+  self.assertTrue(transfers.wait_idle(20))
+  with app.con() as c:
+   job=dict(c.execute("SELECT * FROM transfer_jobs WHERE id=?",(accepted['id'],)).fetchone());row=c.execute("SELECT details FROM transfers WHERE id=?",(job['archive_id'],)).fetchone()
+  return {**accepted,'state':job['state'],'error_code':job['error_code'],'id':job['archive_id'] or accepted['id'],'job':accepted['id'],
+          'download':f"/api/files/collections/{job['archive_id']}.zip" if job['archive_id'] else None,'results':json.loads(row[0]) if row else []}
  def call(self,path,method='GET',data=None,headers={}):
   raw=json.dumps(data or {}).encode();result=[];path,_,query=path.partition('?')
   env={'REQUEST_METHOD':method,'PATH_INFO':path,'QUERY_STRING':query,'CONTENT_LENGTH':str(len(raw)),'wsgi.input':io.BytesIO(raw),'HTTP_COOKIE':headers.get('Cookie',''),'HTTP_X_CSRF_TOKEN':headers.get('X-CSRF-Token','')}
@@ -37,11 +45,12 @@ class Base(unittest.TestCase):
   t=time.time()-days*DAY;os.utime(path,(t,t),follow_symlinks=False)
  def upload(self,n,days,name='a.pdf'):
   p=app.DATA/'uploads'/f'{hexid(n)}-{name}';p.write_bytes(b'x'*10);self.age(p,days);return p
- def archive(self,n,days,exam=None,owner='admin',status='vollstaendig',downloaded=False):
+ def archive(self,n,days,exam=None,owner='admin',status='vollstaendig',downloaded=False,confirmed=False):
   p=app.DATA/'collections'/f'{hexid(n)}.zip';p.write_bytes(b'PK');self.age(p,days)
   with app.con() as c:
    c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)",(hexid(n),app.now(),owner,'collect','abgaben.zip','completed','[]'))
    c.execute("INSERT OR REPLACE INTO archive_meta VALUES(?,?,?,?,?)",(hexid(n),exam,status,int(time.time()-days*DAY),int(time.time()) if downloaded else None))
+   if confirmed:c.execute("INSERT INTO archive_confirm(archive_id,exam_id,confirmed_by,confirmed_at) VALUES(?,?,?,?)",(hexid(n),exam,'admin',int(time.time())))
   return p
  def exam(self,eid,status='ended',collection=None,files=()):
   res={'start':{'files':list(files)}}
@@ -53,7 +62,7 @@ class RetentionTest(Base):
  def test_default_periods_delete_by_category(self):
   keep_u,old_u=self.upload(1,29),self.upload(2,31)
   keep_c,old_c=self.archive(3,29),self.archive(4,31)
-  self.exam(hexid(90),collection=hexid(5));exam_keep=self.archive(5,89,exam=hexid(90),downloaded=True);exam_old=self.archive(6,91,exam=hexid(90),downloaded=True)
+  self.exam(hexid(90),collection=hexid(5));exam_keep=self.archive(5,89,exam=hexid(90),confirmed=True);exam_old=self.archive(6,91,exam=hexid(90),confirmed=True)  # 0.17.0: Löschen nur nach Bestätigung
   r=app.retention_run()
   self.assertEqual(r['deleted'],{'uploads':1,'collections':1,'exams':1})
   self.assertEqual([p.exists() for p in (keep_u,old_u,keep_c,old_c,exam_keep,exam_old)],[True,False,True,False,True,False])
@@ -71,7 +80,7 @@ class RetentionTest(Base):
  def test_unsecured_exam_archive_is_kept_and_reported(self):
   self.exam(hexid(90),collection=hexid(7));p=self.archive(7,200,exam=hexid(90),status='teilweise')
   r=app.retention_run();self.assertTrue(p.exists());self.assertEqual(r['deleted']['exams'],0)
-  self.assertEqual(r['unsecured_overdue'][0]['message'],'ungesichert, Ablauf überschritten');self.assertEqual(r['unsecured_overdue'][0]['id'],hexid(7))
+  self.assertEqual(r['unsecured_overdue'][0]['message'],'nicht bestätigt oder unvollständig gesichert, Ablauf überschritten');self.assertEqual(r['unsecured_overdue'][0]['id'],hexid(7))
   mine=app.con().execute("SELECT * FROM audit WHERE action='aufbewahrung_ungesichert'").fetchall();self.assertTrue(mine)
  def test_legacy_exam_archive_without_meta_is_linked_through_exam_results(self):
   self.exam(hexid(91),collection=hexid(8));p=app.DATA/'collections'/f'{hexid(8)}.zip';p.write_bytes(b'PK');self.age(p,100)
@@ -81,6 +90,8 @@ class RetentionTest(Base):
   self.exam(hexid(92),collection=hexid(9));p=self.archive(9,100,exam=hexid(92));head=self.login()
   self.assertEqual(self.call(f'/api/files/collections/{hexid(9)}.zip',headers=head)[0],'200 OK')
   self.assertIsNotNone(app.con().execute("SELECT downloaded_at FROM archive_meta WHERE id=?",(hexid(9),)).fetchone()[0])
+  app.retention_run();self.assertTrue(p.exists(),'Anpassung 0.17.0: ein Download ist keine Bestätigung')
+  with app.con() as c:app.exams_close.confirm(c,{'username':'admin'},hexid(92))
   app.retention_run();self.assertFalse(p.exists())
  def test_partial_range_download_does_not_secure_but_final_range_does(self):
   p=self.archive(10,1);p.write_bytes(b'0123456789');head=self.login()
@@ -98,12 +109,13 @@ class RetentionTest(Base):
   r=app.retention_run();self.assertEqual(r['protected'],2);self.assertTrue(up.exists() and arch.exists());self.assertFalse(other.exists())
  def test_active_transfer_or_ending_exam_defers_everything(self):
   p=self.upload(14,400)
-  app.ACTIVE_TRANSFERS[0]+=1
+  app.transfers._USED['normal']+=1
   try:self.assertTrue(app.retention_run()['deferred'])
-  finally:app.ACTIVE_TRANSFERS[0]-=1
-  app.EXAM_ENDING.add('x')
+  finally:app.transfers._USED['normal']-=1
+  with app.con() as c:c.execute("INSERT INTO exam_closures(id,exam_id,attempt,state,created_at) VALUES('openx','x',1,'collecting',1)")  # Anpassung 0.17.0: offener Abschluss statt EXAM_ENDING
   try:self.assertTrue(app.retention_run()['deferred'])
-  finally:app.EXAM_ENDING.discard('x')
+  finally:
+   with app.con() as c:c.execute("DELETE FROM exam_closures WHERE id='openx'")
   self.assertTrue(p.exists())
  def test_dry_run_deletes_nothing_and_writes_no_audit(self):
   p=self.upload(15,400);before=app.con().execute("SELECT COUNT(*) FROM audit WHERE action='aufbewahrung_loeschung'").fetchone()[0]
@@ -177,7 +189,8 @@ class SpaceTest(Base):
   head=self.login()
   with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(970,'PC-970','pc970',1)")
   with patch.object(app.shutil,'disk_usage',lambda p:type('U',(),{'free':1})()):
-   self.assertEqual(self.call('/api/files/collect','POST',{'device_ids':[970]},head)[0],'507 Insufficient Storage')
+   accepted=self.call('/api/files/collect','POST',{'device_ids':[970]},head);self.assertEqual(accepted[0],'202 Accepted')
+   done=self.finish(accepted[2]);self.assertEqual((done['state'],done['error_code']),('failed','reserve'))  # 507-Grund steht am Auftrag
 class ManifestTest(Base):
  def setUp(self):
   super().setUp()
@@ -192,6 +205,10 @@ class ManifestTest(Base):
   served=self.files if served is None else served
   def fake(host,commands):
    w=shlex.split(commands[0])
+   if w[:2]==['ls','-ln']:
+    name=w[2].split('/',1)[1]
+    if name not in served:raise RuntimeError(f'File "{w[2]}" not found.')
+    return f'-rw-r--r-- 1 1000 1000 {len(served[name])} 2026-12-19 00:00 {w[2]}\n'
    if w[0]=='ls':return ''.join(f'abgabe/{n}\n' for n in served)+('abgabe/.manifest.json\n' if manifest else '')
    name=w[1].split('/',1)[1]
    if name=='.manifest.json':
@@ -260,16 +277,17 @@ class ManifestTest(Base):
   with app.con() as c:c.execute("DELETE FROM exams WHERE id='fx'");c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices,results) VALUES('fx','T','admin','running',1,2,'[980]','{}')")
   row=app.con().execute("SELECT * FROM exams WHERE id='fx'").fetchone();calls=[]
   def action(u,d,a,p):calls.append(a);return []
-  with patch.object(app,'device_action',action),patch.object(app,'collect_archive',collect_fn):
+  with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(980,'PC-980','pc980',1)");c.execute("DELETE FROM exam_closures WHERE exam_id='fx'")
+  fakes={'collect_from_device':lambda d,t:([],[],[]),'gather_manifests':lambda devices,work,ctx:{x['id']:(None,'fehlt',[]) for x in devices}}
+  with patch.object(app,'device_action',action),patch.multiple(app,**fakes),patch.object(app.exams_close,'SLEEP',lambda s:time.sleep(0.02)):
    return app.finish_exam({'username':'admin'},{'collect':collect,'lock':lock},row),calls
  def test_finish_exam_reports_per_device_and_overall_and_locks_first(self):
   seen={}
-  def collect(u,d):
-   seen['ctx']=dict(app.COLLECT_CONTEXT.exam);return 'j'*32,[{'id':980,'ok':True,'status':'ok'},{'id':981,'ok':False,'status':'unverifiziert'}]
-  row,calls=self.finish(collect);end=json.loads(row['results'])['end']['collection']
-  self.assertEqual((end['status'],end['counts']['ok'],end['counts']['unverifiziert'],end['id']),('unverifiziert',1,1,'j'*32))
-  self.assertEqual(calls,['nachricht','sperren']);self.assertEqual((seen['ctx']['id'],seen['ctx']['since']),('fx',2),'since = min(jetzt, ends_at)')
-  self.assertIsNone(app.COLLECT_CONTEXT.exam);self.assertIn('download',end);self.assertIn('results',end)
+  # Anpassung 0.17.0: kein Manifest und kein Agent -> Zeitprüfung, höchstens 'unverifiziert'; der Abschluss läuft über exams_close
+  row,calls=self.finish(None);end=json.loads(row['results'])['end']['collection']
+  self.assertEqual((end['status'],end['counts']['ok'],end['counts']['unverifiziert']),('unverifiziert',0,1))
+  self.assertEqual(calls,['nachricht','sperren']);self.assertIn('download',end);self.assertIn('results',end)
+  self.assertEqual(app.exams_close.view('fx')['summary']['unverifiziert'],1)
  def test_overall_is_worst_device_result(self):
   f=lambda *s:app.collection_summary([{'status':x} for x in s])['status']
   self.assertEqual((f('ok','ok'),f('ok','unverifiziert'),f('unverifiziert','unvollstaendig'),f('ok','unvollstaendig','fehler'),f('ok',None)),('ok','unverifiziert','unvollstaendig','fehler','fehler'))
@@ -277,8 +295,9 @@ class ManifestTest(Base):
   calls=[]
   with app.con() as c:c.execute("DELETE FROM exams WHERE id='fy'");c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices,results) VALUES('fy','T','admin','running',1,2,'[980]','{}')")
   row=app.con().execute("SELECT * FROM exams WHERE id='fy'").fetchone()
-  def boom(u,d):raise OSError('Platte voll')
-  with patch.object(app,'device_action',lambda u,d,a,p:calls.append(a) or []),patch.object(app,'collect_archive',boom):
+  def boom(*a,**k):raise OSError('Platte voll')
+  with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(980,'PC-980','pc980',1)");c.execute("DELETE FROM exam_closures WHERE exam_id='fy'")
+  with patch.object(app,'device_action',lambda u,d,a,p:calls.append(a) or []),patch.object(app.exams_close,'prepare',boom):
    with self.assertRaises(OSError):app.finish_exam({'username':'admin'},{'collect':True,'lock':True},row)
   self.assertEqual(calls,['nachricht','sperren']);self.assertEqual(app.con().execute("SELECT status FROM exams WHERE id='fy'").fetchone()[0],'running')
 class EnrollAddressTest(Base):

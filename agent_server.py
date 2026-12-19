@@ -4,7 +4,7 @@ Ohne agent.json mit "enabled": true ist alles abgeschaltet: kein Port, keine Reg
 Die Identität eines Clients ist allein der Fingerabdruck seines Zertifikats in der Tabelle agents;
 Angaben aus dem Zertifikatsantrag oder aus Meldungen ordnen nie ein Gerät zu.
 """
-import agent_update, onboarding
+import agent_update, certlife, onboarding
 import hashlib, ipaddress, json, logging, os, re, secrets, select, socket, ssl, subprocess, sys, tempfile, threading, time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -13,6 +13,7 @@ from pathlib import Path
 LOG = logging.getLogger("schullinux.agent")
 SERVER_VERSION = "0.0.0"  # setzt app.py; maßgeblich für die Kompatibilitätsprüfung der Agent-Pakete
 CFG = Path(os.getenv("SCHULLINUX_AGENT_CONFIG", "/etc/schullinux/agent.json"))
+CERT_CAPABILITY = certlife.CAPABILITY
 PROTOCOL, INTERVAL, ONLINE_AFTER, TOKEN_TTL = 1, 30, 90, 15 * 60  # Registrierungscodes gelten 15 Minuten
 OFFLINE_AFTER = 600  # Sekunden ohne Meldung, ab denen ein Gerät als offline gilt (Benutzeranzeige)
 LONG_POLL, COMMAND_TTL = 25, 120  # Sekunden: Warten auf Aufträge, Gültigkeit eines Auftrags
@@ -29,7 +30,7 @@ DEADLINE, PER_ADDRESS = 15, 4  # Sekunden je Verbindung insgesamt, gleichzeitige
 # DER-Anfang eines öffentlichen EC-P-256-Schlüssels (SubjectPublicKeyInfo).
 P256 = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
 SERVER_NAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
-CAPABILITY = re.compile(r"[a-z][a-z0-9-]{0,39}")
+CAPABILITY = re.compile(r"[a-z][a-z0-9-]{0,39}(/[0-9]{1,2})?")  # 0.17.0: Versionssuffix (cert-renew/1, exam-close/1)
 PKI_LOCK = threading.Lock()
 # Aufträge (docs/AGENT_JOBS.md)
 DELIVER_TIMEOUT, RUNNING_TIMEOUT, JOB_TTL, KEEP_FINISHED = 90, 600, 120, 7 * 86400
@@ -44,7 +45,8 @@ JOB_ACTIONS = {"screen-lock": ("screen-lock", "screen"), "screen-unlock": ("scre
                "input-lock": ("input-lock", "input"), "input-unlock": ("input-lock", "input"),
                "message": ("message", None), "launch": ("launch", None), "open-url": ("open-url", None),
                "user-info": ("user-info", None), "logout": ("logout", "power"), "reboot": ("reboot", "power"),
-               "shutdown": ("shutdown", "power"), "screenshot": ("screenshot", None)}
+               "shutdown": ("shutdown", "power"), "screenshot": ("screenshot", None),
+               "abgabe-abschluss": ("exam-close/1", None)}  # 0.17.0: Abschluss-ID der Prüfung (exams_close)
 APP_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 CODE = re.compile(r"[a-z][a-z0-9-]{0,39}")
 USER_NAME = re.compile(r"[A-Za-z0-9_.-]{1,32}")
@@ -288,6 +290,7 @@ def migrate(c):
                                       ("agents", "ip_changed_at", "INTEGER"), ("agents", "duplicate_at", "INTEGER"), ("agents", "hostname", "TEXT")):
         if column not in {r[1] for r in c.execute(f"PRAGMA table_info({table})")}:
             c.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    certlife.migrate(c)
     c.execute("CREATE TABLE IF NOT EXISTS device_hostkeys(device_id INTEGER NOT NULL,key TEXT NOT NULL,PRIMARY KEY(device_id,key))")
     # locked: zuletzt angeforderter Zustand, reported_*: vom Client gemeldet, command_*: noch offener Auftrag.
     c.execute("CREATE TABLE IF NOT EXISTS internet_lock_states(device_id INTEGER PRIMARY KEY,locked INTEGER,changed_at INTEGER,"
@@ -370,6 +373,8 @@ def enroll(connect, data_dir, names, token, csr, hostname=None, hostkeys=None, a
                   (device_id, print_, now, row["features"], hostname if isinstance(hostname, str) and HOST_NAME.fullmatch(hostname) else None))
         c.execute("DELETE FROM device_hostkeys WHERE device_id=?", (device_id,))
         c.executemany("INSERT OR IGNORE INTO device_hostkeys(device_id,key) VALUES(?,?)", [(device_id, k) for k in clean_hostkeys(hostkeys)])
+        certlife.reenroll(c, device_id, print_, now)  # alle früheren Zertifikate des Geräts widerrufen; ID und Raum bleiben
+    notify([device_id])  # offene Kanäle mit dem alten Zertifikat schließen
     return device_id, certificate, ca
 
 
@@ -493,6 +498,7 @@ def revoke(c, device_id):
     c.execute("DELETE FROM enrollment_tokens WHERE device_id=?", (device_id,))
     c.execute("UPDATE internet_lock_states SET command_id=NULL WHERE device_id=?", (device_id,))
     c.execute("UPDATE agent_update_jobs SET state='cancelled',error_code='revoked',error='Agent gesperrt',finished_at=? WHERE device_id=? AND state IN ('scheduled','waiting')", (int(clock()), device_id))
+    certlife.revoke_all(c, device_id, "revoked")  # auch pending und retiring
     return c.execute("UPDATE agents SET status='revoked' WHERE device_id=?", (device_id,)).rowcount
 
 
@@ -505,6 +511,7 @@ def forget(c, device_id):
     c.execute("DELETE FROM agent_update_jobs WHERE device_id=?", (device_id,))
     c.execute("DELETE FROM device_hostkeys WHERE device_id=?", (device_id,))
     c.execute("DELETE FROM enrollment_tokens WHERE device_id=?", (device_id,))
+    certlife.forget(c, device_id)
     c.execute("DELETE FROM agents WHERE device_id=?", (device_id,))
     c.execute("DELETE FROM internet_lock_states WHERE device_id=?", (device_id,))
     for table in ("onboarding_steps", "onboarding_checks", "onboarding_devices"):
@@ -521,6 +528,7 @@ def list_agents(c, admin=False):
                 "last_seen_at": row["last_seen_at"], "report": json.loads(row["report"] or "{}"),
                 "channel": row["device_id"] in CHANNEL_DEVICES}
         item["features"] = json.loads(row["features"] or "{}")
+        item["certificate"] = certlife.status(c, row["device_id"], now, supports=CERT_CAPABILITY in item["capabilities"])
         if admin:
             item["certificate_fingerprint"] = row["certificate_fingerprint"]
             item["duplicate_suspected"] = bool(row["duplicate_at"])
@@ -585,7 +593,13 @@ def is_current(device_id, generation):
 
 def is_active(connect, print_):
     with connect() as c:
-        return c.execute(ACTIVE_SQL, (print_,)).fetchone() is not None
+        return certlife.check(c, print_)[0] is not None
+
+
+def channel_state(connect, print_):
+    """Für den Kanal: 'active', 'retiring' (Close 4409) oder 'revoked' (Close 4403)."""
+    with connect() as c:
+        return certlife.state_of(c, print_)
 
 
 def apply_ack(connect, device_id, ids):
@@ -779,6 +793,7 @@ def sweep(c):
         if started <= now - RUNNING_TIMEOUT:
             c.execute("UPDATE agent_jobs SET status='unknown',error_code='unknown',error='Kein eindeutiges Ergebnis',finished_at=? "
                       "WHERE id=? AND status='running'", (now, row["id"]))
+    c.execute("UPDATE agent_jobs SET params='{}' WHERE action='abgabe-abschluss' AND status NOT IN ('pending','delivered','running') AND params<>'{}'")
     rows = c.execute("SELECT j.id,j.result,a.last_seen_at FROM agent_jobs j JOIN agents a ON a.device_id=j.device_id "
                      "WHERE j.status='success' AND j.action IN ('reboot','shutdown') AND j.finished_at>?",
                      (now - COMPLETION_WINDOW,)).fetchall()
@@ -1014,10 +1029,26 @@ def note_address(c, device_id, peer, previous_seen, now):
 
 
 REFUSED = 403, {"error": "Zertifikat ist nicht (mehr) zugelassen"}
-ACTIVE_SQL = "SELECT device_id FROM agents WHERE certificate_fingerprint=? AND status='active'"
+SUPERSEDED = 409, {"error": "Zertifikat wurde durch ein neueres abgelöst"}
 
 
-def heartbeat_begin(connect, print_, data, peer=None):
+def refusal(status):
+    return SUPERSEDED if status == 409 else REFUSED
+
+
+def device_for(c, print_, purpose="agent", peer_not_after=None):
+    """Geräte-ID zum Fingerabdruck der TLS-Verbindung oder None; einzige Prüfstelle (certlife.authenticate)."""
+    return certlife.check(c, print_, purpose, peer_not_after)[0]
+
+
+def peer_not_after(tls):
+    try:
+        return certlife.not_after_of(tls.getpeercert())
+    except (AttributeError, ValueError, OSError):
+        return None
+
+
+def heartbeat_begin(connect, print_, data, peer=None, peer_not_after=None):
     """Erster Teil jeder Meldung: prüfen und speichern. (Antwort, Geräte-ID): Antwort ist bei abgelehnter Meldung gesetzt, sonst None."""
     if not isinstance(data, dict) or data.get("protocol") != PROTOCOL:
         return (400, {"error": "Protokollversion nicht unterstützt"}), None
@@ -1025,10 +1056,10 @@ def heartbeat_begin(connect, print_, data, peer=None):
     if not valid_report(data):
         return (400, {"error": "Meldung ungültig"}), None
     with connect() as c:
-        row = c.execute(ACTIVE_SQL, (print_,)).fetchone()
-        if not row:
-            return REFUSED, None
-        device_id, internet, result = row["device_id"], data.get("internet"), data.get("result")
+        device_id, status = certlife.check(c, print_, "agent", peer_not_after)
+        if device_id is None:
+            return refusal(status), None
+        internet, result = data.get("internet"), data.get("result")
         stored = c.execute("SELECT last_seen_at,version,capabilities,report FROM agents WHERE device_id=?", (device_id,)).fetchone()
         previous = stored[0]
         report = clean_report(data.get("report"))
@@ -1075,8 +1106,9 @@ def heartbeat_begin(connect, print_, data, peer=None):
 def heartbeat_poll(connect, print_, data, device_id, first, deadline):
     """Ein Durchlauf der Auftragsprüfung. (Antwort, first): Antwort None heißt weiter warten (bis die Frist endet)."""
     with connect() as c:  # eine Verbindung je Durchlauf
-        if not c.execute(ACTIVE_SQL, (print_,)).fetchone():
-            return REFUSED, first
+        found, status = certlife.check(c, print_)
+        if found is None:
+            return refusal(status), first
         if not is_current(device_id, data.get("_generation")):
             # Abgelöst durch eine jüngere Meldung desselben Geräts: nichts zustellen, sofort beenden.
             return (200, {"protocol": PROTOCOL, "interval": INTERVAL, "commands": [], "live": [], "superseded": True}), first
@@ -1106,9 +1138,9 @@ def settle(connect, response, alive):
     return response
 
 
-def heartbeat(connect, print_, data, authenticated=lambda: None, peer=None, alive=lambda: True):
+def heartbeat(connect, print_, data, authenticated=lambda: None, peer=None, alive=lambda: True, peer_not_after=None):
     """(HTTP-Status, Antwort). Hält die Anfrage bis zu "wait" Sekunden offen, solange kein Auftrag vorliegt."""
-    early, device_id = heartbeat_begin(connect, print_, data, peer)
+    early, device_id = heartbeat_begin(connect, print_, data, peer, peer_not_after)
     if early:
         return early
     authenticated()
@@ -1123,6 +1155,64 @@ def heartbeat(connect, print_, data, authenticated=lambda: None, peer=None, aliv
         wake.wait(max(0.0, min(deadline - time.monotonic(), POLL_FALLBACK)))
 
 
+def csr_key_id(data_dir, names, csr):
+    """SHA-256 über den öffentlichen Schlüssel (DER) des Antrags; nur EC P-256 (wie sign_client). ValueError bei ungültigem Antrag."""
+    if not isinstance(csr, str) or len(csr) > 4000 or not csr.startswith("-----BEGIN CERTIFICATE REQUEST-----"):
+        raise ValueError("Zertifikatsantrag ungültig")
+    with tempfile.TemporaryDirectory(dir=ensure_pki(data_dir, names)) as work:
+        request = Path(work) / "r.csr"
+        request.write_text(csr)
+        try:
+            openssl("req", "-in", str(request), "-noout", "-verify")
+            der = openssl("pkey", "-pubin", "-outform", "DER", data=openssl("req", "-in", str(request), "-noout", "-pubkey"))
+        except RuntimeError:
+            raise ValueError("Zertifikatsantrag ungültig")
+    if not der.startswith(P256):
+        raise ValueError("Zertifikatsantrag ungültig (erwartet EC P-256)")
+    return hashlib.sha256(der).hexdigest()
+
+
+def renew(connect, data_dir, names, print_, data, peer_after=None):
+    """POST /v1/renew (mTLS mit aktivem Zertifikat): (Status, Antwort). 200, 400, 403, 409 (not_due/superseded), 429."""
+    if not isinstance(data, dict) or data.get("protocol") != PROTOCOL:
+        return 400, {"error": "Protokollversion nicht unterstützt"}
+    csr = data.get("csr")
+    try:
+        with connect() as c:
+            device_id = certlife.authenticate(c, print_, "renew", peer_after)
+            c.commit()
+            try:
+                key_id = csr_key_id(data_dir, names, csr)
+            except ValueError as error:
+                return 400, {"error": str(error)}
+
+            def sign(request):
+                with ENROLL_SIGNING:
+                    return sign_client(data_dir, names, request)
+            result = certlife.begin_renewal(c, device_id, print_, csr, key_id, sign, (ensure_pki(data_dir, names) / "ca.crt").read_text(),
+                                       window=certlife.RENEW_WINDOW)
+    except certlife.Refused as refused:
+        return refused.status, {"error": refused.message, "code": refused.code}
+    return 200, {"protocol": PROTOCOL, "renewal_id": result["renewal_id"], "certificate": result["certificate"], "ca": result["ca"],
+                 "not_after": result["not_after"]}
+
+
+def renew_confirm(connect, print_, data, peer_after=None):
+    """POST /v1/renew/confirm über eine NEUE TLS-Verbindung mit dem pending-Zertifikat. 200 (auch bei Wiederholung), 400, 403."""
+    if not isinstance(data, dict) or data.get("protocol") != PROTOCOL:
+        return 400, {"error": "Protokollversion nicht unterstützt"}
+    try:
+        with connect() as c:
+            certlife.authenticate(c, print_, "confirm", peer_after)
+            c.commit()
+            done = certlife.confirm_renewal(c, print_, data.get("renewal_id"), data.get("previous_fingerprint"))
+    except certlife.Refused as refused:
+        return refused.status, {"error": refused.message, "code": refused.code}
+    if done["changed"]:
+        notify([done["device_id"]])  # der Kanal des alten Zertifikats schließt (4409)
+    return 200, {"protocol": PROTOCOL, "ok": True, "not_after": done["not_after"]}
+
+
 # Bilder, die Agenten auf Auftrag hochgeladen haben: Auftrag -> (Gerät, Bytes, Format, Zeit). Nur im Speicher, kurz, begrenzt.
 SHOTS, SHOTS_LOCK = {}, threading.Lock()
 SHOT_MAX, SHOT_KEEP, SHOT_TTL = 2 * 1024 * 1024, 64, 120
@@ -1135,8 +1225,9 @@ def store_shot(connect, print_, job, raw, content_type):
     if not fmt or not raw or len(raw) > SHOT_MAX or not raw.startswith(SHOT_MAGIC[fmt]):
         return False
     with connect() as c:
-        row = c.execute("SELECT j.device_id FROM agent_jobs j JOIN agents a ON a.device_id=j.device_id WHERE j.id=? AND j.action='screenshot' "
-                        "AND j.status IN ('delivered','running') AND a.certificate_fingerprint=? AND a.status='active'", (job, print_)).fetchone()
+        device_id = device_for(c, print_)
+        row = device_id is not None and c.execute("SELECT 1 FROM agent_jobs WHERE id=? AND device_id=? AND action='screenshot' "
+                                                  "AND status IN ('delivered','running')", (job, device_id)).fetchone()
     if not row:
         return False
     now = time.monotonic()
@@ -1145,7 +1236,7 @@ def store_shot(connect, print_, job, raw, content_type):
             del SHOTS[key]
         while len(SHOTS) >= SHOT_KEEP:
             del SHOTS[min(SHOTS, key=lambda k: SHOTS[k][3])]
-        SHOTS[job] = (row["device_id"], raw, fmt, now)
+        SHOTS[job] = (device_id, raw, fmt, now)
     return True
 
 
@@ -1193,8 +1284,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.answer(413, {"error": "Bild zu groß"})
             print_ = fingerprint(self.connection.getpeercert(binary_form=True))
             with self.server.connect_db() as c:  # erst berechtigen, dann lesen
-                allowed = c.execute("SELECT 1 FROM agent_jobs j JOIN agents a ON a.device_id=j.device_id WHERE j.id=? AND j.action='screenshot' AND j.status IN ('delivered','running') "
-                                    "AND a.certificate_fingerprint=? AND a.status='active'", (shot.group(1), print_)).fetchone()
+                device_id = device_for(c, print_)
+                allowed = device_id is not None and c.execute("SELECT 1 FROM agent_jobs WHERE id=? AND device_id=? AND action='screenshot' "
+                                                              "AND status IN ('delivered','running')", (shot.group(1), device_id)).fetchone()
             if not allowed:
                 return self.answer(403, {"ok": False})
             raw = self.rfile.read(length)
@@ -1203,6 +1295,12 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(200 if ok else 403, {"ok": ok})
         try:
             length = int(self.headers.get("Content-Length", ""))
+            if self.path in ("/v1/renew", "/v1/renew/confirm") and 0 < length <= MAX_BODY:
+                data = json.loads(self.rfile.read(length))
+                print_ = fingerprint(self.connection.getpeercert(binary_form=True))
+                if self.path == "/v1/renew":
+                    return self.answer(*renew(self.server.connect_db, self.server.data_dir, self.server.names, print_, data, peer_not_after(self.connection)))
+                return self.answer(*renew_confirm(self.server.connect_db, print_, data, peer_not_after(self.connection)))
             if self.path == "/v1/setup-report" and 0 < length <= MAX_BODY:
                 data = json.loads(self.rfile.read(length))
                 return self.answer(*onboarding.store_report(self.server.connect_db, fingerprint(self.connection.getpeercert(binary_form=True)), data))
@@ -1213,28 +1311,28 @@ class Handler(BaseHTTPRequestHandler):
             return self.answer(400, {"error": "Meldung ungültig"})
         print_ = fingerprint(self.connection.getpeercert(binary_form=True))
         # Die Frist gilt bis zur geprüften Meldung, nicht für das anschließende Warten auf Aufträge.
-        self.answer(*heartbeat(self.server.connect_db, print_, data, self.timer.cancel, self.client_address[0], self.peer_open))
+        self.answer(*heartbeat(self.server.connect_db, print_, data, self.timer.cancel, self.client_address[0], self.peer_open, peer_not_after(self.connection)))
 
     def do_GET(self):
         """Update-Paket für genau den Agenten, dem ein Auftrag für diese Version zugestellt wurde (mTLS, Port 8444); /v1/setup-extras für Reparaturen."""
         if self.path == "/v1/setup-extras":
             print_ = fingerprint(self.connection.getpeercert(binary_form=True))
             with self.server.connect_db() as c:
-                row = c.execute("SELECT device_id FROM agents WHERE certificate_fingerprint=? AND status='active'", (print_,)).fetchone()
-            if not row or not EXTRAS_HOOK:
+                device_id = device_for(c, print_)
+            if device_id is None or not EXTRAS_HOOK:
                 return self.answer(403, {"error": "Zertifikat ist nicht (mehr) zugelassen"})
-            return self.answer(200, EXTRAS_HOOK(row["device_id"]))
+            return self.answer(200, EXTRAS_HOOK(device_id))
         match = re.fullmatch(r"/v1/update/([0-9.]{5,20})/(manifest\.json|manifest\.sig|package\.tar\.gz)", self.path)
         if not match:
             return self.answer(404, {"error": "Nicht gefunden"})
         print_ = fingerprint(self.connection.getpeercert(binary_form=True))
         version, name = match.groups()
         with self.server.connect_db() as c:
-            row = c.execute("SELECT device_id FROM agents WHERE certificate_fingerprint=? AND status='active'", (print_,)).fetchone()
-            if not row:
+            device_id = device_for(c, print_)
+            if device_id is None:
                 return self.answer(403, {"error": "Zertifikat ist nicht (mehr) zugelassen"})
             job = c.execute("SELECT 1 FROM agent_update_jobs WHERE device_id=? AND kind='update' AND target_version=? AND delivered_at IS NOT NULL "
-                            "AND state IN ('downloading','verifying')", (row["device_id"], version)).fetchone()
+                            "AND state IN ('downloading','verifying')", (device_id, version)).fetchone()
             path = agent_update.package_file(c, version, name) if job else None
         if not path:
             return self.answer(404, {"error": "Nicht gefunden"})
@@ -1263,6 +1361,7 @@ class Server(ThreadingHTTPServer):
 
     def __init__(self, address, context, connect_db, limits=None):
         self.context, self.connect_db = context, connect_db
+        self.data_dir, self.names = (limits or {}).get("data_dir"), (limits or {}).get("server_names", [])
         # Hinter NAT teilen sich alle Clients eine Adresse: per_address dann in agent.json erhöhen (docs/HARDWARE_REQUIREMENTS.md).
         self.max_connections = (limits or {}).get("max_connections", MAX_CONNECTIONS)
         self.per_address = (limits or {}).get("per_address", PER_ADDRESS)
@@ -1314,7 +1413,7 @@ def make_server(settings, data_dir, connect_db):
     context.verify_mode = ssl.CERT_REQUIRED
     context.load_cert_chain(directory / "server.crt", directory / "server.key")
     context.load_verify_locations(directory / "ca.crt")
-    return Server((settings["bind"], settings["port"]), context, connect_db, settings)
+    return Server((settings["bind"], settings["port"]), context, connect_db, {**settings, "data_dir": data_dir})
 
 
 def start(data_dir, connect_db):

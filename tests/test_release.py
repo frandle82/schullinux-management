@@ -6,7 +6,29 @@ class ReleaseTest(unittest.TestCase):
  def test_release_layout(self):
   for f in ('VERSION','app.py','manage.py','static/index.html','scripts/install.sh','scripts/update.sh','systemd/schullinux.service','nginx/schullinux.conf','TESTING.md','CHANGELOG.md'):
    self.assertTrue((ROOT/f).is_file(),f)
-  self.assertEqual((ROOT/'VERSION').read_text().strip(),'0.16.0')
+  self.assertEqual((ROOT/'VERSION').read_text().strip(),'0.17.0')
+ def test_candidate_identity_is_consistent(self):
+  """C17-001: VERSION, Anwendung, README, Changelog und Installationspaket nennen dieselbe Version; Prüfsumme des Pakets stimmt."""
+  import hashlib,re
+  version=(ROOT/'VERSION').read_text().strip()
+  self.assertRegex(version,r'^\d+\.\d+\.\d+$')
+  self.assertIn(f'VERSION="{version}";',(ROOT/'app.py').read_text())
+  self.assertIn(f'Version **{version}**',(ROOT/'README.md').read_text())
+  self.assertRegex((ROOT/'CHANGELOG.md').read_text().split('## v',1)[1],'^'+re.escape(version)+r'\b')
+  deb=ROOT/'agent-packages'/'client'/f'schullinux-client_{version}_all.deb'
+  self.assertTrue(deb.is_file(),deb.name)
+  digest,name=(deb.parent/(deb.name+'.sha256')).read_text().split()
+  self.assertEqual(name,deb.name); self.assertEqual(digest,hashlib.sha256(deb.read_bytes()).hexdigest())
+  self.assertTrue((deb.parent/(deb.name+'.sig')).is_file())
+  self.assertEqual(subprocess.run([sys.executable,str(ROOT/'tools/agentpkg.py'),'debcheck'],capture_output=True).returncode,0)  # Aufbau, Signatur und Übereinstimmung mit client/
+ def test_runtime_lock_file_is_not_a_source_artifact(self):
+  """C17-004: .transfer.lock entsteht zur Laufzeit im Datenverzeichnis und gehört weder ins Repository noch in die Installationsdateiliste."""
+  self.assertIn('.transfer.lock',(ROOT/'.gitignore').read_text().split())
+  self.assertFalse((ROOT/'.transfer.lock').exists())
+  self.assertNotIn('.transfer.lock',(ROOT/'scripts/lib-files.sh').read_text())
+  if (ROOT/'.git').exists():
+   tracked=subprocess.run(['git','ls-files','--','.transfer.lock'],cwd=ROOT,capture_output=True,text=True).stdout.strip()
+   self.assertEqual(tracked,'')
  def test_transfer_client_keeps_authorized_key_readable(self):
   client=(ROOT/'client/install-transfer-client.sh').read_text()
   self.assertIn('AuthorizedKeysFile /etc/ssh/authorized_keys/slmc-transfer',client)
@@ -18,7 +40,7 @@ class ReleaseTest(unittest.TestCase):
    self.assertIn(text,ui)
  def test_install_has_safety_measures(self):
   install=(ROOT/'scripts/install.sh').read_text(); update=(ROOT/'scripts/update.sh').read_text(); launcher=(ROOT/'scripts/schullinux-update').read_text()
-  self.assertIn('Debian',install); self.assertIn('schullinux.service',install); self.assertIn('Nginx wird nur um die Zeile X-Real-IP ergänzt',update); self.assertIn('restore()',update); self.assertIn('/var/lib/schullinux',update)
+  self.assertIn('Debian',install); self.assertIn('schullinux.service',install); self.assertIn('Nginx wird nur ergänzt: Zeile X-Real-IP',update); self.assertIn('restore()',update); self.assertIn('/var/lib/schullinux',update)
   self.assertIn('-rc\\.[1-9][0-9]*',launcher)
   self.assertIn('Ungültiges Anwendungsverzeichnis',update)
  def test_non_root_service_and_tls(self):

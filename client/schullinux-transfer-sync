@@ -41,6 +41,13 @@ STATE_NAME = "state.json"
 WORK = "Arbeitsdateien"
 MANIFEST = ".manifest.json"
 MANIFEST_VERSION = 1
+# Abschluss-ID (Konzept 0.17.0, 8.6): Der Root-Helfer des Agenten schreibt eine 128-Bit-Kennung nach LOCK_DIR/closure. Das Manifest
+# nennt davon nur den SHA-256 (Hex über die ASCII-Bytes der 32 Hexzeichen), nie die Kennung selbst. Der Agent erkennt diese Version
+# an der Zeile CLOSURE_PROTOCOL.
+CLOSURE_PROTOCOL = 1
+CLOSURE_FILE, CLOSURE_RESULT = "closure", "closure.result"
+CLOSURE_RE = re.compile(r"[0-9a-f]{32}")
+CLOSURE_OWNER = 0  # Eigentümer von Verzeichnis und Datei (root)
 
 
 def warn(message):
@@ -471,7 +478,7 @@ def distribute_entries(a, u, w, state, teacher, student):
 
 # --- Abgaben und Manifest ---------------------------------------------------------------------
 
-def submit(src, dst, student, transfer, state):
+def submit(src, dst, student, transfer, state, closure=None, outcome=None):
     """~/Abgabe nach abgabe/ kopieren und .manifest.json schreiben (auch bei Fehlern: dann complete=false)."""
     with as_user(transfer):
         b = directory(dst)
@@ -483,7 +490,7 @@ def submit(src, dst, student, transfer, state):
                 a = directory(src)
         except OSError as error:
             warn(f"{src} -> {dst}: {error.strerror}")
-            return write_manifest_safely(b, transfer, state, report, False)
+            return write_manifest_safely(b, transfer, state, report, False, closure, outcome)
         try:
             ok = copy_entries(a, b, src, student, transfer, MAX_ABGABE_FILES, MAX_ABGABE_TOTAL, state, report)
         except OSError as error:
@@ -491,14 +498,17 @@ def submit(src, dst, student, transfer, state):
             report["complete"], ok = False, False
         finally:
             os.close(a)
-        return write_manifest_safely(b, transfer, state, report, ok) and ok
+        return write_manifest_safely(b, transfer, state, report, ok, closure, outcome) and ok
     finally:
         os.close(b)
 
 
-def write_manifest_safely(b, writer, state, report, ok):
+def write_manifest_safely(b, writer, state, report, ok, closure=None, outcome=None):
     try:
-        write_manifest(b, writer, state, report["complete"] and ok)
+        complete = report["complete"] and ok
+        digest = write_manifest(b, writer, state, complete, closure)
+        if outcome is not None:
+            outcome.update({"manifest_sha256": digest, "complete": bool(complete)})
         return ok
     except OSError as error:
         warn(f"{MANIFEST} nicht geschrieben: {error.strerror}")
@@ -585,8 +595,22 @@ def copy_entries(a, b, src, reader, writer, max_files, max_total, state, report)
     return ok
 
 
-def write_manifest(b, writer, state, complete):
-    """Dateien im Abholordner mit Größe und SHA-256 als abgabe/.manifest.json (Temp-Datei, dann rename)."""
+def existing_manifest(b):
+    """Bytes des vorhandenen Manifests (höchstens 1 MiB, kein Link) oder None."""
+    try:
+        handle = os.open(MANIFEST, os.O_RDONLY | os.O_NOFOLLOW, dir_fd=b)
+    except OSError:
+        return None
+    with os.fdopen(handle, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            return None
+        data = stream.read(1024 * 1024 + 1)
+    return data if len(data) <= 1024 * 1024 else None
+
+
+def write_manifest(b, writer, state, complete, closure=None):
+    """Dateien im Abholordner mit Größe und SHA-256 als abgabe/.manifest.json (Temp-Datei, dann rename).
+    Mit Abschluss-ID steht "closure" (SHA-256 der ID) im Manifest; Version bleibt 1. Gibt den SHA-256 der Manifest-Bytes zurück."""
     cache = state.setdefault("abgabe", {})
     files = []
     with as_user(writer):
@@ -614,8 +638,19 @@ def write_manifest(b, writer, state, complete):
                 complete = False
         cache.clear()
         cache.update(seen)
-        payload = json.dumps({"version": MANIFEST_VERSION, "written_at": int(time.time()), "complete": bool(complete),
-                              "files": files}, separators=(",", ":")).encode()
+        document = {"version": MANIFEST_VERSION, "written_at": int(time.time()), "complete": bool(complete), "files": files}
+        if closure:
+            document["closure"] = hashlib.sha256(closure.encode()).hexdigest()
+            # Mit Abschluss-ID bleibt ein inhaltlich gleiches Manifest unverändert: der dem Server gemeldete Hash gilt weiter, auch wenn
+            # der Minutentakt inzwischen erneut lief. Ohne ID wird wie bisher jedes Mal neu geschrieben (written_at).
+            old = existing_manifest(b)
+            try:
+                previous = json.loads(old) if old else None
+            except ValueError:
+                previous = None
+            if isinstance(previous, dict) and {**previous, "written_at": 0} == {**document, "written_at": 0}:
+                return hashlib.sha256(old).hexdigest()
+        payload = json.dumps(document, separators=(",", ":")).encode()
         tmp = ".manifest-" + secrets.token_hex(8)
         handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o640, dir_fd=b)
         try:
@@ -628,6 +663,7 @@ def write_manifest(b, writer, state, complete):
         finally:
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(tmp, dir_fd=b)
+    return hashlib.sha256(payload).hexdigest()
 
 
 def present(fd, wanted):
@@ -759,13 +795,13 @@ def restore_entries(a, b, folder, writer):
     return ok
 
 
-def sync(teacher_src, home, submit_dst, student, transfer):
+def sync(teacher_src, home, submit_dst, student, transfer, closure=None, outcome=None):
     """Beide Richtungen unabhängig voneinander abarbeiten."""
     state = load_state()
     ok = True
     jobs = (
         (teacher_src, home + "/Unterricht", lambda: distribute(teacher_src, home, transfer, student, state)),
-        (home + "/Abgabe", submit_dst, lambda: submit(home + "/Abgabe", submit_dst, student, transfer, state)),
+        (home + "/Abgabe", submit_dst, lambda: submit(home + "/Abgabe", submit_dst, student, transfer, state, closure, outcome)),
     )
     for src, dst, job in jobs:
         try:
@@ -778,6 +814,79 @@ def sync(teacher_src, home, submit_dst, student, transfer):
     except OSError as error:
         warn(f"Zustand nicht gespeichert: {error.strerror}")
         ok = False
+    return ok
+
+
+def read_closure():
+    """Abschluss-ID aus LOCK_DIR/closure, nur nach dem Holen der Sperre aufzurufen. Nur eine root-eigene, nicht für andere zugängliche
+    reguläre Datei mit genau 32 Hexzeichen zählt (kein Link, keine Überlänge); sonst None."""
+    try:
+        directory = os.open(LOCK_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(directory)
+        if info.st_uid != CLOSURE_OWNER or info.st_mode & 0o077:
+            return None
+        try:
+            handle = os.open(CLOSURE_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        except OSError:
+            return None
+        with os.fdopen(handle, "rb") as stream:
+            info = os.fstat(stream.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != CLOSURE_OWNER or info.st_mode & 0o077 or info.st_size > 64:
+                warn("Abschluss-ID ignoriert (Datei unzulässig)")
+                return None
+            text = stream.read(65).decode("ascii", "replace").strip()
+        if not CLOSURE_RE.fullmatch(text):
+            warn("Abschluss-ID ignoriert (Format)")
+            return None
+        return text
+    finally:
+        os.close(directory)
+
+
+def write_closure_result(closure, outcome):
+    """Ergebnis für den Root-Helfer (0600, atomar): nur Hash der ID, Hash des Manifests, Vollständigkeit. Ohne Manifest kein Ergebnis."""
+    directory = os.open(LOCK_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        if not outcome.get("manifest_sha256"):
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(CLOSURE_RESULT, dir_fd=directory)
+            return
+        payload = json.dumps({"closure": hashlib.sha256(closure.encode()).hexdigest(), "manifest_sha256": outcome["manifest_sha256"],
+                              "complete": bool(outcome.get("complete"))}).encode()
+        tmp = ".result-" + secrets.token_hex(8)
+        handle = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=directory)
+        try:
+            with os.fdopen(handle, "wb") as out:
+                out.write(payload)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(tmp, CLOSURE_RESULT, src_dir_fd=directory, dst_dir_fd=directory)
+        finally:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(tmp, dir_fd=directory)
+    finally:
+        os.close(directory)
+
+
+def run_sync():
+    """Ein Lauf unter der Sperre. Die ID wird nach dem Holen der Sperre gelesen; zeigt die Datei danach eine andere, folgt genau ein
+    weiterer Lauf (der Agent hat sie währenddessen ersetzt)."""
+    student, transfer = pwd.getpwnam("schueler"), pwd.getpwnam("slmc-transfer")
+    closure, outcome = read_closure(), {}
+    ok = sync(UNTERRICHT, HOME, ABGABE, student, transfer, closure, outcome)
+    latest = read_closure()
+    if latest != closure:
+        closure, outcome = latest, {}
+        ok = sync(UNTERRICHT, HOME, ABGABE, student, transfer, closure, outcome) and ok
+    if closure:
+        try:
+            write_closure_result(closure, outcome)
+        except OSError as error:
+            warn(f"Ergebnis der Abschluss-ID nicht geschrieben: {error.strerror}")
+            ok = False
     return ok
 
 
@@ -795,8 +904,7 @@ def main(argv):
             except (OSError, KeyError) as error:
                 warn(f"Zurückholen nicht möglich: {error}")
                 return 1
-        return 0 if sync(UNTERRICHT, HOME, ABGABE, pwd.getpwnam("schueler"),
-                         pwd.getpwnam("slmc-transfer")) else 1
+        return 0 if run_sync() else 1
 
 
 if __name__ == "__main__":

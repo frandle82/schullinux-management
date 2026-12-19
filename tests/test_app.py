@@ -17,7 +17,7 @@ class AppTest(unittest.TestCase):
   try: payload=json.loads(out)
   except (json.JSONDecodeError,UnicodeDecodeError): payload=out
   return result[0],dict(result[1]),payload
- def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.16.0')
+ def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.17.0')
  def test_static_mime_and_csp(self):
   status,h,_=self.call('/'); self.assertEqual(status,'200 OK'); self.assertIn("style-src 'self'",h['Content-Security-Policy'])
   status,h,_=self.call('/static/style.css'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'text/css; charset=utf-8');self.assertEqual(h['X-Content-Type-Options'],'nosniff')
@@ -101,8 +101,8 @@ class AppTest(unittest.TestCase):
   self.addCleanup(lambda:app.con().execute('DELETE FROM devices WHERE id=661').connection.commit())
   calls=[]
   row={'devices':'[661]','title':'T','id':0,'results':'{}'}
-  def boom(u,devices):raise OSError('Platte voll')
-  with patch.object(app,'collect_archive',boom),patch.object(app,'device_action',lambda u,d,a,p:calls.append(a) or []):
+  def boom(*a,**k):raise OSError('Platte voll')  # Anpassung 0.17.0: der Abschluss läuft über exams_close; Fehler in der Vorbereitung des Einsammelns
+  with patch.object(app.exams_close,'prepare',boom),patch.object(app,'device_action',lambda u,d,a,p:calls.append(a) or []):
    with self.assertRaises(OSError):app.finish_exam({'username':'admin'},{'collect':True,'lock':True},row)
   self.assertEqual(calls,['nachricht','sperren'],'Nachricht und Sperre laufen trotz Fehler beim Einsammeln')
  def test_download_supports_resuming_with_byte_ranges(self):
@@ -136,6 +136,7 @@ class AppTest(unittest.TestCase):
   original=app.sftp
   def fake_sftp(_host,commands):
    command=commands[0]
+   if command.startswith('ls -ln '): return '-rw-r--r-- 1 1 1 11 Jan 1 00:00 abgabe-test.txt\n'
    if command.startswith('ls '): return 'abgabe/abgabe-test.txt\n'
    if command.startswith('get '):
     local=Path(shlex.split(command)[2]);local.write_text('eingesammelt')
@@ -143,12 +144,20 @@ class AppTest(unittest.TestCase):
    raise AssertionError(command)
   try:
    app.sftp=fake_sftp
-   _,_,result=self.call('/api/files/collect','POST',{'device_ids':[99]},{'Cookie':h['Set-Cookie'],'X-CSRF-Token':login['csrf']})
+   _,_,result=self.call('/api/files/collect','POST',{'device_ids':[99]},{'Cookie':h['Set-Cookie'],'X-CSRF-Token':login['csrf']});result=self.finish(result)
    status,headers,data=self.call(result['download'],'GET',headers={'Cookie':h['Set-Cookie']})
    self.assertEqual(status,'200 OK');self.assertEqual(headers['Content-Type'],'application/zip')
    with zipfile.ZipFile(io.BytesIO(data)) as archive:self.assertEqual(archive.read('Test-PC-99/abgabe-test.txt'),b'eingesammelt')
   finally: app.sftp=original
   self.assertEqual((result['results'][0]['skipped'],result['results'][0]['ok']),([],True))
+ def finish(self,accepted):
+  """Die Übertragung läuft jetzt in der Warteschlange (202): warten, bis sie fertig ist, und das Ergebnis wie früher zusammenstellen."""
+  import transfers
+  self.assertTrue(transfers.wait_idle(20))
+  with app.con() as c:
+   job=dict(c.execute("SELECT * FROM transfer_jobs WHERE id=?",(accepted['id'],)).fetchone());row=c.execute("SELECT details FROM transfers WHERE id=?",(job['archive_id'],)).fetchone()
+  return {**accepted,'state':job['state'],'error_code':job['error_code'],'id':job['archive_id'] or accepted['id'],'job':accepted['id'],
+          'download':f"/api/files/collections/{job['archive_id']}.zip" if job['archive_id'] else None,'results':json.loads(row[0]) if row else []}
  def collect(self,devices,listing,get=None):
   """Einsammeln mit sftp-Attrappe; devices: {id: (Name, Host)}."""
   from unittest.mock import patch
@@ -157,12 +166,13 @@ class AppTest(unittest.TestCase):
   head=self.admin_session()
   def fake(host,commands):
    words=shlex.split(commands[0])
+   if words[:2]==['ls','-ln']:return '-rw-r--r-- 1 1 1 10 Jan 1 00:00 '+words[-1].rsplit('/',1)[-1]+'\n'
    if words[0]=='ls':return listing
    if get:get(words[1])
    Path(words[2]).write_text(words[1]);return ''
   with patch.object(app,'sftp',fake):
    status,_,result=self.call('/api/files/collect','POST',{'device_ids':list(devices)},head)
-   self.assertEqual(status,'200 OK',result)
+   self.assertEqual(status,'202 Accepted',result);result=self.finish(result)
   data=self.call(result['download'],headers=head)[2]
   with zipfile.ZipFile(io.BytesIO(data)) as z:return result['results'],{n:z.read(n).decode() for n in z.namelist()}
  def test_collect_unicode_names_and_reports_skipped(self):
@@ -202,10 +212,11 @@ class AppTest(unittest.TestCase):
   head=self.admin_session();folder=app.DATA/'collections';folder.mkdir(parents=True,exist_ok=True);old=set(folder.iterdir())
   def fake(host,commands):
    words=shlex.split(commands[0])
+   if words[:2]==['ls','-ln']:return '-rw-r--r-- 1 1 1 1 Jan 1 00:00 a.txt\n'
    if words[0]=='ls':return 'abgabe/a.txt\n'
    Path(words[2]).write_text('a');return ''
   with patch.object(app,'sftp',fake),patch.object(zipfile.ZipFile,'write',side_effect=OSError(28,'Platte voll')):
-   self.assertEqual(self.call('/api/files/collect','POST',{'device_ids':[707]},head)[0],'500 Internal Server Error')
+   accepted=self.call('/api/files/collect','POST',{'device_ids':[707]},head);self.assertEqual(accepted[0],'202 Accepted');self.assertEqual(self.finish(accepted[2])['state'],'failed')  # Auftrag scheitert, nie als Erfolg
   self.assertEqual(set(folder.iterdir()),old)
   self.assertEqual(app.con().execute("SELECT COUNT(*) FROM transfers").fetchone()[0],before)
  def test_sftp_runs_with_utf8_locale(self):
@@ -282,11 +293,12 @@ class AppTest(unittest.TestCase):
   self.assertEqual(status,'403 Forbidden')
   original=app.sftp
   def fake_sftp(_host,commands):
+   if commands[0].startswith('ls -ln '):return '-rw-r--r-- 1 1 1 1 Jan 1 00:00 test.txt\n'
    if commands[0].startswith('ls '): return 'abgabe/test.txt\n'
    Path(shlex.split(commands[0])[2]).write_text('test');return ''
   try:
    app.sftp=fake_sftp
-   _,_,result=self.call('/api/files/collect','POST',{'device_ids':[98]},{'Cookie':admin_headers['Set-Cookie'],'X-CSRF-Token':admin['csrf']})
+   _,_,result=self.call('/api/files/collect','POST',{'device_ids':[98]},{'Cookie':admin_headers['Set-Cookie'],'X-CSRF-Token':admin['csrf']});result=self.finish(result)
    _,teacher_headers,_=self.call('/api/login','POST',{'username':'lehrkraft','password':'SicheresLehrkraftPasswort!'})
    status,_,_=self.call(result['download'],'GET',headers={'Cookie':teacher_headers['Set-Cookie']})
    self.assertEqual(status,'404 Not Found')
@@ -326,6 +338,7 @@ class AppTest(unittest.TestCase):
   def fake_v(host,calls):vcalls.append((host,[(u,a,x) for u,a,x in calls]))
   def fake_t(host,local,remote='unterricht'):tcalls.append((host,Path(local).name))
   def fake_sftp(_h,commands):
+   if commands[0].startswith('ls -ln '):return '-rw-r--r-- 1 1 1 1 Jan 1 00:00 loesung.txt\n'
    if commands[0].startswith('ls '):return 'abgabe/loesung.txt\n'
    Path(shlex.split(commands[0])[2]).write_text('x');return ''
   try:
@@ -360,12 +373,12 @@ class AppTest(unittest.TestCase):
   with app.con() as c:
    c.execute("UPDATE exams SET status='ended' WHERE status='running'")
    c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(651,'Auto-1','auto1.local',1),(652,'Auto-2','auto2.local',1),(653,'Auto-3','auto3.local',1)")
-  calls=[];orig=(app.veyon_features,app.collect_archive)
+  calls=[];orig=(app.veyon_features,app.collect_from_device,app.gather_manifests,app.exams_close.SLEEP,app.exams_close.prepare)  # Anpassung 0.17.0: neuer Ablauf statt collect_archive
   def fake_v(host,c):calls.append((host,c[0][0]))
   def status(i):
    with app.con() as c:return c.execute("SELECT status FROM exams WHERE id=?",(i,)).fetchone()["status"]
   try:
-   app.veyon_features=fake_v;app.collect_archive=lambda u,devices:('f'*32,[{'id':x['id'],'name':x['name'],'ok':True,'files':[]} for x in devices])
+   app.veyon_features=fake_v;app.collect_from_device=lambda d,t:([],[],[]);app.gather_manifests=lambda devices,work,ctx:{x['id']:(None,'fehlt',[]) for x in devices};app.exams_close.SLEEP=lambda s:time.sleep(0.02)
    base={'title':'Auto','duration_minutes':5,'file_ids':[]}
    self.assertEqual(self.call('/api/exams','POST',{**base,'device_ids':[651],'auto_end':{'lock':'ja'}},head)[0],'400 Bad Request')
    auto=self.call('/api/exams','POST',{**base,'device_ids':[651],'auto_end':{'collect':True,'lock':True}},head)[2]['exam']
@@ -373,18 +386,20 @@ class AppTest(unittest.TestCase):
    calls.clear()
    app.end_due_exams(auto['ends_at']+app.EXAM_AUTO_GRACE-1);self.assertEqual(status(auto['id']),'running')
    app.end_due_exams(auto['ends_at']+app.EXAM_AUTO_LATEST+1);self.assertEqual(status(auto['id']),'running')
-   app.EXAM_ENDING.add(auto['id']);app.end_due_exams(auto['ends_at']+100);app.EXAM_ENDING.discard(auto['id']);self.assertEqual(status(auto['id']),'running')
+   with app.con() as c:c.execute("INSERT INTO exam_closures(id,exam_id,attempt,state,created_at) VALUES('open1',?,1,'collecting',1)",(auto['id'],))  # offener Abschluss statt EXAM_ENDING
+   app.end_due_exams(auto['ends_at']+100);self.assertEqual(status(auto['id']),'running')
+   with app.con() as c:c.execute("DELETE FROM exam_closures WHERE id='open1'")
    app.end_due_exams(manual['ends_at']+100)
    self.assertEqual((status(auto['id']),status(manual['id'])),('ended','running'))
    self.assertEqual({h for h,_ in calls},{'auto1.local'});self.assertIn(app.FEATURES['sperren'][0],[f for _,f in calls])
    with app.con() as c:row=c.execute("SELECT results FROM exams WHERE id=?",(auto['id'],)).fetchone()
    self.assertTrue(json.loads(row['results'])['end']['auto'])
    broken=self.call('/api/exams','POST',{**base,'device_ids':[653],'auto_end':{'collect':True}},head)[2]['exam']
-   def fail(u,devices):raise OSError('Platte voll')
-   app.collect_archive=fail;calls.clear()
+   def fail(*a,**k):raise OSError('Platte voll')
+   app.exams_close.prepare=fail;calls.clear()
    app.end_due_exams(broken['ends_at']+100);app.end_due_exams(broken['ends_at']+110)
    self.assertEqual(status(broken['id']),'running');self.assertEqual(len(calls),1)
-  finally:app.veyon_features,app.collect_archive=orig;app.EXAM_AUTO_FAILED.clear()
+  finally:app.veyon_features,app.collect_from_device,app.gather_manifests,app.exams_close.SLEEP,app.exams_close.prepare=orig
  def test_school_networks_are_private_and_admin_only(self):
   self.assertEqual(app.clean_networks(['10.1.1.26/24',' Schule.LAN. ','10.1.1.0/24','']),['10.1.1.0/24','schule.lan'])
   for bad in (['0.0.0.0/0'],['8.8.8.0/24'],['::/0'],['com'],['schule.lan'],['10.1.1.0/24','300.1.1.1'],['10.1.1.0/24','schule.de'],['10.1.1.0/24','eu.org'],['10.1.1.0/24','a'*64+'.lan'],['10.0.0.0/8']*21,'10.0.0.0/8'):
@@ -737,7 +752,7 @@ class AppTest(unittest.TestCase):
    app.veyon_features=fake;url=f'/api/exams/{exam}/end'
    first=threading.Thread(target=lambda:out.append(self.call(url,'POST',{},head)));first.start();self.assertTrue(entered.wait(5))
    self.assertEqual(self.call(url,'POST',{},head)[0],'400 Bad Request')
-   release.set();first.join(5);self.assertEqual(out[0][0],'200 OK');self.assertEqual(app.EXAM_ENDING,set())
+   release.set();first.join(5);self.assertEqual(out[0][0],'200 OK');self.assertFalse(app.exams_close.open_exists(app.con()))
   finally:release.set();app.veyon_features=old
  def test_offer_is_checked_per_view_mode(self):
   video='m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\n';data='m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:1\r\n'

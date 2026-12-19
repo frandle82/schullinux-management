@@ -1,0 +1,336 @@
+#!/usr/bin/env python3
+"""Prüfungsabschluss 0.17.0: Abschluss-ID, Sperre, Wiederholung, Bestätigung, Aufbewahrung, Neustart."""
+import hashlib, json, os, sys, time, unittest
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, str(Path(__file__).parent))
+from apiharness import ApiCase, app
+import exams_close, transfers
+
+
+def sha(b):
+    return hashlib.sha256(b).hexdigest()
+
+
+def hexid(n):
+    return f'{n:032x}'
+
+
+class ClosureCase(ApiCase):
+    def setUp(self):
+        super().setUp()
+        self.calls, self.nonces, self.files, self.mode, self.report_override = [], {}, {}, {}, {}
+        self.supported = set()
+        self.devs = [self.device(7001), self.device(7002)]
+        for d in self.devs:
+            self.files[d['id']] = {'a.txt': b'hello ' + str(d['id']).encode()}
+            self.mode[d['id']] = 'good'
+        with app.con() as c:
+            c.execute("DELETE FROM exam_closures")
+            c.execute("DELETE FROM exams WHERE id LIKE '0000%'")
+        for target, fake in (('device_action', lambda u, d, a, p: self.calls.append(a) or []), ('selected_devices', lambda ids: [d for d in self.devs if d['id'] in ids]),
+                             ('exam_supported', lambda c: set(self.supported)), ('exam_agent_jobs', self.agent_job), ('fetch_manifest_raw', lambda host, work, did: self.raw(did)),
+                             ('gather_manifests', self.legacy), ('collect_from_device', self.collect)):
+            p = patch.object(app, target, fake)
+            p.start()
+            self.addCleanup(p.stop)
+        for target, fake in (('_agent_results', self.agent_results), ('SLEEP', lambda s: time.sleep(0.01))):
+            p = patch.object(exams_close, target, fake)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def agent_job(self, username, batch, pairs):
+        self.original = {}
+        for did, params in pairs:
+            self.nonces[did] = params['closure']
+        return {did: f'job{did}' for did, _ in pairs}
+
+    def raw(self, did):
+        mode, files = self.mode[did], self.files[did]
+        m = {'version': 1, 'written_at': int(time.time()), 'complete': mode != 'incomplete', 'files': [{'name': n, 'size': len(b), 'sha256': sha(b)} for n, b in files.items()]}
+        if mode in ('good', 'incomplete', 'tamper'):
+            m['closure'] = sha(self.nonces[did].encode('ascii'))
+        elif mode == 'wrong':
+            m['closure'] = sha(b'alte-nonce')
+        data = json.dumps(m).encode()
+        self.original = getattr(self, 'original', {})
+        self.original[did] = self.original.get(did) or data
+        return data + b' ' if mode == 'tamper' else data   # Leerzeichen am Ende: gültiges JSON, aber anderer Hash als gemeldet
+
+    def agent_results(self, c, jobs, wait):
+        out = {}
+        for did, job in jobs.items():
+            self.raw(did)
+            out[job] = ('success', {'closure_ok': True, 'manifest_sha256': self.report_override.get(did, sha(self.original[did])), 'complete': self.mode[did] != 'incomplete'})
+        return out
+
+    def legacy(self, devices, work, ctx):
+        return {x['id']: (app.parse_manifest(self.raw_legacy(x['id'])), 'complete', []) for x in devices}
+
+    def raw_legacy(self, did):
+        files = self.files[did]
+        return json.dumps({'version': 1, 'written_at': int(time.time()), 'complete': True, 'files': [{'name': n, 'size': len(b), 'sha256': sha(b)} for n, b in files.items()]}).encode()
+
+    def collect(self, device, target):
+        received = []
+        for n, (name, data) in enumerate(self.files[device['id']].items()):
+            path = target / f"{device['id']}-{n}"
+            path.write_bytes(data)
+            received.append((name, path))
+        return received, [], []
+
+    def exam(self, eid='0000000000000000000000000000ee01', devices=(7001, 7002), auto=None):
+        results = {'start': {'files': [], **({'auto_end': auto} if auto else {})}}
+        with app.con() as c:
+            c.execute("DELETE FROM exams WHERE id=?", (eid,))
+            c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices,results) VALUES(?,?,?,?,?,?,?,?)", (eid, 'Klausur', 'admin', 'running', 1, 2, json.dumps(list(devices)), json.dumps(results)))
+            return c.execute("SELECT * FROM exams WHERE id=?", (eid,)).fetchone()
+
+    def end(self, row, lock=True):
+        return app.finish_exam({'username': 'admin'}, {'collect': True, 'lock': lock}, row)
+
+    def view(self, eid='0000000000000000000000000000ee01'):
+        return exams_close.view(eid)
+
+    def states(self, eid='0000000000000000000000000000ee01'):
+        return {d['device_id']: d['state'] for d in self.view(eid)['devices']}
+
+
+class ClosureFlowTest(ClosureCase):
+    def test_nonce_device_is_ok_and_legacy_device_at_most_unverified(self):
+        self.supported = {7001}
+        row = self.end(self.exam())
+        self.assertEqual(self.states(), {7001: 'ok', 7002: 'unverifiziert'})
+        v = self.view()
+        self.assertEqual((v['state'], v['attempt'], v['summary']['ok'], v['summary']['unverifiziert'], v['summary']['expected']), ('partial', 1, 1, 1, 2))
+        self.assertEqual(self.calls, ['nachricht', 'sperren'])
+        self.assertEqual(row['status'], 'ended')
+        self.assertTrue((app.DATA / 'collections' / f"{v['archive_id']}.zip").is_file())
+        with app.con() as c:
+            self.assertEqual(c.execute("SELECT kind,priority FROM transfer_jobs WHERE exam_closure_id=?", (v['id'],)).fetchone()[:], ('exam_collect', 0))
+
+    def test_only_hash_of_nonce_is_stored(self):
+        self.supported = {7001}
+        self.end(self.exam())
+        nonce = self.nonces[7001]
+        self.assertEqual(len(bytes.fromhex(nonce)), 16)
+        with app.con() as c:
+            h = c.execute("SELECT nonce_hash FROM exam_closure_devices WHERE device_id=7001").fetchone()[0]
+            dump = json.dumps([list(r) for r in c.execute("SELECT * FROM exam_closure_devices")] + [list(r) for r in c.execute("SELECT * FROM audit")] + [list(r) for r in c.execute("SELECT * FROM exam_closures")])
+        self.assertEqual(h, sha(nonce.encode('ascii')))
+        self.assertNotIn(nonce, dump)
+
+    def test_wrong_old_or_missing_closure_id_is_never_ok(self):
+        for mode in ('wrong', 'tamper', 'incomplete'):
+            with self.subTest(mode=mode):
+                self.mode[7001], self.supported = mode, {7001}
+                self.report_override.clear()
+                self.end(self.exam())
+                state = self.states()[7001]
+                self.assertNotEqual(state, 'ok')
+                self.assertEqual(state, {'wrong': 'unvollstaendig', 'tamper': 'fehler', 'incomplete': 'unvollstaendig'}[mode])
+                with app.con() as c:
+                    c.execute("DELETE FROM exam_closures WHERE exam_id='0000000000000000000000000000ee01'")
+
+    def test_manifest_without_closure_key_is_not_ok(self):
+        self.mode[7001], self.supported = 'none', {7001}
+        self.end(self.exam())
+        self.assertEqual(self.states()[7001], 'unvollstaendig', 'Manifest ohne Abschluss-ID gilt als nicht erneuert')
+
+    def test_file_checksum_mismatch_is_error(self):
+        self.supported = {7001, 7002}
+        original = self.collect
+        def corrupt(device, target):
+            received, s, f = original(device, target)
+            if device['id'] == 7001:
+                received[0][1].write_bytes(b'manipuliert')
+            return received, s, f
+        with patch.object(app, 'collect_from_device', corrupt):
+            self.end(self.exam())
+        self.assertEqual(self.states(), {7001: 'fehler', 7002: 'ok'})
+
+    def test_legacy_client_never_gets_ok(self):
+        self.supported = set()
+        self.end(self.exam())
+        self.assertEqual(set(self.states().values()), {'unverifiziert'})
+
+    def test_lock_happens_even_if_transfer_cannot_start(self):
+        with patch.object(transfers, 'submit', side_effect=OSError('kein Platz')):
+            with self.assertRaises(OSError):
+                self.end(self.exam())
+        self.assertEqual(self.calls, ['nachricht', 'sperren'])
+        self.assertEqual(self.view()['state'], 'failed')
+        with app.con() as c:
+            self.assertEqual(c.execute("SELECT status FROM exams WHERE id='0000000000000000000000000000ee01'").fetchone()[0], 'running')
+
+    def test_all_lanes_busy_fails_after_wait_with_lock_already_done(self):
+        taken = dict(transfers._USED)
+        transfers._USED['exam'] = 4
+        try:
+            with patch.object(transfers, 'EXAM_LANE_WAIT', -1), patch.object(exams_close, 'JOB_WAIT', 0.2):
+                with self.assertRaises(exams_close.ClosureFailed) as ctx:
+                    self.end(self.exam())
+        finally:
+            transfers._USED.update(taken)
+        self.assertIn('Übertragungsplatz', str(ctx.exception))
+        self.assertEqual(self.calls, ['nachricht', 'sperren'])
+        v = self.view()
+        self.assertEqual(v['state'], 'failed')
+        self.assertEqual(self.states(), {7001: 'fehler', 7002: 'fehler'})
+        with app.con() as c:
+            self.assertEqual(c.execute("SELECT status FROM exams WHERE id='0000000000000000000000000000ee01'").fetchone()[0], 'running')
+
+    def test_save_phase_waits_and_is_never_counted_as_saved(self):
+        slept = []
+        with patch.object(exams_close, 'SLEEP', lambda s: slept.append(s)):
+            app.finish_exam({'username': 'admin'}, {'collect': True, 'lock': True, 'save_seconds': 30}, self.exam())
+        self.assertIn(30, slept)
+        self.assertEqual(self.calls, ['nachricht', 'sperren'])
+        self.assertEqual(set(self.states().values()), {'unverifiziert'}, 'ohne Abschluss-ID nie ok, egal was gespeichert wurde')
+
+
+class ClosureRestartTest(ClosureCase):
+    def test_existing_closure_row_prevents_second_automatic_end(self):
+        row = self.exam(auto={'collect': True, 'lock': True})
+        with app.con() as c:
+            c.execute("INSERT INTO exam_closures(id,exam_id,attempt,state,created_at) VALUES('unk1','0000000000000000000000000000ee01',1,'unknown',1)")
+        app.end_due_exams(row['ends_at'] + 100)
+        self.assertEqual(self.calls, [])
+
+    def test_open_closure_blocks_second_end(self):
+        row = self.exam()
+        with app.con() as c:
+            c.execute("INSERT INTO exam_closures(id,exam_id,attempt,state,created_at) VALUES('open1','0000000000000000000000000000ee01',1,'messaging',1)")
+        with self.assertRaises(ValueError):
+            app.claim_exam('0000000000000000000000000000ee01')
+        with self.assertRaises(exams_close.ClosureBusy):
+            self.end(row)
+        self.assertEqual(self.calls, [])
+
+    def test_restart_marks_open_closures_unknown_without_retry(self):
+        row = self.exam()
+        with app.con() as c:
+            c.execute("INSERT INTO exam_closures(id,exam_id,attempt,state,created_at,boot_id) VALUES('o2','0000000000000000000000000000ee01',1,'collecting',1,'alt')")
+            c.execute("INSERT INTO exam_closure_devices(closure_id,seq,device_id,device_name,state) VALUES('o2',0,7001,'PC-7001','sent')")
+            self.assertEqual(exams_close.recover(c), 1)
+            c.commit()
+        v = self.view()
+        self.assertEqual((v['state'], self.states()), ('unknown', {7001: 'unknown'}))
+        self.assertEqual(self.calls, [])
+        with app.con() as c:
+            self.assertEqual(c.execute("SELECT status FROM exams WHERE id='0000000000000000000000000000ee01'").fetchone()[0], 'running')
+        app.end_due_exams(row['ends_at'] + 100)
+        self.assertEqual(self.calls, [])
+
+
+class RecollectTest(ClosureCase):
+    def test_only_selected_failed_devices_new_attempt_and_secured_never_overwritten(self):
+        self.supported = {7001}
+        self.end(self.exam())
+        first = self.view()
+        job, attempt = exams_close.recollect({'username': 'admin'}, '0000000000000000000000000000ee01', [7001, 7002])
+        self.assertEqual(attempt, 2)
+        self.assertTrue(transfers.wait_idle(20))
+        exams_close.tick()
+        v = self.view()
+        self.assertEqual(v['attempt'], 2)
+        with app.con() as c:
+            items = [r[0] for r in c.execute("SELECT device_id FROM transfer_job_items WHERE job_id=?", (job,))]
+        self.assertEqual(items, [7002], 'gesicherte Geräte (ok) werden nie erneut eingesammelt')
+        self.assertNotEqual(v['archive_id'], first['archive_id'])
+        self.assertTrue((app.DATA / 'collections' / f"{first['archive_id']}.zip").is_file(), 'altes Archiv bleibt')
+        self.assertEqual(self.states()[7001], 'ok')
+        self.assertEqual(self.calls, ['nachricht', 'sperren'], 'keine zweite Nachricht oder Sperre')
+        with self.assertRaises(ValueError):
+            exams_close.recollect({'username': 'admin'}, '0000000000000000000000000000ee01', [7001])
+
+    def test_recollect_with_abgabe_after_all_ok_is_refused(self):
+        self.supported = {7001, 7002}
+        self.end(self.exam())
+        self.assertEqual(self.view()['state'], 'done')
+        with self.assertRaises(ValueError):
+            exams_close.recollect({'username': 'admin'}, '0000000000000000000000000000ee01')
+
+
+class ConfirmationRetentionTest(ClosureCase):
+    def finished(self, supported):
+        self.supported = supported
+        self.end(self.exam())
+        v = self.view()
+        path = app.DATA / 'collections' / f"{v['archive_id']}.zip"
+        old = time.time() - 200 * 86400
+        os.utime(path, (old, old))
+        return v, path
+
+    def test_download_is_not_confirmation_and_retention_needs_confirmation(self):
+        v, path = self.finished({7001, 7002})
+        head = self.login()
+        self.assertEqual(self.call(f"/api/files/collections/{v['archive_id']}.zip", headers=head)[0], '200 OK')
+        self.assertFalse(self.view()['archive_confirmed'])
+        r = app.retention_run()
+        self.assertTrue(path.is_file())
+        self.assertEqual((r['deleted']['exams'], len(r['unsecured_overdue'])), (0, 1))
+        status, _, out = self.call('/api/exams/0000000000000000000000000000ee01/archive-confirm', 'POST', {}, head)
+        self.assertEqual(status, '200 OK')
+        self.assertEqual(out['confirmed_by'], 'admin')
+        self.assertTrue(self.view()['archive_confirmed'])
+        self.assertEqual(app.retention_run()['deleted']['exams'], 1)
+        self.assertFalse(path.exists())
+
+    def test_incomplete_or_unsecured_is_never_deleted_even_when_confirmed(self):
+        v, path = self.finished({7001})   # 7002 nur unverifiziert
+        head = self.login()
+        self.assertEqual(self.call('/api/exams/0000000000000000000000000000ee01/archive-confirm', 'POST', {}, head)[0], '200 OK')
+        r = app.retention_run()
+        self.assertTrue(path.is_file())
+        self.assertEqual(r['deleted']['exams'], 0)
+        self.assertTrue(r['unsecured_overdue'][0]['confirmed'])
+
+    def test_expiring_list_reports_unconfirmed(self):
+        v, path = self.finished({7001, 7002})
+        items = [i for i in app.retention_expiring({'role': 'administrator', 'username': 'admin'}) if i['id'] == v['archive_id']]
+        self.assertTrue(items[0]['blocked_until_downloaded'])
+        self.assertFalse(items[0]['confirmed'])
+
+
+class ClosureRoutesTest(ClosureCase):
+    def test_closure_endpoint_shape_permissions_and_csrf(self):
+        self.supported = {7001}
+        self.end(self.exam())
+        admin = self.login()
+        status, _, v = self.call('/api/exams/0000000000000000000000000000ee01/closure', headers=admin)
+        self.assertEqual(status, '200 OK')
+        for key in ('id', 'state', 'attempt', 'created_at', 'finished_at', 'archive_id', 'archive_confirmed', 'archive_confirmed_by', 'summary', 'devices'):
+            self.assertIn(key, v)
+        self.assertEqual(set(v['summary']), {'expected', 'ok', 'unvollstaendig', 'unverifiziert', 'fehler', 'fehlend'})
+        self.assertEqual({d['label'] for d in v['devices']}, {'vollständig', 'unverifiziert'})
+        self.assertEqual(set(v['devices'][0]) >= {'device_id', 'name', 'state', 'label', 'verification', 'error'}, True)
+        other = self.teacher('lehrer-fremd')
+        self.assertEqual(self.call('/api/exams/0000000000000000000000000000ee01/closure', headers=other)[0], '404 Not Found')
+        self.assertEqual(self.call('/api/exams/0000000000000000000000000000ee01/archive-confirm', 'POST', {}, other)[0], '404 Not Found')
+        self.assertEqual(self.call('/api/exams/0000000000000000000000000000ee01/closure/recollect', 'POST', {}, other)[0], '404 Not Found')
+        self.assertEqual(self.call('/api/exams/0000000000000000000000000000ee01/closure')[0], '403 Forbidden')
+        self.assertEqual(self.call('/api/exams/0000000000000000000000000000ee01/archive-confirm', 'POST', {}, {'Cookie': admin['Cookie']})[0], '403 Forbidden')
+        self.assertEqual(self.call(f"/api/exams/{'0' * 32}/closure", headers=admin)[0], '404 Not Found')
+
+    def test_recollect_route_returns_202_and_validates(self):
+        self.supported = {7001}
+        self.end(self.exam())
+        admin = self.login()
+        self.assertEqual(self.call('/api/exams/0000000000000000000000000000ee01/closure/recollect', 'POST', {'device_ids': 'x'}, admin)[0], '400 Bad Request')
+        status, _, out = self.call('/api/exams/0000000000000000000000000000ee01/closure/recollect', 'POST', {'device_ids': [7002]}, admin)
+        self.assertEqual((status, out['attempt']), ('202 Accepted', 2))
+        self.assertIn('transfer_id', out)
+        self.assertTrue(transfers.wait_idle(20))
+
+    def test_teacher_confirms_own_exam_only_when_closure_finished(self):
+        head = self.teacher('lehrer-eigen')
+        with app.con() as c:
+            c.execute("DELETE FROM exams WHERE id='0000000000000000000000000000ee09'")
+            c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices,results) VALUES('0000000000000000000000000000ee09','K','lehrer-eigen','running',1,2,'[7001]','{}')")
+            c.execute("INSERT INTO exam_closures(id,exam_id,attempt,state,created_at) VALUES('o9','0000000000000000000000000000ee09',1,'collecting',1)")
+        self.assertEqual(self.call('/api/exams/0000000000000000000000000000ee09/archive-confirm', 'POST', {}, head)[0], '409 Conflict')
+
+
+if __name__ == '__main__':
+    unittest.main()

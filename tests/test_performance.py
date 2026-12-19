@@ -197,7 +197,7 @@ class WakeLatencyTest(Base):
 class TransferTest(Base):
     def test_lanes_are_limited_and_released(self):
         held = []
-        for _ in range(app.TRANSFER_LANES):
+        for _ in range(app.TRANSFER_LANES - 1):
             lane = app.transfer_lane('upload')
             lane.__enter__()
             held.append(lane)
@@ -211,7 +211,7 @@ class TransferTest(Base):
             lane.__exit__(None, None, None)
 
     def test_upload_answers_429_when_all_lanes_are_busy_but_other_actions_work(self):
-        with patch.object(app, 'TRANSFER_SLOTS', threading.BoundedSemaphore(0)):
+        with patch.dict(app.transfers._USED, {'normal': 3, 'exam': 1}):
             status, headers, out = self.call('/api/files/upload', 'POST', None, self.admin, {'CONTENT_LENGTH': '3', 'wsgi.input': io.BytesIO(b'abc'), 'HTTP_X_FILENAME': 'a.txt'})
             self.assertTrue(status.startswith('429'))
             self.assertEqual(headers['Retry-After'], '5')
@@ -263,7 +263,7 @@ class TransferTest(Base):
     def test_a_waiting_lane_gets_a_slot_once_one_is_released(self):
         """Prüfungsende: Einsammeln wartet auf einen Übertragungsplatz, statt mit 429 verloren zu gehen."""
         held = []
-        for _ in range(app.TRANSFER_LANES):
+        for _ in range(app.TRANSFER_LANES - 1):
             lane = app.transfer_lane('upload')
             lane.__enter__()
             held.append(lane)
@@ -280,17 +280,21 @@ class TransferTest(Base):
             lane.__exit__(None, None, None)
 
     def test_exam_end_waits_for_a_lane_but_other_requests_do_not(self):
-        seen = []
-        with patch.object(app, 'collect_archive', lambda user, devices: seen.append(getattr(app.LANE_WAIT, 'seconds', 0)) or ('j' * 32, [])), \
+        # Anpassung 0.17.0: der Prüfungsabschluss ist ein P0-Auftrag (kind exam_collect) statt eines synchronen Platzes mit LANE_WAIT.
+        with patch.object(app, 'collect_from_device', lambda d, t: ([], [], [])), \
+                patch.object(app, 'gather_manifests', lambda devices, work, ctx: {x['id']: (None, 'fehlt', []) for x in devices}), \
                 patch.object(app, 'selected_devices', lambda ids: [{'id': 1, 'name': 'A', 'host': 'a'}]), \
-                patch.object(app, 'device_action', lambda *a, **k: []):
+                patch.object(app, 'device_action', lambda *a, **k: []), patch.object(app.exams_close, 'SLEEP', lambda s: time.sleep(0.02)):
             with app.con() as c:
+                c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(1,'A','a',1)")
                 c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices) VALUES('e1','T','admin','running',1,2,'[1]')")
                 row = c.execute("SELECT * FROM exams WHERE id='e1'").fetchone()
             app.finish_exam({'username': 'admin'}, {'collect': True}, row)
-        self.assertEqual(seen, [app.EXAM_LANE_WAIT])
+        with app.con() as c:
+            job = c.execute("SELECT kind,priority FROM transfer_jobs WHERE exam_closure_id IS NOT NULL ORDER BY created_at DESC LIMIT 1").fetchone()
+        self.assertEqual((job['kind'], job['priority']), ('exam_collect', 0))
         self.assertEqual(getattr(app.LANE_WAIT, 'seconds', 0), 0, 'die Wartezeit gilt nur für den Prüfungsabschluss')
-        held = [app.transfer_lane('upload') for _ in range(app.TRANSFER_LANES)]
+        held = [app.transfer_lane('upload') for _ in range(app.TRANSFER_LANES - 1)]
         for lane in held:
             lane.__enter__()
         with self.assertRaises(app.Busy):  # gewöhnliche Anfrage: sofort abgewiesen

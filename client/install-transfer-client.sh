@@ -34,9 +34,15 @@ install -d -m 750 -o slmc-transfer -g slmc-transfer /srv/schullinux-transfer/unt
 install -d -m 700 /run/schullinux-transfer
 exec 9>/run/schullinux-transfer/lock
 flock -x 9
+# Reste einer früheren Abschluss-ID (Prüfungsabschluss) gehören nicht in die neue Installation.
+rm -f /run/schullinux-transfer/closure /run/schullinux-transfer/closure.result
 ! pgrep -u schueler >/dev/null || { echo "Schüler vor Installation abmelden"; exit 1; }
 # Bestehende Ordner und Dateien bleiben unverändert; Arbeitsdateien kommt neu hinzu. Der Abgleich schützt
 # Unterricht danach selbst (0555) und legt Schülerkopien nur an, wo noch keine Datei liegt (idempotent).
+for d in Unterricht Abgabe Arbeitsdateien; do
+  # Schülerkontrollierte Symlinks nie folgen (sonst chmod/chown auf Ziele außerhalb des Profils)
+  [[ ! -L /home/schueler/$d ]] || rm -f "/home/schueler/$d"
+done
 install -d -m 755 /home/schueler/Unterricht /home/schueler/Abgabe
 install -d -m 700 /home/schueler/Arbeitsdateien
 chown -h schueler:schueler /home/schueler/Unterricht /home/schueler/Abgabe /home/schueler/Arbeitsdateien
@@ -54,6 +60,15 @@ chown slmc-transfer:slmc-transfer /etc/ssh/authorized_keys/slmc-transfer
 chmod 600 /etc/ssh/authorized_keys/slmc-transfer
 install -d -m 755 /usr/local/libexec
 install -m 750 -o root -g root "$here/schullinux-transfer-sync" /usr/local/libexec/schullinux-transfer-sync
+# Fähigkeit "exam-close/1" (Abschluss-ID, docs/KONZEPT_0.17.0 Abschnitt 8.6): Der Agent meldet sie nur, wenn diese root-eigene Datei
+# existiert; sie wird erst nach der Installation einer Synchronisation mit dem Kennzeichen CLOSURE_PROTOCOL = 1 angelegt.
+if grep -q '^CLOSURE_PROTOCOL = 1$' /usr/local/libexec/schullinux-transfer-sync; then
+ rm -f /etc/schullinux-transfer-closure
+ (umask 022; printf 'exam-close/1\n' >/etc/schullinux-transfer-closure)
+ chown root:root /etc/schullinux-transfer-closure
+else
+ rm -f /etc/schullinux-transfer-closure
+fi
 cat >/etc/systemd/system/schullinux-transfer-sync.service <<'EOF'
 [Unit]
 # Viele schnelle Auslösungen durch den Abgabeordner dürfen den Dienst nicht sperren.

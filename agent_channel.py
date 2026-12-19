@@ -278,7 +278,7 @@ class Channel:
         early, device_id = await server.write(core.heartbeat_begin, server.connect_db, self.print_, data, self.address)
         if early:
             await self.send({"t": "answer", "body": early[1], "status": early[0], "re": seq})
-            await self.close(CLOSE_REVOKED if early[0] == 403 else CLOSE_PROTOCOL)
+            await self.close(CLOSE_REVOKED if early[0] == 403 else CLOSE_SUPERSEDED if early[0] == 409 else CLOSE_PROTOCOL)
             return False
         if device_id != self.device_id:  # das Zertifikat gehört nicht mehr zu diesem Gerät (neu registriert)
             await self.close(CLOSE_REVOKED)
@@ -296,8 +296,9 @@ class Channel:
         server = self.server
         if self.data is None:
             # Noch keine Meldung: nur das Zertifikat prüfen, damit ein Widerruf auch einen stillen Kanal beendet.
-            if not await server.run(core.is_active, server.connect_db, self.print_):
-                await self.close(CLOSE_REVOKED)
+            state = await server.run(core.channel_state, server.connect_db, self.print_)
+            if state != "active":
+                await self.close(CLOSE_SUPERSEDED if state == "retiring" else CLOSE_REVOKED)  # 4409 abgelöst, 4403 widerrufen
                 return False
             return True
         response, self.first = await server.run(core.heartbeat_poll, server.connect_db, self.print_, self.data, self.device_id, self.first,
@@ -307,8 +308,8 @@ class Channel:
         return await self.deliver(response)  # (Antwort ohne "re": ungefragte Zustellung)
 
     async def deliver(self, response, seq=None):
-        if response[0] == 403:
-            await self.close(CLOSE_REVOKED)
+        if response[0] in (403, 409):
+            await self.close(CLOSE_REVOKED if response[0] == 403 else CLOSE_SUPERSEDED)
             return False
         if response[0] == 200 and response[1].get("superseded"):
             await self.close(CLOSE_SUPERSEDED)  # eine andere Verbindung derselben Identität ist jünger

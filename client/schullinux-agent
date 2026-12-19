@@ -6,11 +6,11 @@ Aufträge und Rückmeldungen: docs/AGENT_JOBS.md. Der Agent setzt keine weitere 
   enroll --server https://SERVER:8443 (--server-cert DATEI | --fingerprint SHA256)   (Registrierungscode auf stdin)
   run                                                        (Dienst)
 """
-import argparse, base64, collections, hashlib, hmac, http.client, importlib.machinery, importlib.util, json, math, os, pwd, re, select, socket, ssl, struct, subprocess, sys, threading, time, unicodedata
+import argparse, base64, collections, contextlib, hashlib, hmac, http.client, importlib.machinery, importlib.util, json, math, os, pwd, random, re, select, shutil, socket, ssl, stat, struct, subprocess, sys, threading, time, unicodedata
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION, PROTOCOL = "0.8.0", 1
+VERSION, PROTOCOL = "0.9.0", 1
 # Der Sitzungs-Agent darf zum Aushandeln etwa 12 s brauchen; der Server wartet 17 s (LIVE_WAIT).
 START_TIMEOUT = 15
 SESSION_SOCKET = os.getenv("SCHULLINUX_SESSION_SOCKET", "/run/schullinux-agent/session.sock")
@@ -48,6 +48,21 @@ ID_PATTERN, APP_PATTERN, USER_PATTERN = (re.compile(p) for p in (r"[A-Za-z0-9_-]
 BIDI = set("\u061c\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 SEEN = collections.OrderedDict()  # zuletzt gesehene Auftrags-IDs (Schutz vor doppelter Ausführung)
 WAITING = {}  # Auftrag -> Zeitpunkt: Nachricht mit Bestätigung, auf Klick wartend
+# Zustellung nach dem Start (Praxisabnahme 0.16.0, Szenario 7): Der Server stellt Aktionen erst zu, wenn die Fähigkeit gemeldet ist.
+# Sie steht aber erst nach dem ersten Abgleich mit dem Sitzungs-Agenten fest; das war bis zu zwei volle Pausen später.
+STARTUP_WINDOW, STARTUP_PAUSE = 300, 5  # Sekunden: so lange gilt die kurze Pause nach Anmeldung der Schülersitzung; deren Obergrenze
+AGENT_STARTUP_WINDOW, AGENT_STARTUP_PAUSE = 15, 1  # Nach einem Dienststart kann der Sitzungs-Agent seinen Socket erst später verbinden. Bis dahin nicht einen vollen 25-s-Takt warten.
+RECAP_LIMIT, RECAP_PERIOD = 6, 60  # höchstens so viele sofortige Folgemeldungen je Zeitraum (Schutz vor flatternden Fähigkeiten)
+REPORTED = None  # Fähigkeiten der jüngsten Meldung dieses Umlaufs
+RECAPS = collections.deque()  # Zeitpunkte sofortiger Folgemeldungen
+FAST = {"until": 0.0, "present": False}  # Ende des Startfensters; war eine Schülersitzung beim letzten Umlauf da?
+AGENT_STARTUP_UNTIL = 0.0  # monotonic: nur nach Dienststart, begrenzt deshalb die zusätzlichen Meldungen auch ohne erkannte Schülersitzung
+# Neue Aufträge und Fähigkeiten der Version 0.9.0; der alte Server kennt nur Fähigkeiten ohne Schrägstrich (valid_report).
+EXAM_CLOSE, CERT_RENEW = "exam-close/1", "cert-renew/1"
+CLOSURE_CAPS_FILE = Path(os.getenv("SCHULLINUX_TRANSFER_CAPS", "/etc/schullinux-transfer-closure"))  # nur der Transfer-Installer (root) legt sie an
+CLOSURE_ID = re.compile(r"[0-9a-f]{32}")
+HEX64 = re.compile(r"[0-9a-f]{64}")
+SLASH_BLOCK = 0.0  # bis dahin (monotonic) werden Fähigkeiten mit Schrägstrich nicht gemeldet (der Server hat die Meldung abgelehnt)
 
 
 def fingerprint(der):
@@ -379,6 +394,7 @@ def enroll(server, server_cert, token, expected=None):
     write("enrollment.json", json.dumps({k: answer.get(k) for k in ("device_id", "device_name", "features", "ssh", "school_networks", "server_version")}))
     os.replace(key, STATE / "client.key")
     request.unlink()
+    discard_pending(keep_state=False)  # Reste einer früheren Erneuerung gehören zum alten Zertifikat
     return answer["device_id"]
 
 
@@ -534,8 +550,35 @@ def may_control():
     return CONTROL_FILE.is_file() and bool(LINK) and LINK.control
 
 
+TRUSTED_UID = 0  # Eigentümer der Kennzeichnungsdatei des Transfer-Installers
+
+
+def exam_close_supported():
+    """Prüfungsabschluss mit Abschluss-ID (Konzept 0.17.0, 8.6) nur, wenn der Root-Helfer da ist und der Transfer-Installer die
+    neue Synchronisation eingerichtet hat. Kennzeichen: root-eigene Datei, nicht von anderen beschreibbar, kein Link."""
+    if not os.path.exists(HELPER):
+        return False
+    try:
+        info = os.lstat(CLOSURE_CAPS_FILE)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != TRUSTED_UID or info.st_mode & 0o022 or info.st_size > 64:
+            return False
+        return CLOSURE_CAPS_FILE.read_text().strip() == EXAM_CLOSE
+    except (OSError, ValueError):
+        return False
+
+
+def cert_renew_supported():
+    """Erneuerung braucht ein Zertifikat zum Erneuern und openssl für Schlüssel und Antrag."""
+    return (STATE / "client.crt").is_file() and shutil.which("openssl") is not None
+
+
 def capabilities():
     """Die Internetsperre nur melden, wenn Helfer und Filter (mit Schulnetz) eingerichtet sind."""
+    able = base_capabilities()
+    return able + [c for c, supported in ((EXAM_CLOSE, exam_close_supported), (CERT_RENEW, cert_renew_supported)) if supported()]
+
+
+def base_capabilities():
     able = ["heartbeat", "internet-lock"] if INTERNET_CONF.is_file() and os.path.exists(HELPER) else ["heartbeat"]
     # Leistungsaktionen setzen nur den Helfer voraus, nicht die Schülersitzung.
     power = list(POWER_ACTIONS) if os.path.exists(HELPER) else []
@@ -671,6 +714,11 @@ def clean_params(action, raw):
         return {"app": app}
     if action == "open-url":
         return {"url": clean_url(raw.get("url"))}
+    if action == "abgabe-abschluss":
+        closure = raw.get("closure")
+        if not isinstance(closure, str) or not CLOSURE_ID.fullmatch(closure):
+            raise ValueError("closure ungültig")
+        return {"closure": closure}
     if action == "screenshot":
         width, fmt = raw.get("width"), raw.get("format")
         if type(width) is not int or not 160 <= width <= 1920 or fmt not in ("jpeg", "png"):
@@ -728,7 +776,7 @@ def upload(path, raw, content_type):
     settings = json.loads((STATE / "agent.json").read_text())
     context = ssl.create_default_context(cafile=str(STATE / "ca.crt"))
     context.minimum_version = ssl.TLSVersion.TLSv1_3
-    context.load_cert_chain(STATE / "client.crt", STATE / "client.key")
+    load_pair(context)
     target = urlsplit(settings["agent_url"])
     connection = http.client.HTTPSConnection(target.hostname, target.port or 443, context=context, timeout=30)
     try:
@@ -766,7 +814,7 @@ def job(command, received=None):
     job_id = command.get("id")
     if not isinstance(job_id, str) or not ID_PATTERN.fullmatch(job_id):
         return outcome(str(job_id)[:64], False, "Auftrags-ID ungültig", "invalid", False)
-    known = isinstance(action, str) and (action in SESSION_OPS or action in ("user-info", "screenshot") or action in POWER_ACTIONS)
+    known = isinstance(action, str) and (action in SESSION_OPS or action in ("user-info", "screenshot", "abgabe-abschluss") or action in POWER_ACTIONS)
     if not known:
         return outcome(job_id, False, "Aktion nicht erlaubt", "unsupported", False)
     if not remember(job_id):
@@ -784,6 +832,8 @@ def job(command, received=None):
         if not os.path.exists(HELPER):
             return outcome(job_id, False, "Aktion nicht verfügbar", "unsupported", False)
         return job_answer(job_id, helper({"action": action}))
+    if action == "abgabe-abschluss":
+        return close_submission(job_id, params["closure"])
     if not (LINK and LINK.connected()):
         return outcome(job_id, False, "Keine Schülersitzung angemeldet", "no-session", False)
     if SESSION_NEEDS[action] not in LINK.caps:  # ein älterer Sitzungs-Agent bestätigt die Fähigkeit nie
@@ -802,6 +852,21 @@ def job(command, received=None):
     if action == "message" and params["confirm"] and result["ok"] and result.get("running"):
         WAITING[job_id] = time.monotonic()
     return result
+
+
+def close_submission(job_id, closure):
+    """Abschluss-ID (Konzept 0.17.0, 8.6): Der Root-Helfer schreibt die ID, lässt die Synchronisation laufen und nennt das Ergebnis.
+    Der Agent läuft ohne Root-Rechte und sieht weder den Abholordner noch die Dateien; gemeldet werden nur Hash und Zustand."""
+    if EXAM_CLOSE not in capabilities():
+        return outcome(job_id, False, "Aktion nicht verfügbar", "unsupported", False)
+    answer = helper({"action": "abgabe-abschluss", "closure": closure})
+    data = answer.get("data") if isinstance(answer.get("data"), dict) else {}
+    if answer.get("ok") is True:
+        digest = data.get("manifest_sha256")
+        if type(data.get("closure_ok")) is bool and type(data.get("complete")) is bool and isinstance(digest, str) and HEX64.fullmatch(digest):
+            return outcome(job_id, True, data={"closure_ok": data["closure_ok"], "manifest_sha256": digest, "complete": data["complete"]})
+        return outcome(job_id, False, "Antwort des Helfers ungültig", "failed")
+    return job_answer(job_id, {k: v for k, v in answer.items() if k != "data"})  # nie Daten eines fehlgeschlagenen Helfers weitergeben
 
 
 def load_updater():
@@ -854,7 +919,7 @@ def run_update(command, received):
         settings = json.loads((STATE / "agent.json").read_text())
         context = ssl.create_default_context(cafile=str(STATE / "ca.crt"))
         context.minimum_version = ssl.TLSVersion.TLSv1_3
-        context.load_cert_chain(STATE / "client.crt", STATE / "client.key")
+        load_pair(context)
         stage = STATE / "update" / job
         stage.parent.mkdir(mode=0o700, exist_ok=True)
         for old in stage.parent.iterdir():  # Reste früherer Versuche
@@ -923,24 +988,332 @@ def start_restore(command):
         set_update(state="failed", error=str(answer.get("error", "Wiederherstellung nicht möglich"))[:200], code="failed")
 
 
-def beat(result=None, wait=0):
-    settings = json.loads((STATE / "agent.json").read_text())
+# --- Zertifikatserneuerung (Konzept 0.17.0, Abschnitt 8.5) -------------------------------------------------------------
+# Der private Schlüssel entsteht lokal (client.key.new, 0600) und verlässt den Client nie; zum Server geht nur der Antrag (CSR).
+# Dateien im Zustandsverzeichnis: client.crt/client.key (aktiv), client.key.new/client.crt.new (wartet auf Bestätigung),
+# renew.json (Zeitpunkte und Erneuerungs-ID; enthält kein Schlüsselmaterial).
+CERT, KEY, CERT_NEW, KEY_NEW, RENEW_FILE = "client.crt", "client.key", "client.crt.new", "client.key.new", "renew.json"
+RENEW_DAYS, RENEW_SPREAD, RENEW_PAUSE, CONFIRM_RETRY = 60, 12 * 3600, 86400, 300
+PAIR_LOCK = threading.RLock()  # Austausch und Laden des Paars (auch der Update-Thread lädt es)
+RENEW = {"next_check": 0.0, "logged": None, "status": "ok"}
+CERT_CACHE = {}  # (mtime_ns, size) -> (notBefore, notAfter); ohne Unterprozess bei jeder Meldung
+PEM_CERT = re.compile(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", re.S)
+
+
+def log_once(message):
+    if RENEW["logged"] != message:
+        RENEW["logged"] = message
+        print(message, file=sys.stderr, flush=True)
+
+
+def fsync_dir():
+    descriptor = os.open(STATE, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def write_durable(name, data, mode=0o600):
+    """Temporäre Datei (kein Link wird verfolgt), fsync, atomar umbenennen, Verzeichnis sichern."""
+    temporary = STATE / (name + ".tmp")
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(temporary)
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            handle.write(data if isinstance(data, bytes) else data.encode())
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, STATE / name)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+    fsync_dir()
+
+
+def pair_matches(certificate, key):
+    """Gehört der Schlüssel zum Zertifikat? (Laden schlägt sonst fehl.)"""
+    try:
+        ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_cert_chain(certificate, key)
+        return True
+    except (ssl.SSLError, OSError):
+        return False
+
+
+def finish_swap():
+    """Heilt einen Austausch, der mitten im Umbenennen endete: neuer Schlüssel aktiv, Zertifikat noch das alte. Gibt an, ob das Paar danach passt."""
+    with PAIR_LOCK:
+        if pair_matches(STATE / CERT, STATE / KEY):
+            return True
+        if (STATE / CERT_NEW).exists() and pair_matches(STATE / CERT_NEW, STATE / KEY):
+            os.replace(STATE / CERT_NEW, STATE / CERT)
+            fsync_dir()
+            discard_pending(keep_state=False)
+            return True
+        return False
+
+
+def load_pair(context):
+    """Das aktive Paar laden; ein Absturz mitten im Austausch wird dabei geheilt."""
+    with PAIR_LOCK:
+        try:
+            context.load_cert_chain(STATE / CERT, STATE / KEY)
+        except ssl.SSLError:
+            if not finish_swap():
+                raise
+            context.load_cert_chain(STATE / CERT, STATE / KEY)
+
+
+def commit_swap():
+    """Reihenfolge: erst der Schlüssel, dann das Zertifikat. Ein Absturz dazwischen lässt Schlüssel und neues Zertifikat (.new) zurück;
+    load_pair/finish_swap vollenden den Austausch beim nächsten Laden. Davor und danach passt das aktive Paar."""
+    with PAIR_LOCK:
+        os.replace(STATE / KEY_NEW, STATE / KEY)
+        fsync_dir()
+        os.replace(STATE / CERT_NEW, STATE / CERT)
+        fsync_dir()
+
+
+def discard_pending(keep_state=True):
+    """Wartendes Paar verwerfen; das aktive bleibt unberührt."""
+    for name in (CERT_NEW, KEY_NEW, CERT_NEW + ".tmp", KEY_NEW + ".tmp"):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(STATE / name)
+    if not keep_state:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(STATE / RENEW_FILE)
+
+
+def load_renewal():
+    try:
+        raw = json.loads((STATE / RENEW_FILE).read_text()) if (STATE / RENEW_FILE).stat().st_size < 4096 else {}
+    except (OSError, ValueError):
+        raw = {}
+    raw = raw if isinstance(raw, dict) else {}
+    state = {k: raw[k] for k in ("due_at", "retry_at") if type(raw.get(k)) in (int, float)}
+    if isinstance(raw.get("renewal_id"), str) and ID_PATTERN.fullmatch(raw["renewal_id"]):
+        state["renewal_id"] = raw["renewal_id"]
+    if isinstance(raw.get("previous"), str) and HEX64.fullmatch(raw["previous"]):
+        state["previous"] = raw["previous"]
+    return state
+
+
+def save_renewal(state):
+    write_durable(RENEW_FILE, json.dumps(state))
+
+
+def cert_fingerprint(path):
+    match = PEM_CERT.search(Path(path).read_text())
+    if not match:
+        raise ValueError("Keine Zertifikatsdatei im PEM-Format")
+    return fingerprint(ssl.PEM_cert_to_DER_cert(match.group(0)))
+
+
+def cert_times(path):
+    """(notBefore, notAfter) als Epochensekunden oder None; openssl liest, die Werte werden gemerkt."""
+    info = os.stat(path)
+    key = (str(path), info.st_mtime_ns, info.st_size)
+    if key not in CERT_CACHE:
+        done = subprocess.run(["openssl", "x509", "-noout", "-startdate", "-enddate", "-in", str(path)], capture_output=True, text=True, timeout=30)
+        values = dict(line.split("=", 1) for line in done.stdout.splitlines() if "=" in line)
+        try:
+            CERT_CACHE[key] = (ssl.cert_time_to_seconds(values["notBefore"]), ssl.cert_time_to_seconds(values["notAfter"])) if done.returncode == 0 else None
+        except (KeyError, ValueError):
+            CERT_CACHE[key] = None
+        if len(CERT_CACHE) > 8:
+            CERT_CACHE.pop(next(iter(CERT_CACHE)))
+    return CERT_CACHE[key]
+
+
+def cert_report():
+    """Restlaufzeit und Zustand für die Meldung. Nie Schlüsselmaterial, nie der Zertifikatsinhalt."""
+    try:
+        times = cert_times(STATE / CERT)
+    except OSError:
+        return None
+    if not times:
+        return None
+    now = time.time()
+    state = RENEW["status"]
+    if now >= times[1]:
+        state = "expired"
+    elif state == "expired":
+        state = "ok"
+    return {"not_after": int(times[1]), "days_left": int((times[1] - now) // 86400), "state": state}
+
+
+def renewal_context(certificate, key):
     context = ssl.create_default_context(cafile=str(STATE / "ca.crt"))
     context.minimum_version = ssl.TLSVersion.TLSv1_3
-    context.load_cert_chain(STATE / "client.crt", STATE / "client.key")
-    able, internet = capabilities(), None
-    if "internet-lock" in able:
-        answer = helper({"action": "internet-status"})
-        if answer.get("ok") is True:
-            internet = {"blocked": answer.get("blocked") is True, "filter_running": answer.get("filter_running") is True}
-    body = {"protocol": PROTOCOL, "version": VERSION, "capabilities": able, "internet": internet,
-            "result": result, "wait": wait, "streams": STREAMS, "report": status_report()}
-    events = LINK.pending_events() if LINK else []
-    if events:
-        body["events"] = events
-    progress = update_report()
-    if progress:
-        body["update"] = progress
+    context.load_cert_chain(certificate, key)
+    return context
+
+
+def make_key():
+    """Neuer EC-P-256-Schlüssel in client.key.new: Datei vorab mit 0600 und ohne Link-Folgen angelegt, dann von openssl befüllt, fsync."""
+    path = STATE / KEY_NEW
+    with contextlib.suppress(FileNotFoundError):
+        os.unlink(path)  # ein untergeschobener Link wird entfernt, nie beschrieben
+    os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+    subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout", "-out", str(path)], check=True, stdout=subprocess.DEVNULL, timeout=30)
+    os.chmod(path, 0o600)
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+    fsync_dir()
+
+
+def make_csr():
+    done = subprocess.run(["openssl", "req", "-new", "-key", str(STATE / KEY_NEW), "-subj", "/CN=" + socket.gethostname()[:60]],
+                          check=True, capture_output=True, text=True, timeout=30)
+    return done.stdout
+
+
+def accept_certificate(answer, previous):
+    """Prüft das ausgestellte Zertifikat (passt zum neuen Schlüssel, von der CA, später ablaufend, anderer Fingerabdruck) und legt es atomar ab."""
+    pem = answer.get("certificate")
+    match = PEM_CERT.search(pem) if isinstance(pem, str) and len(pem) < 16384 else None
+    renewal_id = answer.get("renewal_id")
+    if not match or not (isinstance(renewal_id, str) and ID_PATTERN.fullmatch(renewal_id)):
+        raise ValueError("Antwort auf die Erneuerung ungültig")
+    certificate = match.group(0) + "\n"
+    check = STATE / "client.crt.check"
+    write_durable(check.name, certificate)
+    try:
+        times, current = cert_times(check), cert_times(STATE / CERT)
+        verified = subprocess.run(["openssl", "verify", "-CAfile", str(STATE / "ca.crt"), str(check)], capture_output=True, timeout=30).returncode == 0
+        if not (times and verified and pair_matches(check, STATE / KEY_NEW) and times[1] > time.time() and (not current or times[1] > current[1])
+                and fingerprint(ssl.PEM_cert_to_DER_cert(match.group(0))) != previous):
+            raise ValueError("Das ausgestellte Zertifikat passt nicht zum Antrag")
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(check)
+    return renewal_id, certificate
+
+
+def request_renewal(settings, state):
+    """Antrag stellen (mTLS mit dem aktiven Paar); bei 200 Zertifikat ablegen und sofort bestätigen."""
+    try:
+        stored = stat.S_ISREG(os.lstat(STATE / KEY_NEW).st_mode)  # ein Link zählt nicht
+    except OSError:
+        stored = False
+    if not stored:
+        make_key()  # nach einem Absturz wird ein vorhandener Schlüssel weiterverwendet: gleicher öffentlicher Schlüssel, gleicher Antrag beim Server
+    context = renewal_context(STATE / CERT, STATE / KEY)
+    try:
+        csr = make_csr()
+    except subprocess.CalledProcessError:
+        discard_pending()  # unbrauchbarer Schlüssel: beim nächsten Versuch neu erzeugen
+        raise
+    status, answer = post(settings["agent_url"], "/v1/renew", {"protocol": PROTOCOL, "csr": csr}, context)
+    if status == 200:
+        previous = cert_fingerprint(STATE / CERT)
+        try:
+            renewal_id, certificate = accept_certificate(answer, previous)
+        except ValueError:
+            discard_pending()
+            save_renewal({**state, "retry_at": time.time() + 3600})  # kein Dauerfeuer bei fehlerhafter Antwort
+            raise
+        save_renewal({**state, "renewal_id": renewal_id, "previous": previous, "retry_at": 0})  # erst das Protokoll, dann das Zertifikat
+        write_durable(CERT_NEW, certificate)
+        RENEW["status"] = "confirming"
+        return confirm_renewal(settings, load_renewal())
+    discard_pending()
+    # 404 alter Server, 409 nicht fällig, 429 zu oft, 403 nicht zugelassen: still 24 Stunden Pause, kein Fehlerzustand.
+    state["retry_at"] = time.time() + (RENEW_PAUSE if status in (404, 409, 429, 403) else 3600)
+    save_renewal(state)
+    if status not in (404, 409, 429, 403):
+        raise ValueError(f"Erneuerung: HTTP {status}")
+
+
+def confirm_renewal(settings, state):
+    """Gegenbeweis: neue TLS-Verbindung mit dem neuen Paar, dann Bestätigung; bei 200 Austausch, bei 403 wird das neue Paar verworfen."""
+    if not (state.get("renewal_id") and state.get("previous")):
+        discard_pending(keep_state=False)  # ohne Protokoll nicht bestätigbar: neu beantragen
+        return
+    try:
+        context = renewal_context(STATE / CERT_NEW, STATE / KEY_NEW)
+    except (ssl.SSLError, OSError):
+        discard_pending()  # beschädigtes neues Paar: das alte gilt weiter
+        save_renewal({"retry_at": time.time() + RENEW_PAUSE, "due_at": state.get("due_at", 0)})
+        raise ValueError("Neues Zertifikatspaar unbrauchbar, verworfen")
+    status, _ = post(settings["agent_url"], "/v1/renew/confirm", {"protocol": PROTOCOL, "renewal_id": state["renewal_id"], "previous_fingerprint": state["previous"]}, context)
+    if status == 200:
+        commit_swap()
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(STATE / RENEW_FILE)
+        close_channel()  # der alte Kanal wird vom Server mit 4409 beendet; der neue entsteht mit dem neuen Paar
+        RENEW["status"] = "ok"
+        log_once("Zertifikat erneuert")
+    elif status in (403, 404):
+        discard_pending()
+        save_renewal({"retry_at": time.time() + RENEW_PAUSE, "due_at": state.get("due_at", 0)})
+        RENEW["status"] = "due"
+    else:
+        save_renewal({**state, "retry_at": time.time() + CONFIRM_RETRY})
+        raise ValueError(f"Bestätigung: HTTP {status}")
+
+
+def renewal_step():
+    if not (STATE / CERT).is_file() or not (STATE / "agent.json").is_file():
+        return
+    if not pair_matches(STATE / CERT, STATE / KEY) and not finish_swap():
+        return
+    settings = json.loads((STATE / "agent.json").read_text())
+    state, now = load_renewal(), time.time()
+    if (STATE / CERT_NEW).exists():  # Wiederanlauf: ein wartendes Paar wird zuerst bestätigt
+        RENEW["status"] = "confirming"
+        if now >= state.get("retry_at", 0):
+            confirm_renewal(settings, state)
+        return
+    times = cert_times(STATE / CERT)
+    if not times:
+        return
+    if now < times[0] - 300:
+        RENEW["status"] = "clock"  # Uhr geht falsch: nie auf Verdacht erneuern
+        return
+    if now >= times[1]:
+        # Ein abgelaufenes Zertifikat versucht nie eine Selbsterneuerung; nur ein neuer Registrierungscode des Administrators hilft.
+        RENEW["status"] = "expired"
+        log_once("Das Clientzertifikat ist abgelaufen. Eine neue Registrierung mit einem Registrierungscode des Administrators ist nötig.")
+        return
+    if times[1] - now > RENEW_DAYS * 86400:
+        RENEW["status"] = "ok"
+        if (STATE / KEY_NEW).exists() or state:
+            discard_pending(keep_state=False)  # Reste einer früheren Erneuerung
+        return
+    RENEW["status"] = "due"
+    if now < state.get("retry_at", 0):
+        return
+    if "due_at" not in state:
+        state["due_at"] = now + random.uniform(0, RENEW_SPREAD)  # Streuung: ein ganzer Raum meldet sich nicht gleichzeitig
+        save_renewal(state)
+    if now >= state["due_at"]:
+        request_renewal(settings, state)
+
+
+def renewal_tick():
+    """Höchstens einmal je Minute; jeder Fehler bleibt hier (er darf Meldungen und Aufträge nie aufhalten)."""
+    if time.monotonic() < RENEW["next_check"]:
+        return
+    RENEW["next_check"] = time.monotonic() + 60
+    try:
+        renewal_step()
+    except (OSError, ValueError, KeyError, ssl.SSLError, subprocess.SubprocessError, http.client.HTTPException) as error:
+        log_once(f"Zertifikatserneuerung: {error}")
+
+
+def wire_capabilities(able):
+    """Fähigkeiten mit Schrägstrich ("cert-renew/1") kennt der Server vor 0.17.0 nicht und lehnt die ganze Meldung ab;
+    nach einer solchen Ablehnung werden sie eine Stunde lang weggelassen."""
+    return [c for c in able if "/" not in c] if time.monotonic() < SLASH_BLOCK else able
+
+
+def send_beat(settings, context, body):
     answer = channel_beat(settings, context, body)
     if answer is None:
         status, answer = post(settings["agent_url"], "/v1/heartbeat", body, context)
@@ -948,6 +1321,41 @@ def beat(result=None, wait=0):
             raise ValueError(answer.get("error") or f"HTTP {status}")
     elif CHANNEL is not None:
         CHANNEL.acknowledge(answer.get("commands") or [])  # Empfangsbestätigung vor der Ausführung
+    return answer
+
+
+def beat(result=None, wait=0):
+    global REPORTED, SLASH_BLOCK
+    settings = json.loads((STATE / "agent.json").read_text())
+    context = ssl.create_default_context(cafile=str(STATE / "ca.crt"))
+    context.minimum_version = ssl.TLSVersion.TLSv1_3
+    load_pair(context)
+    able, internet = capabilities(), None
+    if "internet-lock" in able:
+        answer = helper({"action": "internet-status"})
+        if answer.get("ok") is True:
+            internet = {"blocked": answer.get("blocked") is True, "filter_running": answer.get("filter_running") is True}
+    REPORTED = able
+    body = {"protocol": PROTOCOL, "version": VERSION, "capabilities": wire_capabilities(able), "internet": internet,
+            "result": result, "wait": wait, "streams": STREAMS, "report": status_report()}
+    certificate = cert_report()
+    if certificate and CERT_RENEW in able:
+        body["cert"] = certificate  # nur Laufzeit und Zustand, nie Schlüsselmaterial
+    events = LINK.pending_events() if LINK else []
+    if events:
+        body["events"] = events
+    progress = update_report()
+    if progress:
+        body["update"] = progress
+    try:
+        answer = send_beat(settings, context, body)
+    except ValueError as error:
+        if str(error) != "Meldung ungültig" or not any("/" in c for c in body["capabilities"]):
+            raise
+        SLASH_BLOCK = time.monotonic() + 3600  # älterer Server: einmal ohne die neuen Fähigkeiten wiederholen (0.8.0-Verhalten)
+        body["capabilities"] = wire_capabilities(able)
+        body.pop("cert", None)
+        answer = send_beat(settings, context, body)
     write_health()
     if events:
         LINK.delivered(len(events))  # erst nach der Annahme: ein Fehlversuch behält sie für den nächsten
@@ -957,17 +1365,62 @@ def beat(result=None, wait=0):
     return answer
 
 
+def student_session():
+    """Läuft eine Schülersitzung? (Das Laufzeitverzeichnis des Kontos gibt es nur während der Anmeldung.)"""
+    try:
+        return os.path.isdir(f"/run/user/{pwd.getpwnam(STUDENT).pw_uid}")
+    except KeyError:
+        return False
+
+
+def session_pending():
+    """Die Schülersitzung läuft, der Sitzungs-Agent hat sich aber noch nicht vollständig gemeldet, und das Startfenster ist offen."""
+    present, now = student_session(), time.monotonic()
+    if present and not FAST["present"]:
+        FAST["until"] = now + STARTUP_WINDOW  # Sitzung neu erschienen (oder Agent frisch gestartet)
+    FAST["present"] = present
+    return bool(LINK) and present and now < FAST["until"] and not (LINK.connected() and LINK.caps)
+
+
+def quick_pause(pause, reported):
+    """Verkürzt die Pause nach dem Start: geänderte Fähigkeiten sofort melden (begrenzt), sonst höchstens STARTUP_PAUSE
+    Sekunden (mit Streuung gegen gleichzeitigen Massenstart), solange der Sitzungs-Agent noch fehlt oder nichts bestätigt hat.
+    Der Abgleich mit dem Sitzungs-Agenten wird dadurch nicht vorgezogen."""
+    now = time.monotonic()
+    while RECAPS and now - RECAPS[0] > RECAP_PERIOD:
+        RECAPS.popleft()
+    if reported is not None and capabilities() != reported and len(RECAPS) < RECAP_LIMIT:
+        RECAPS.append(now)
+        return 0
+    # Der Sitzungs-Agent verbindet sich nach einem Neustart des Systemdienstes
+    # asynchron mit dem neu angelegten Unix-Socket. Ohne diese kurze Startphase
+    # würde ein Auftrag wie „Nachricht“ bis zum regulären Kanalintervall (25 s)
+    # warten, wenn die Schülersitzung gerade nicht über /run/user erkennbar ist.
+    # Die Phase ist zeitlich eng und endet sofort, sobald sich die Fähigkeiten
+    # geändert haben (oben); sie kann keine Aufträge doppelt zustellen.
+    if LINK and now < AGENT_STARTUP_UNTIL and not LINK.connected():
+        return min(pause, AGENT_STARTUP_PAUSE)
+    if session_pending():
+        return min(pause, random.uniform(1, STARTUP_PAUSE))
+    return pause
+
+
 def step(result, wait=25):
     """Ein Umlauf: melden, Auftrag ausführen. Gibt (Rückmeldung für den nächsten Umlauf, Pause) zurück."""
-    global STREAMS
+    global STREAMS, REPORTED
     if "steuern" in MODES.values():
         wait = min(wait, 5)  # Der Sitzungs-Agent beendet die Steuerung nach 35 s ohne Abgleich.
     for job_id in [j for j, started in WAITING.items() if time.monotonic() - started > ACK_WAIT]:
         del WAITING[job_id]
     if WAITING:
         wait = min(wait, 3)  # Ein Klick auf "Gelesen" soll nicht bis zu 25 s auf die Meldung warten.
+    if session_pending():
+        wait = min(wait, 3)  # Startphase: eine offene Langabfrage würde die nach dem Abgleich geänderten Fähigkeiten aufhalten.
+    renewal_tick()
+    REPORTED = None
     answer = beat(result, wait)
     received = time.monotonic()
+    reported = REPORTED if REPORTED is not None else (capabilities() if LINK else None)
     if LINK:
         live = [str(x) for x in answer.get("live") or []]
         for session in list(MODES):
@@ -992,11 +1445,12 @@ def step(result, wait=25):
     pause = min(max(int(answer.get("interval", 30)), 1), 300)
     if CHANNEL is not None:
         pause = min(pause, wait)  # über den Kanal gibt es keine Langabfrage: die Meldung folgt im selben Takt (25 s; 5 s bei Steuerung, 3 s bei Klick-Wartezeit)
-    return None, pause
+    return None, quick_pause(pause, reported)
 
 
 def run():
-    global LINK, STREAMS
+    global LINK, STREAMS, AGENT_STARTUP_UNTIL
+    AGENT_STARTUP_UNTIL = time.monotonic() + AGENT_STARTUP_WINDOW
     try:
         LINK = SessionLink(SESSION_SOCKET)
     except OSError as error:

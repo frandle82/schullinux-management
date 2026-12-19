@@ -11,7 +11,7 @@ export PYTHONDONTWRITEBYTECODE=1
 fail(){ echo "FEHLER: $*" >&2; exit 1; }
 
 # Bei "bash -n a b" wird nur a geprüft; deshalb einzeln.
-for f in scripts/install.sh scripts/update.sh scripts/lib-files.sh tests/test_install.sh; do bash -n "$f" || fail "Syntax $f"; done
+for f in scripts/install.sh scripts/update.sh scripts/lib-files.sh tests/test_install.sh tests/test_update.sh tests/test_nginx_uploads.sh deployment/server/nginx-uploads.sh; do bash -n "$f" || fail "Syntax $f"; done
 
 # Pfade eines Testlaufs unterhalb von $1.
 paths(){ APP="$1/opt/schullinux"; DATA="$1/var/lib/schullinux"; ETC="$1/etc/schullinux"; UNIT="$1/etc/systemd/system/schullinux.service"; LAUNCHER="$1/usr/local/sbin/schullinux-update"; AVAIL="$1/etc/nginx/sites-available/schullinux"; ENABLED="$1/etc/nginx/sites-enabled/schullinux"; BACKUP="$1/backups"; }
@@ -30,7 +30,7 @@ for d, dirs, files in os.walk(base):
 PY
 }
 # Release-Kopie ohne Git, Dokumentation und Caches.
-stage_release(){ mkdir -p "$1"; tar --exclude=__pycache__ -cf - VERSION app.py manage.py agent_server.py agent_update.py onboarding.py static client deployment systemd scripts nginx agent-packages | tar -xf - -C "$1"; }
+stage_release(){ mkdir -p "$1"; tar --exclude=__pycache__ -cf - VERSION *.py static client deployment systemd scripts nginx agent-packages | tar -xf - -C "$1"; }
 
 # --- 1. Neuinstallation mit vorhandenen TLS- und Veyon-Dateien (müssen unverändert bleiben) ---
 paths "$root/a"; mkdir -p "$ETC"
@@ -43,25 +43,44 @@ run install.sh "$repo" > "$root/a.out" 2>&1 || { cat "$root/a.out"; fail 'Neuins
 [[ -f "$DATA/db.sqlite" ]] || fail 'Datenbank wurde nicht angelegt'
 A_APP="$APP"; A_DATA="$DATA"; A_UNIT="$UNIT"; A_LAUNCHER="$LAUNCHER"; A_AVAIL="$AVAIL"; A_ENABLED="$ENABLED"; A_ETC="$ETC"
 
-# --- 2. Alles, was der Dienst importiert oder lädt, liegt nach der Neuinstallation vor ---
-python3 -I - "$repo" "$A_APP" <<'PY'
+# --- 2. Alles, was der Dienst importiert oder lädt, liegt nach der Neuinstallation vor (Importgraph über alle Projektmodule, transitiv) ---
+lists=$(. scripts/lib-files.sh; printf 'PY %s\n' "${SL_PY_MODULES[@]}"; printf 'CODE %s\n' "${SL_CODE_FILES[@]}")
+LISTS="$lists" python3 -I - "$repo" "$A_APP" <<'PY' || fail 'Importgraph-Prüfung fehlgeschlagen'
 import ast, os, re, sys
 repo, app = sys.argv[1:3]
+listed = {"PY": set(), "CODE": set()}
+for line in os.environ["LISTS"].splitlines():
+    kind, name = line.split(" ", 1); listed[kind].add(name)
 entry = ("app.py", "manage.py", "agent_server.py", "agent_update.py", "onboarding.py")
 local = {f[:-3] for f in os.listdir(repo) if f.endswith(".py")}
-need = set(entry)
-for name in entry:
+need, todo, edges = set(), list(entry), {}
+while todo:
+    name = todo.pop()
+    if name in need: continue
+    need.add(name)
     src = open(os.path.join(repo, name), encoding="utf-8").read()
     for node in ast.walk(ast.parse(src)):
-        mods = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""] if isinstance(node, ast.ImportFrom) else []
+        mods = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""] if isinstance(node, ast.ImportFrom) and node.level == 0 else []
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", getattr(node.func, "id", "")) in ("import_module", "__import__") and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
+            mods.append(node.args[0].value)
         for m in mods:
-            if m.split(".")[0] in local: need.add(m.split(".")[0] + ".py")
+            top = m.split(".")[0]
+            if top in local and top + ".py" not in need: todo.append(top + ".py"); edges.setdefault(name, set()).add(top + ".py")
     # feste Verweise auf Dateien, die der Dienst zur Laufzeit liest oder lädt (client/..., static/...)
     for m in re.finditer(r'"client"\s*/\s*"([\w.-]+)"', src): need.add("client/" + m.group(1))
     for m in re.finditer(r'["\'](static|client)/([\w.-]+)["\']', src): need.add(m.group(1) + "/" + m.group(2))
+modules = {n for n in need if n.endswith(".py") and "/" not in n}
+# Jedes (transitiv) importierte Projektmodul steht in beiden Listen; ebenso jedes Python-Modul der Release-Wurzel (ein neues Modul darf nie nur im Repository liegen).
+top_level = {f for f in os.listdir(repo) if f.endswith(".py")}
+for label, names in (("importiert", modules), ("im Repository", top_level)):
+    for kind, what in (("PY", "SL_PY_MODULES"), ("CODE", "SL_CODE_FILES")):
+        missing = sorted(names - listed[kind])
+        if missing: sys.exit("scripts/lib-files.sh: %s fehlt (%s): %s" % (what, label, ", ".join(missing)))
+stale = sorted(f for f in listed["PY"] | listed["CODE"] if f.endswith(".py") and "/" not in f and not os.path.isfile(os.path.join(repo, f)))
+# Eingetragene, aber (noch) nicht vorhandene Module sind kein Fehler dieses Tests; sl_check_release verweigert dann das Release.
 missing = sorted(p for p in need if not os.path.isfile(os.path.join(app, p)))
 if missing: sys.exit("Nach der Neuinstallation fehlen: " + ", ".join(missing))
-print("Importierte/geladene Dateien geprüft:", len(need))
+print("Importierte/geladene Dateien geprüft:", len(need), "(Module im Importgraph: %d, Einträge ohne Datei: %s)" % (len(modules), stale or "keine"))
 PY
 # Alles aus client/ (auch Unterverzeichnisse) sowie die Server-Skripte, Schlüssel und das Client-Paket werden ausgeliefert.
 (cd "$repo" && find client -type f ! -path '*/__pycache__/*' ! -name '*.pyc' | sort) | while IFS= read -r f; do [[ -f "$A_APP/$f" ]] || fail "Nicht installiert: $f"; done
@@ -92,6 +111,24 @@ c.close()
 PY
 [[ -z "$(find "$root/a" \( -name '*.sqlite-wal' -o -name '*.sqlite-shm' \) -not -path "$A_DATA/*" | head -1)" ]] || fail 'WAL-Dateien außerhalb des Datenverzeichnisses'
 [[ "$(stat -c %a "$A_DATA" 2>/dev/null || stat -f %Lp "$A_DATA")" == 750 ]] || fail 'Datenverzeichnis nicht 0750'
+# Upload in Stücken und Bibliothek: Verzeichnisse 0700 (Eigentümer = Dienstbenutzer nur als root prüfbar; der Test läuft ohne root)
+for d in uploads uploads/.sessions library; do [[ -d "$A_DATA/$d" && ! -L "$A_DATA/$d" && "$(stat -c %a "$A_DATA/$d" 2>/dev/null || stat -f %Lp "$A_DATA/$d")" == 700 ]] || fail "Datenverzeichnis $d fehlt oder nicht 0700"; done
+# Migration idempotent: zweimal "manage.py migrate" auf der frisch installierten Datenbank ändert Schema und Migrationseinträge nicht
+dbstate(){ python3 -I - "$1" <<'PY'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+print(sorted(tuple(r) for r in c.execute("SELECT type,name,sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")))
+print(sorted(r[0] for r in c.execute("SELECT version FROM schema_migrations")))
+PY
+}
+s0=$(dbstate "$A_DATA/db.sqlite" | shasum -a 256)
+for _ in 1 2; do SCHULLINUX_DATA_DIR="$A_DATA" SCHULLINUX_DB="$A_DATA/db.sqlite" python3 "$A_APP/manage.py" migrate >/dev/null || fail 'manage.py migrate fehlgeschlagen'; done
+[[ "$(dbstate "$A_DATA/db.sqlite" | shasum -a 256)" == "$s0" ]] || fail 'Migration ist nicht idempotent (Schema oder Einträge geändert)'
+# Vorhandene Inhalte in uploads/library bleiben bei erneuter Vorbereitung unangetastet, Modus wird auf 0700 zurückgesetzt
+printf 'x\n' > "$A_DATA/library/probe"; chmod 755 "$A_DATA/library"
+(. "$repo/scripts/lib-files.sh"; sl_prepare_data_dirs "$A_DATA") || fail 'erneute Vorbereitung der Datenverzeichnisse fehlgeschlagen'
+[[ "$(cat "$A_DATA/library/probe")" == x && "$(stat -c %a "$A_DATA/library" 2>/dev/null || stat -f %Lp "$A_DATA/library")" == 700 ]] || fail 'Vorbereitung ist nicht idempotent oder berührt Inhalte'
+rm -f "$A_DATA/library/probe"
 
 # --- 4. Erneute Installation wird verweigert und lässt alles unverändert ---
 before=$(tree "$root/a" | grep -v 'db.sqlite' | shasum -a 256)
@@ -147,6 +184,17 @@ broken fehlt-client rm client/schullinux-unlock
 broken fehlt-onboarding rm onboarding.py
 broken fehlt-trust sh -c 'rm deployment/trust/*.pub'
 broken symlink ln -s /etc/hosts static/verknuepfung
+broken fehlt-storage rm storage.py
+broken nicht-eingetragen sh -c 'printf "X = 1\n" > neues_modul.py'
+# Verknüpfung im Datenverzeichnis: Installation bricht ab, das Ziel außerhalb bleibt unverändert, es wurde nichts installiert
+for victim in library uploads uploads/.sessions; do
+ paths "$root/d"; rm -rf "$root/d"; mkdir -p "$DATA" "$root/outside"; chmod 755 "$root/outside"
+ case $victim in uploads/.sessions) mkdir -m 700 "$DATA/uploads"; ln -s "$root/outside" "$DATA/$victim";; *) ln -s "$root/outside" "$DATA/$victim";; esac
+ if run install.sh "$repo" >/dev/null 2>"$root/d.err"; then fail "Installation mit Verknüpfung $victim akzeptiert"; fi
+ grep -q 'Datenverzeichnis unsicher' "$root/d.err" || fail "Meldung zur Verknüpfung fehlt ($victim)"
+ [[ "$(stat -c %a "$root/outside" 2>/dev/null || stat -f %Lp "$root/outside")" == 755 && -z "$(ls -A "$root/outside")" ]] || fail "Ziel der Verknüpfung $victim wurde verändert"
+ [[ ! -e "$APP/app.py" && ! -e "$DATA/db.sqlite" ]] || fail "Installation hat trotz Verknüpfung $victim Dateien angelegt"
+done
 # update.sh verweigert dasselbe, ohne die bestehende Anwendung anzufassen
 paths "$root/c"; snap=$(tree "$APP" | shasum -a 256)
 stage_release "$root/s-update"; rm "$root/s-update/client/schullinux-session-agent"
