@@ -30,7 +30,7 @@ DEADLINE, PER_ADDRESS = 15, 4  # Sekunden je Verbindung insgesamt, gleichzeitige
 # DER-Anfang eines öffentlichen EC-P-256-Schlüssels (SubjectPublicKeyInfo).
 P256 = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d030107034200")
 SERVER_NAME = re.compile(r"[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
-CAPABILITY = re.compile(r"[a-z][a-z0-9-]{0,39}")
+CAPABILITY = re.compile(r"[a-z][a-z0-9-]{0,39}(/[0-9]{1,2})?")  # 0.17.0: Versionssuffix (cert-renew/1, exam-close/1)
 PKI_LOCK = threading.Lock()
 # Aufträge (docs/AGENT_JOBS.md)
 DELIVER_TIMEOUT, RUNNING_TIMEOUT, JOB_TTL, KEEP_FINISHED = 90, 600, 120, 7 * 86400
@@ -45,7 +45,8 @@ JOB_ACTIONS = {"screen-lock": ("screen-lock", "screen"), "screen-unlock": ("scre
                "input-lock": ("input-lock", "input"), "input-unlock": ("input-lock", "input"),
                "message": ("message", None), "launch": ("launch", None), "open-url": ("open-url", None),
                "user-info": ("user-info", None), "logout": ("logout", "power"), "reboot": ("reboot", "power"),
-               "shutdown": ("shutdown", "power"), "screenshot": ("screenshot", None)}
+               "shutdown": ("shutdown", "power"), "screenshot": ("screenshot", None),
+               "abgabe-abschluss": ("exam-close/1", None)}  # 0.17.0: Abschluss-ID der Prüfung (exams_close)
 APP_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 CODE = re.compile(r"[a-z][a-z0-9-]{0,39}")
 USER_NAME = re.compile(r"[A-Za-z0-9_.-]{1,32}")
