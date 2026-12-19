@@ -101,8 +101,8 @@ class AppTest(unittest.TestCase):
   self.addCleanup(lambda:app.con().execute('DELETE FROM devices WHERE id=661').connection.commit())
   calls=[]
   row={'devices':'[661]','title':'T','id':0,'results':'{}'}
-  def boom(u,devices):raise OSError('Platte voll')
-  with patch.object(app,'collect_archive',boom),patch.object(app,'device_action',lambda u,d,a,p:calls.append(a) or []):
+  def boom(*a,**k):raise OSError('Platte voll')  # Anpassung 0.17.0: der Abschluss läuft über exams_close; Fehler in der Vorbereitung des Einsammelns
+  with patch.object(app.exams_close,'prepare',boom),patch.object(app,'device_action',lambda u,d,a,p:calls.append(a) or []):
    with self.assertRaises(OSError):app.finish_exam({'username':'admin'},{'collect':True,'lock':True},row)
   self.assertEqual(calls,['nachricht','sperren'],'Nachricht und Sperre laufen trotz Fehler beim Einsammeln')
  def test_download_supports_resuming_with_byte_ranges(self):
@@ -368,12 +368,12 @@ class AppTest(unittest.TestCase):
   with app.con() as c:
    c.execute("UPDATE exams SET status='ended' WHERE status='running'")
    c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(651,'Auto-1','auto1.local',1),(652,'Auto-2','auto2.local',1),(653,'Auto-3','auto3.local',1)")
-  calls=[];orig=(app.veyon_features,app.collect_archive)
+  calls=[];orig=(app.veyon_features,app.collect_from_device,app.gather_manifests,app.exams_close.SLEEP,app.exams_close.prepare)  # Anpassung 0.17.0: neuer Ablauf statt collect_archive
   def fake_v(host,c):calls.append((host,c[0][0]))
   def status(i):
    with app.con() as c:return c.execute("SELECT status FROM exams WHERE id=?",(i,)).fetchone()["status"]
   try:
-   app.veyon_features=fake_v;app.collect_archive=lambda u,devices:('f'*32,[{'id':x['id'],'name':x['name'],'ok':True,'files':[]} for x in devices])
+   app.veyon_features=fake_v;app.collect_from_device=lambda d,t:([],[],[]);app.gather_manifests=lambda devices,work,ctx:{x['id']:(None,'fehlt',[]) for x in devices};app.exams_close.SLEEP=lambda s:time.sleep(0.02)
    base={'title':'Auto','duration_minutes':5,'file_ids':[]}
    self.assertEqual(self.call('/api/exams','POST',{**base,'device_ids':[651],'auto_end':{'lock':'ja'}},head)[0],'400 Bad Request')
    auto=self.call('/api/exams','POST',{**base,'device_ids':[651],'auto_end':{'collect':True,'lock':True}},head)[2]['exam']
@@ -381,18 +381,20 @@ class AppTest(unittest.TestCase):
    calls.clear()
    app.end_due_exams(auto['ends_at']+app.EXAM_AUTO_GRACE-1);self.assertEqual(status(auto['id']),'running')
    app.end_due_exams(auto['ends_at']+app.EXAM_AUTO_LATEST+1);self.assertEqual(status(auto['id']),'running')
-   app.EXAM_ENDING.add(auto['id']);app.end_due_exams(auto['ends_at']+100);app.EXAM_ENDING.discard(auto['id']);self.assertEqual(status(auto['id']),'running')
+   with app.con() as c:c.execute("INSERT INTO exam_closures(id,exam_id,attempt,state,created_at) VALUES('open1',?,1,'collecting',1)",(auto['id'],))  # offener Abschluss statt EXAM_ENDING
+   app.end_due_exams(auto['ends_at']+100);self.assertEqual(status(auto['id']),'running')
+   with app.con() as c:c.execute("DELETE FROM exam_closures WHERE id='open1'")
    app.end_due_exams(manual['ends_at']+100)
    self.assertEqual((status(auto['id']),status(manual['id'])),('ended','running'))
    self.assertEqual({h for h,_ in calls},{'auto1.local'});self.assertIn(app.FEATURES['sperren'][0],[f for _,f in calls])
    with app.con() as c:row=c.execute("SELECT results FROM exams WHERE id=?",(auto['id'],)).fetchone()
    self.assertTrue(json.loads(row['results'])['end']['auto'])
    broken=self.call('/api/exams','POST',{**base,'device_ids':[653],'auto_end':{'collect':True}},head)[2]['exam']
-   def fail(u,devices):raise OSError('Platte voll')
-   app.collect_archive=fail;calls.clear()
+   def fail(*a,**k):raise OSError('Platte voll')
+   app.exams_close.prepare=fail;calls.clear()
    app.end_due_exams(broken['ends_at']+100);app.end_due_exams(broken['ends_at']+110)
    self.assertEqual(status(broken['id']),'running');self.assertEqual(len(calls),1)
-  finally:app.veyon_features,app.collect_archive=orig;app.EXAM_AUTO_FAILED.clear()
+  finally:app.veyon_features,app.collect_from_device,app.gather_manifests,app.exams_close.SLEEP,app.exams_close.prepare=orig
  def test_school_networks_are_private_and_admin_only(self):
   self.assertEqual(app.clean_networks(['10.1.1.26/24',' Schule.LAN. ','10.1.1.0/24','']),['10.1.1.0/24','schule.lan'])
   for bad in (['0.0.0.0/0'],['8.8.8.0/24'],['::/0'],['com'],['schule.lan'],['10.1.1.0/24','300.1.1.1'],['10.1.1.0/24','schule.de'],['10.1.1.0/24','eu.org'],['10.1.1.0/24','a'*64+'.lan'],['10.0.0.0/8']*21,'10.0.0.0/8'):
@@ -745,7 +747,7 @@ class AppTest(unittest.TestCase):
    app.veyon_features=fake;url=f'/api/exams/{exam}/end'
    first=threading.Thread(target=lambda:out.append(self.call(url,'POST',{},head)));first.start();self.assertTrue(entered.wait(5))
    self.assertEqual(self.call(url,'POST',{},head)[0],'400 Bad Request')
-   release.set();first.join(5);self.assertEqual(out[0][0],'200 OK');self.assertEqual(app.EXAM_ENDING,set())
+   release.set();first.join(5);self.assertEqual(out[0][0],'200 OK');self.assertFalse(app.exams_close.open_exists(app.con()))
   finally:release.set();app.veyon_features=old
  def test_offer_is_checked_per_view_mode(self):
   video='m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\n';data='m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:1\r\n'
