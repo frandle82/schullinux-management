@@ -20,7 +20,7 @@ jobs:
       - name: Installationspaket mit dpkg prüfen
         run: |
           set -Eeuo pipefail
-          deb=$(ls agent-packages/client/schullinux-client_*_all.deb)
+          deb=$(ls agent-packages/client/schullinux-client_*_all.deb | sort -V | tail -n 1)
           dpkg-deb --info "$deb"
           dpkg-deb --contents "$deb" | grep -q 'usr/sbin/schullinux-client-setup'
           dpkg-deb --extract "$deb" "$RUNNER_TEMP/deb-root"
