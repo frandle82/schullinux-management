@@ -235,7 +235,7 @@ try {
   o.storageParts=q('#st-body').textContent.includes('Prüfungsabgaben')&&q('#st-body a[href="/api/retention/expiring?format=csv"]')!==null&&q('#st-body').textContent.includes('Klausur 9a')&&q('#st-body').textContent.includes('Löschprotokoll')&&q('#st-body').textContent.includes('Aufbewahrung');
   o.cleanGated=q('#st-clean-run').disabled===true;q('#st-clean-dry').click();o.dry=await until(()=>q('#st-clean-run')&&!q('#st-clean-run').disabled)&&q('#st-clean-out').textContent.includes('Trockenlauf')&&log.some(x=>x.u.endsWith('/api/storage/cleanup')&&x.body==='{"dry_run":true}');
   q('#st-clean-run').click();o.cleanAsk=await until(()=>q('#fb-confirm').open);q('#fb-confirm-ok').click();o.clean=await until(()=>log.some(x=>x.u.endsWith('/api/storage/cleanup')&&x.body==='{"dry_run":false}'));
-  q('#st-set-file_max').value='50';q('#st-set-form').requestSubmit();o.settingsPut=await until(()=>log.some(x=>x.m==='PUT'&&x.u.endsWith('/api/storage/settings')&&x.body==='{"settings":{"file_max":52428800}}'));
+  q('#st-set-file_max').value='50';q('#st-set-form').requestSubmit();o.settingsPut=await until(()=>log.some(x=>x.m==='PUT'&&x.u.endsWith('/api/storage/settings')&&x.body==='{"file_max":52428800}'));
   // Überlauf in allen neuen Ansichten bei 390 px
   let wide=[];for(const v of ['files','exam','storage','system','devices']){q('[data-view='+v+']').click();await pause(300);if(document.documentElement.scrollWidth>window.innerWidth+1)wide.push(v);}
   q('[data-view=files]').click();for(const p of ['library','submissions','transfers']){q('#fb-tabs [data-fbpane='+p+']').click();await pause(300);if(document.documentElement.scrollWidth>window.innerWidth+1)wide.push('files:'+p);}
