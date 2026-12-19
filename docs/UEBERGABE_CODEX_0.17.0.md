@@ -78,7 +78,7 @@ Vor dem Commit wurde zusätzlich der unveränderte Vorgängerstand `d53df43` mit
 
 ## 8. Korrekturstand nach Codex-Praxisabnahme
 
-Dieser Nachtrag beschreibt einen **neuen, noch zu committenden Abnahmekandidaten** auf Basis des unveränderten Kandidaten `69033b41c5fc7e4f2e9777ecacb9ea0719c3aa53`. Seine Commit-SHA wird erst mit dem abschließenden Dokumentationscommit festgelegt und außerhalb dieser Datei übergeben.
+Dieser Nachtrag beschreibt den neuen Korrekturstand auf Basis des unveränderten Kandidaten `69033b41c5fc7e4f2e9777ecacb9ea0719c3aa53`. Der **Inhaltscommit C** lautet `8290dbd0bc3f4d8768b9409a1e88bad3c475cf73`; der darauf folgende Dokumentationscommit D ist der neue Abnahmekandidat und wird außerhalb dieser Datei mitgeteilt. Zwischen C und D darf nur diese Übergabedatei geändert sein.
 
 | Befund | Ursache und Korrektur | Regression / Nachweis |
 | --- | --- | --- |
