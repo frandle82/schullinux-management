@@ -2,7 +2,7 @@
 # Ergänzt eine bestehende Nginx-Einrichtung um die Route für den Upload in Stücken (ab 0.17.0): PUT/HEAD/POST/DELETE auf /api/uploads und /api/uploads/<32 Hex>.
 # Nur diese Route wird ohne Zwischenspeicherung (proxy_request_buffering off) und mit 9m je Anfrage (Abschnitt 8 MiB + Reserve) an das Backend gereicht;
 # alle anderen Routen, die Obergrenze 100m (/api/files/upload), TLS und Zugriffsrechte bleiben unverändert. Eine ältere Anwendung kennt die Route nicht (404, harmlos).
-# Eingefügt wird der Block unmittelbar vor dem Backend-Block "location /". Idempotent: ist der Block vorhanden, ändert das Skript nichts; ein abweichender Block wird nicht angefasst (Exit 4).
+# Eingefügt wird der Block unmittelbar vor dem Backend-Block "location /". Idempotent: ist der Block vorhanden, ändert das Skript nichts. Nur der exakt bekannte, von einer früheren SchulLinux-Version erzeugte Block mit `Connection ""` wird auf `Connection "close"` migriert; jeder andere abweichende Block bleibt unverändert (Exit 4).
 # Vor jeder Änderung entsteht eine Sicherung; schlägt "nginx -t" oder das Neuladen fehl, wird sie zurückgespielt und mit "nginx -t" gegengeprüft.
 # Aufruf als root: bash nginx-uploads.sh [--check]. Exit: 0 ok/nichts zu tun, 10 Ergänzung nötig (--check), 2 Rechte, 3 Datei fehlt, 4 manuell prüfen, 5/6 Rollback.
 # Prüfhaken (SCHULLINUX_NGINX_CONF, _BIN, _RELOAD) gelten nur mit SCHULLINUX_TEST_MODE=1; sonst fester Produktivpfad und echtes nginx.
@@ -35,6 +35,18 @@ BODY = [
     "proxy_set_header X-Real-IP $remote_addr;",
     "proxy_set_header X-Forwarded-Proto https;",
 ]
+LEGACY_BODY = [
+    "client_max_body_size 9m;",
+    "proxy_request_buffering off;",
+    "proxy_http_version 1.1;",
+    'proxy_set_header Connection "";',
+    "proxy_read_timeout 120s;",
+    "proxy_send_timeout 120s;",
+    "proxy_pass http://127.0.0.1:8000;",
+    "proxy_set_header Host $host;",
+    "proxy_set_header X-Real-IP $remote_addr;",
+    "proxy_set_header X-Forwarded-Proto https;",
+]
 MANUAL = "Bitte von Hand ergänzen (siehe deployment/README.md, Abschnitt Upload in Stücken)."
 
 def mask(t):
@@ -59,27 +71,39 @@ def blocks():
         while i < len(m_text) and depth:
             depth += {"{": 1, "}": -1}.get(m_text[i], 0); i += 1
         if depth: print("Unausgewogene Klammern in der Nginx-Konfiguration; " + MANUAL, file=sys.stderr); sys.exit(4)
-        yield m, text[m.start():m.end() - 1], m_text[m.end():i - 1]
+        yield m, text[m.start():m.end() - 1], text[m.end():i - 1], m_text[m.end():i - 1], i
 norm = lambda s: re.sub(r"\s+", " ", s).strip()
 def directives(body): return {norm(d) for d in body.split(";") if d.strip()}
+def expected(body): return {norm(mask(d).rstrip(";")) for d in body}
+def upload_block(m):
+    indent = re.match(r"[ \t]*", text[m.start():]).group(0)
+    inner = indent + " "
+    return indent + "# Upload in Stücken (ab 0.17.0, deployment/server/nginx-uploads.sh)\n" + indent + HEAD + " {\n" + "".join(inner + l + "\n" for l in BODY) + indent + "}\n"
 
 found = [b for b in blocks()]
 uploads = [b for b in found if "/api/uploads" in b[1]]
 if uploads:
     # directives() arbeitet auf maskiertem Text; auch erwartete Werte maskieren,
     # damit nichtleere Zeichenketten wie Connection "close" idempotent bleiben.
-    ok = len(uploads) == 1 and norm(uploads[0][1]) == HEAD and {norm(mask(d).rstrip(";")) for d in BODY} <= directives(uploads[0][2])
+    one = len(uploads) == 1 and norm(uploads[0][1]) == HEAD
+    current = directives(uploads[0][3]) if one else set()
+    ok = one and expected(BODY) <= current
     if ok:
         print("Route /api/uploads ist bereits eingerichtet; nichts zu tun."); sys.exit(0)
+    # Ausschließlich der frühere, vollständig bekannte SchulLinux-Block darf
+    # automatisch ersetzt werden. Das verhindert, dass ein lokaler Zusatz wie
+    # alias/root/andere Header als vermeintliche Migration überschrieben wird.
+    if one and current == expected(LEGACY_BODY):
+        m, _, _, _, end = uploads[0]
+        open(dst, "w", encoding="utf-8").write(text[:m.start()] + upload_block(m) + text[end:])
+        print("Bekannte ältere Upload-Route wird auf Connection close migriert.")
+        sys.exit(10)
     print("Ein location-Block für /api/uploads ist vorhanden, weicht aber ab; nichts geändert. " + MANUAL, file=sys.stderr); sys.exit(4)
-anchors = [b for b in found if norm(b[1]) == "location /" and re.search(r"\bproxy_pass\s+http://127\.0\.0\.1:8000\b", b[2])]
+anchors = [b for b in found if norm(b[1]) == "location /" and re.search(r"\bproxy_pass\s+http://127\.0\.0\.1:8000\b", b[3])]
 if len(anchors) != 1:
     print("Erwartet wird genau ein Backend-Block 'location /' mit proxy_pass http://127.0.0.1:8000, gefunden: %d. " % len(anchors) + MANUAL, file=sys.stderr); sys.exit(4)
 m = anchors[0][0]
-indent = re.match(r"[ \t]*", text[m.start():]).group(0)
-inner = indent + " "
-block = indent + "# Upload in Stücken (ab 0.17.0, deployment/server/nginx-uploads.sh)\n" + indent + HEAD + " {\n" + "".join(inner + l + "\n" for l in BODY) + indent + "}\n"
-open(dst, "w", encoding="utf-8").write(text[:m.start()] + block + text[m.start():])
+open(dst, "w", encoding="utf-8").write(text[:m.start()] + upload_block(m) + text[m.start():])
 sys.exit(10)
 PY
 code=$?
