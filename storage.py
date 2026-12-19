@@ -14,7 +14,7 @@ SETTINGS = {
     "library_per_owner": (5 * GIB, 64 * MIB, 4096 * GIB),
     "uploads_open_max": (3, 1, 50),
     "lanes": (4, 2, 16),
-    "lanes_exam_reserved": (1, 0, 4),
+    "lanes_exam_reserved": (1, 1, 4),
     "chunk": (8 * MIB, 64 * 1024, 64 * MIB),
     "file_max": (100 * MIB, 1 * MIB, 4 * GIB),
     "reserve_pct": (10, 1, 50),

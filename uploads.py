@@ -148,10 +148,13 @@ def create(c, owner_id, owner_name, purpose, filename, size, sha256, now=None, l
     return {**_view(_row(c, upload_id)), "resumed": False, "chunk": settings["chunk"]}
 
 
-def _reconcile_one(c, row):
+def _reconcile_one(c, row, holds_busy=False):
     """Bestätigter Offset = Zeile; Datei wird darauf gebracht (Überschuss abschneiden). Fehlende Bytes: Zeile folgt der Datei."""
     if row["state"] != "open":
         return row["received"]
+    with _BUSY_LOCK:
+        if not holds_busy and row["id"] in _BUSY:
+            return row["received"]  # ein Abschnitt wird gerade geschrieben: nicht kürzen (sonst Datenverlust im laufenden Schreibvorgang)
     try:
         fd = _open_part(part_path(row["id"]), os.O_RDWR)
     except FileNotFoundError:
@@ -196,7 +199,7 @@ def put_chunk(c, owner_id, upload_id, offset, stream, length, now=None):
             raise BadState("Für diesen Upload läuft bereits ein Abschnitt")
         _BUSY.add(upload_id)
     try:
-        received = _reconcile_one(c, _row(c, upload_id))
+        received = _reconcile_one(c, _row(c, upload_id), holds_busy=True)
         if offset != received:
             raise OffsetMismatch(received)
         if received + length > row["size"]:
@@ -282,8 +285,10 @@ def finalize(c, owner_id, upload_id, is_admin=False, now=None):
         _unlink(part_path(upload_id))
         raise UploadError("Prüfsumme oder Größe stimmt nicht überein; die Datei wurde verworfen.", 422, "checksum")
     started = storage.begin(c)
-    c.execute("UPDATE upload_sessions SET state='complete',updated_at=? WHERE id=? AND state='verifying'", (now, upload_id))
+    cur = c.execute("UPDATE upload_sessions SET state='complete',updated_at=? WHERE id=? AND state='verifying'", (now, upload_id))
     _commit(c, started)
+    if cur.rowcount != 1:
+        raise BadState("Upload ist inzwischen abgelaufen oder abgebrochen")  # nie expired/aborted -> complete
     return str(part_path(upload_id))
 
 
@@ -299,10 +304,18 @@ def consume(c, id, target_path, now=None):
         raise BadState("Upload ist nicht abgeschlossen")
     if os.path.lexists(target):
         raise FileExistsError("Ziel existiert bereits")
-    os.rename(str(part_path(id)), str(target))  # erst Datei, dann Zeile; ein Absturz dazwischen räumt der Abgleich
-    started = storage.begin(c)
-    c.execute("UPDATE upload_sessions SET state='consumed',reserved_bytes=0,updated_at=? WHERE id=?", (_now(now), id))
+    started = storage.begin(c)  # erst die Zeile atomar beanspruchen (nur aus complete), dann die Datei verschieben
+    cur = c.execute("UPDATE upload_sessions SET state='consumed',reserved_bytes=0,updated_at=? WHERE id=? AND state='complete'", (_now(now), id))
     _commit(c, started)
+    if cur.rowcount != 1:
+        raise BadState("Upload ist nicht abgeschlossen")
+    try:
+        os.rename(str(part_path(id)), str(target))
+    except OSError:
+        started = storage.begin(c)
+        c.execute("UPDATE upload_sessions SET state='complete',updated_at=? WHERE id=? AND state='consumed'", (_now(now), id))
+        _commit(c, started)
+        raise
     return None
 
 

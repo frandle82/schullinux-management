@@ -74,7 +74,8 @@ def recover(c, now=None):
     """Neustart: offene Abschlüsse sind 'unknown'; die Prüfung bleibt running; es gibt keine automatische Wiederholung."""
     now = _now() if now is None else now
     marks = ",".join("?" * len(OPEN_STATES))
-    ids = [r[0] for r in c.execute(f"SELECT id FROM exam_closures WHERE state IN ({marks})", OPEN_STATES)]
+    # Nur Abschlüsse einer fremden Dienstlaufkennung (frühere Prozesse); der laufende Dienst und manage.py bleiben unberührt.
+    ids = [r[0] for r in c.execute(f"SELECT id FROM exam_closures WHERE state IN ({marks}) AND boot_id<>?", (*OPEN_STATES, transfers.BOOT_ID))]
     for cid in ids:
         c.execute("UPDATE exam_closures SET state='unknown',finished_at=?,reserved_bytes=0,error=CASE WHEN error='' THEN 'Server wurde neu gestartet; Ergebnis unklar' ELSE error END WHERE id=?", (now, cid))
         c.execute("UPDATE exam_closure_devices SET state='unknown' WHERE closure_id=? AND state IN ('pending','sent','reported','fetched')", (cid,))
@@ -91,9 +92,12 @@ def open_exists(c):
 
 
 def _set(c, cid, **cols):
+    """Schreibt nur in einen noch offenen Abschluss; unknown/Endzustände werden nie überschrieben (False bei Verweigerung)."""
     keys = list(cols)
-    c.execute("UPDATE exam_closures SET " + ",".join(f"{k}=?" for k in keys) + " WHERE id=?", [cols[k] for k in keys] + [cid])
+    marks = ",".join("?" * len(OPEN_STATES))
+    n = c.execute("UPDATE exam_closures SET " + ",".join(f"{k}=?" for k in keys) + f" WHERE id=? AND state IN ({marks})", [cols[k] for k in keys] + [cid, *OPEN_STATES]).rowcount
     c.commit()
+    return n == 1
 
 
 def _devices(c, cid):
@@ -151,6 +155,18 @@ def _agent_results(c, jobs, wait):
         SLEEP(min(1.0, max(deadline - time.monotonic(), 0)))
 
 
+def scrub_nonces(c, job_ids):
+    """Der Klartext-Nonce steht nur solange in agent_jobs.params, wie der Agent den Auftrag noch braucht (pending/delivered/running);
+    sobald der Auftrag beendet ist (success/failed/expired/unknown/cancelled), wird params geleert. Offene Aufträge behalten ihn
+    bis zu ihrem Ende (Ablauf des Auftrags oder Löschung durch die Agentenaufbewahrung); dort wird er hier erneut nicht gespeichert."""
+    marks = ",".join("?" * len(job_ids))
+    if not job_ids:
+        return 0
+    n = c.execute(f"UPDATE agent_jobs SET params='{{}}' WHERE id IN ({marks}) AND status NOT IN ('pending','delivered','running') AND params<>'{{}}'", job_ids).rowcount
+    c.commit()
+    return n
+
+
 def prepare(cid, devices, since, username, work, wait=None):
     """Final synchronisieren und Manifest je Gerät holen und prüfen. Ergebnis wird in _PREP[cid] abgelegt: {Geräte-ID: dict}.
     cap = schlechtestes zulässiges Gerätergebnis (Abschluss-ID fehlt/falsch/alt -> nie ok)."""
@@ -166,6 +182,7 @@ def prepare(cid, devices, since, username, work, wait=None):
                       (int(x["id"] in jobs), hashes.get(x["id"], "") if x["id"] in jobs else "", jobs.get(x["id"]) or "", jobs.get(x["id"]) or "", cid, x["id"]))
         c.commit()
         results = _agent_results(c, {did: j for did, j in jobs.items() if j}, wait) if jobs else {}
+        scrub_nonces(c, [j for j in jobs.values() if j])
     finally:
         c.close()
     prep, legacy = {}, []
@@ -241,6 +258,8 @@ def executor(job, items, ctl):
     c = _con()
     try:
         closure = c.execute("SELECT * FROM exam_closures WHERE id=?", (cid,)).fetchone()
+        if closure is not None and closure["state"] not in OPEN_STATES:
+            raise RuntimeError("Der Prüfungsabschluss ist bereits beendet; Bewertungen werden nicht überschrieben")
         exam_id = closure["exam_id"] if closure else None
         since = closure["since"] if closure else 0
         username = closure["requested_by"] if closure else job["owner_name"]
