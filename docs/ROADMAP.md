@@ -15,7 +15,7 @@ Reihenfolge ist Planung, keine Freigabe einzelner Features oder Releases. Aufgab
 
 0.15.1 / 0.16.0 Stabilisierung und persistenter mTLS-Kanal (WebSocket), Agent 0.8.0, Generationszähler, Zurücklegen von Aufträgen, Range-Download (Testversion, in Vorbereitung, nicht veröffentlicht, nur simuliert gemessen; docs/LASTTEST_0.16.0.md).
 
-0.17.0 Advanced File Management und Zertifikatslebenszyklus (Entwicklungsstand auf `feat/v0.17.0-dateiverwaltung`, nicht veröffentlicht, simuliert gemessen; Abnahme durch Codex: UEBERGABE_CODEX_0.17.0.md).
+0.17.0 Advanced File Management und Zertifikatslebenszyklus (Abnahmekandidat auf `t3/finalize-0-17-0-candidate`, `VERSION` 0.17.0, nicht veröffentlicht, kein Tag, simuliert gemessen; Abnahme durch Codex: UEBERGABE_CODEX_0.17.0.md).
 
 ## Geplant
 - **Zurückgestellt (Entscheidung Andreas, 18.12.2026, wird vorerst nicht benötigt):** Eigener Präsentationsmodus ohne Veyon (ein Encode, Weiterverteilung, Anzeige-Client). In `agent-only` meldet die API dafür eine deutsche Fehlermeldung.

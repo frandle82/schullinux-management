@@ -1,0 +1,742 @@
+{
+ "Meta": {
+  "Art": "SIMULATION: Loopback, eine Maschine, kein Nginx, kein echtes SFTP, keine echten Clients; keine Hardwareabnahme",
+  "Plattform": "macOS-27.2.1-arm64-arm-64bit-Mach-O",
+  "Architektur": "arm64",
+  "Python": "3.14.4",
+  "CPU_Kerne": 10,
+  "CPU": "Apple M4",
+  "RAM_GiB": 16.0,
+  "openssl": "LibreSSL 3.3.6",
+  "Datum": "2026-12-19",
+  "Version": "0.17.0",
+  "Git_HEAD": "c51f7ea",
+  "Nofile_Limit_Lasterzeuger_weich_hart": [
+   "1048576",
+   "9223372036854775807"
+  ],
+  "Attrappe_SFTP": {
+   "MiB_s_je_Gerät": 50.0,
+   "Latenz_s": 0.25,
+   "Einsammeln_MiB_je_Gerät": 2.0
+  },
+  "Vierter_Platz_belegt": true,
+  "Prüfungsabschluss": "nicht gemessen (exams_close.py vorhanden, Szenario im Werkzeug nicht umgesetzt)",
+  "Stufen": "10,25,50,100,200"
+ },
+ "Ergebnisse": [
+  {
+   "Clients": 10,
+   "Basisverkehr": "mTLS-Kanal (WebSocket, wie 0.16.0)",
+   "Leerlauf": {
+    "Proben": 19,
+    "CPU_Mittel_Prozent": 0.2,
+    "CPU_Spitze_Prozent": 1.0,
+    "RSS_Mittel_MB": 48.5,
+    "RSS_Spitze_MB": 48.5,
+    "Threads_Spitze": 15,
+    "Dateideskriptoren_Spitze": 56,
+    "WAL_Spitze_MB": 0.0
+   },
+   "ohne_Dateilast": {
+    "Proben": 6,
+    "CPU_Mittel_Prozent": 5.3,
+    "CPU_Spitze_Prozent": 12.4,
+    "RSS_Mittel_MB": 49.8,
+    "RSS_Spitze_MB": 49.9,
+    "Threads_Spitze": 16,
+    "Dateideskriptoren_Spitze": 70,
+    "WAL_Spitze_MB": 0.22,
+    "Runden": 3,
+    "Zustellung_je_Gerät_s_p50": 0.034,
+    "Zustellung_je_Gerät_s_p95": 0.069,
+    "Zustellung_je_Gerät_s_max": 0.074,
+    "Zustellung_letztes_Gerät_s_p50": 0.069,
+    "Zustellung_letztes_Gerät_s_p95": 0.074,
+    "Bedienaktion_HTTP_s_p50": 0.021,
+    "Bedienaktion_HTTP_s_p95": 0.025,
+    "nicht_zugestellt": 0
+   },
+   "Upload": {
+    "Proben": 1,
+    "Parallele_Uploads": 6,
+    "Uploads_fertig": 24,
+    "Datei_MiB": 24.0,
+    "Dauer_gesamt_s": 0.7,
+    "Durchsatz_MiB_s_gesamt": 821.3,
+    "je_Upload_s_p50": 0.03,
+    "je_Upload_s_max": 0.59,
+    "erzwungene_Abbrüche": 3,
+    "Wiederaufnahme_ok": 3,
+    "HTTP_Status": {
+     "200": 75,
+     "201": 24
+    },
+    "Fehler": []
+   },
+   "mit_Dateilast": {
+    "Proben": 15,
+    "CPU_Mittel_Prozent": 110.7,
+    "CPU_Spitze_Prozent": 143.4,
+    "RSS_Mittel_MB": 58.8,
+    "RSS_Spitze_MB": 59.2,
+    "Threads_Spitze": 29,
+    "Dateideskriptoren_Spitze": 81,
+    "WAL_Spitze_MB": 0.59,
+    "Runden": 7,
+    "Zustellung_je_Gerät_s_p50": 0.022,
+    "Zustellung_je_Gerät_s_p95": 0.326,
+    "Zustellung_je_Gerät_s_max": 0.408,
+    "Zustellung_letztes_Gerät_s_p50": 0.075,
+    "Zustellung_letztes_Gerät_s_p95": 0.408,
+    "Bedienaktion_HTTP_s_p50": 0.005,
+    "Bedienaktion_HTTP_s_p95": 0.296,
+    "nicht_zugestellt": 0,
+    "Dauer_s": 15.5,
+    "Uploads_währenddessen_fertig": 674,
+    "Upload_Wartezeit_429_Summe_Versuche": 0,
+    "Aufträge_eingereicht": {
+     "collect": 5,
+     "distribute": 20
+    },
+    "Einreichung_abgewiesen": {
+     "distribute_429": 654
+    },
+    "HTTP_Status": {
+     "200": 2022,
+     "201": 674,
+     "202": 25,
+     "429": 654
+    },
+    "Warteschlange_max": 11,
+    "Aufträge_laufend_max": 2,
+    "Aufträge_Zustände_Datenbank": [
+     {
+      "Art": "collect",
+      "Zustand": "done",
+      "Anzahl": 5,
+      "Teilaufträge_ok": 50
+     },
+     {
+      "Art": "distribute",
+      "Zustand": "done",
+      "Anzahl": 10,
+      "Teilaufträge_ok": 100
+     },
+     {
+      "Art": "distribute",
+      "Zustand": "queued",
+      "Anzahl": 8,
+      "Teilaufträge_ok": 0
+     },
+     {
+      "Art": "distribute",
+      "Zustand": "running",
+      "Anzahl": 2,
+      "Teilaufträge_ok": 4
+     }
+    ],
+    "Verteildurchsatz_simuliert_MB_s": 160.9,
+    "Teilaufträge_ok_gesamt": 154,
+    "Fehler_Lehrkräfte": [],
+    "Fehler_Lehrkräfte_Anzahl": 0
+   },
+   "Agentenverkehr_Fehler": 0,
+   "Meldungen_beantwortet": 110,
+   "Erneuerung": {
+    "Geräte": 10,
+    "Erfolgreich": 10,
+    "Fehlgeschlagen": 0,
+    "Fehlerarten": {},
+    "Dauer_gesamt_s": 0.243,
+    "je_Gerät_s_p50": 0.188,
+    "je_Gerät_s_p95": 0.225,
+    "renew_s_p95": 0.222,
+    "confirm_s_p95": 0.093,
+    "Signaturen_laut_Datenbank": 10,
+    "openssl_Aufrufe_Server": 100,
+    "openssl_gleichzeitig_max": 3,
+    "Zertifikate_active_erneuert": 10,
+    "Zertifikate_retiring": 10,
+    "Weg": "echtes mTLS über Loopback (/v1/renew, /v1/renew/confirm), echte openssl-Signatur",
+    "CPU_Mittel_Prozent": 75.4,
+    "RSS_nachher_MB": 58.9
+   },
+   "Nofile_Limit_weich_Lasterzeuger": 1048576,
+   "Laufzeit_Stufe_s": 49
+  },
+  {
+   "Clients": 25,
+   "Basisverkehr": "mTLS-Kanal (WebSocket, wie 0.16.0)",
+   "Leerlauf": {
+    "Proben": 19,
+    "CPU_Mittel_Prozent": 0.2,
+    "CPU_Spitze_Prozent": 0.9,
+    "RSS_Mittel_MB": 55.2,
+    "RSS_Spitze_MB": 55.2,
+    "Threads_Spitze": 16,
+    "Dateideskriptoren_Spitze": 71,
+    "WAL_Spitze_MB": 0.0
+   },
+   "ohne_Dateilast": {
+    "Proben": 6,
+    "CPU_Mittel_Prozent": 10.3,
+    "CPU_Spitze_Prozent": 22.1,
+    "RSS_Mittel_MB": 56.4,
+    "RSS_Spitze_MB": 56.5,
+    "Threads_Spitze": 16,
+    "Dateideskriptoren_Spitze": 93,
+    "WAL_Spitze_MB": 0.38,
+    "Runden": 3,
+    "Zustellung_je_Gerät_s_p50": 0.048,
+    "Zustellung_je_Gerät_s_p95": 0.096,
+    "Zustellung_je_Gerät_s_max": 0.101,
+    "Zustellung_letztes_Gerät_s_p50": 0.096,
+    "Zustellung_letztes_Gerät_s_p95": 0.101,
+    "Bedienaktion_HTTP_s_p50": 0.02,
+    "Bedienaktion_HTTP_s_p95": 0.031,
+    "nicht_zugestellt": 0
+   },
+   "Upload": {
+    "Proben": 1,
+    "Parallele_Uploads": 6,
+    "Uploads_fertig": 24,
+    "Datei_MiB": 24.0,
+    "Dauer_gesamt_s": 0.71,
+    "Durchsatz_MiB_s_gesamt": 806.6,
+    "je_Upload_s_p50": 0.03,
+    "je_Upload_s_max": 0.62,
+    "erzwungene_Abbrüche": 3,
+    "Wiederaufnahme_ok": 3,
+    "HTTP_Status": {
+     "200": 75,
+     "201": 24
+    },
+    "Fehler": []
+   },
+   "mit_Dateilast": {
+    "Proben": 15,
+    "CPU_Mittel_Prozent": 122.0,
+    "CPU_Spitze_Prozent": 141.0,
+    "RSS_Mittel_MB": 64.3,
+    "RSS_Spitze_MB": 65.4,
+    "Threads_Spitze": 29,
+    "Dateideskriptoren_Spitze": 111,
+    "WAL_Spitze_MB": 1.83,
+    "Runden": 7,
+    "Zustellung_je_Gerät_s_p50": 0.035,
+    "Zustellung_je_Gerät_s_p95": 0.116,
+    "Zustellung_je_Gerät_s_max": 0.166,
+    "Zustellung_letztes_Gerät_s_p50": 0.14,
+    "Zustellung_letztes_Gerät_s_p95": 0.166,
+    "Bedienaktion_HTTP_s_p50": 0.006,
+    "Bedienaktion_HTTP_s_p95": 0.062,
+    "nicht_zugestellt": 0,
+    "Dauer_s": 15.5,
+    "Uploads_währenddessen_fertig": 720,
+    "Upload_Wartezeit_429_Summe_Versuche": 0,
+    "Aufträge_eingereicht": {
+     "collect": 5,
+     "distribute": 13
+    },
+    "Einreichung_abgewiesen": {
+     "distribute_429": 707
+    },
+    "HTTP_Status": {
+     "200": 2160,
+     "201": 720,
+     "202": 18,
+     "429": 707
+    },
+    "Warteschlange_max": 11,
+    "Aufträge_laufend_max": 2,
+    "Aufträge_Zustände_Datenbank": [
+     {
+      "Art": "collect",
+      "Zustand": "done",
+      "Anzahl": 5,
+      "Teilaufträge_ok": 125
+     },
+     {
+      "Art": "distribute",
+      "Zustand": "done",
+      "Anzahl": 3,
+      "Teilaufträge_ok": 75
+     },
+     {
+      "Art": "distribute",
+      "Zustand": "queued",
+      "Anzahl": 8,
+      "Teilaufträge_ok": 0
+     },
+     {
+      "Art": "distribute",
+      "Zustand": "running",
+      "Anzahl": 2,
+      "Teilaufträge_ok": 0
+     }
+    ],
+    "Verteildurchsatz_simuliert_MB_s": 116.0,
+    "Teilaufträge_ok_gesamt": 200,
+    "Fehler_Lehrkräfte": [],
+    "Fehler_Lehrkräfte_Anzahl": 0
+   },
+   "Agentenverkehr_Fehler": 0,
+   "Meldungen_beantwortet": 300,
+   "Erneuerung": {
+    "Geräte": 25,
+    "Erfolgreich": 25,
+    "Fehlgeschlagen": 0,
+    "Fehlerarten": {},
+    "Dauer_gesamt_s": 0.53,
+    "je_Gerät_s_p50": 0.489,
+    "je_Gerät_s_p95": 0.494,
+    "renew_s_p95": 0.485,
+    "confirm_s_p95": 0.344,
+    "Signaturen_laut_Datenbank": 25,
+    "openssl_Aufrufe_Server": 250,
+    "openssl_gleichzeitig_max": 4,
+    "Zertifikate_active_erneuert": 25,
+    "Zertifikate_retiring": 25,
+    "Weg": "echtes mTLS über Loopback (/v1/renew, /v1/renew/confirm), echte openssl-Signatur",
+    "CPU_Mittel_Prozent": 94.8,
+    "RSS_nachher_MB": 67.2
+   },
+   "Nofile_Limit_weich_Lasterzeuger": 1048576,
+   "Laufzeit_Stufe_s": 51
+  },
+  {
+   "Clients": 50,
+   "Basisverkehr": "mTLS-Kanal (WebSocket, wie 0.16.0)",
+   "Leerlauf": {
+    "Proben": 19,
+    "CPU_Mittel_Prozent": 3.0,
+    "CPU_Spitze_Prozent": 51.1,
+    "RSS_Mittel_MB": 64.9,
+    "RSS_Spitze_MB": 65.0,
+    "Threads_Spitze": 16,
+    "Dateideskriptoren_Spitze": 96,
+    "WAL_Spitze_MB": 0.0
+   },
+   "ohne_Dateilast": {
+    "Proben": 6,
+    "CPU_Mittel_Prozent": 15.8,
+    "CPU_Spitze_Prozent": 32.6,
+    "RSS_Mittel_MB": 65.5,
+    "RSS_Spitze_MB": 65.6,
+    "Threads_Spitze": 16,
+    "Dateideskriptoren_Spitze": 121,
+    "WAL_Spitze_MB": 1.26,
+    "Runden": 3,
+    "Zustellung_je_Gerät_s_p50": 0.069,
+    "Zustellung_je_Gerät_s_p95": 0.126,
+    "Zustellung_je_Gerät_s_max": 0.153,
+    "Zustellung_letztes_Gerät_s_p50": 0.137,
+    "Zustellung_letztes_Gerät_s_p95": 0.153,
+    "Bedienaktion_HTTP_s_p50": 0.022,
+    "Bedienaktion_HTTP_s_p95": 0.023,
+    "nicht_zugestellt": 0
+   },
+   "Upload": {
+    "Proben": 1,
+    "Parallele_Uploads": 6,
+    "Uploads_fertig": 24,
+    "Datei_MiB": 24.0,
+    "Dauer_gesamt_s": 0.7,
+    "Durchsatz_MiB_s_gesamt": 827.9,
+    "je_Upload_s_p50": 0.03,
+    "je_Upload_s_max": 0.59,
+    "erzwungene_Abbrüche": 3,
+    "Wiederaufnahme_ok": 3,
+    "HTTP_Status": {
+     "200": 75,
+     "201": 24
+    },
+    "Fehler": []
+   },
+   "mit_Dateilast": {
+    "Proben": 14,
+    "CPU_Mittel_Prozent": 125.7,
+    "CPU_Spitze_Prozent": 157.8,
+    "RSS_Mittel_MB": 75.2,
+    "RSS_Spitze_MB": 76.3,
+    "Threads_Spitze": 28,
+    "Dateideskriptoren_Spitze": 128,
+    "WAL_Spitze_MB": 2.92,
+    "Runden": 7,
+    "Zustellung_je_Gerät_s_p50": 0.049,
+    "Zustellung_je_Gerät_s_p95": 0.111,
+    "Zustellung_je_Gerät_s_max": 0.17,
+    "Zustellung_letztes_Gerät_s_p50": 0.136,
+    "Zustellung_letztes_Gerät_s_p95": 0.17,
+    "Bedienaktion_HTTP_s_p50": 0.009,
+    "Bedienaktion_HTTP_s_p95": 0.107,
+    "nicht_zugestellt": 0,
+    "Dauer_s": 15.5,
+    "Uploads_währenddessen_fertig": 686,
+    "Upload_Wartezeit_429_Summe_Versuche": 0,
+    "Aufträge_eingereicht": {
+     "collect": 5,
+     "distribute": 11
+    },
+    "Einreichung_abgewiesen": {
+     "distribute_429": 675
+    },
+    "HTTP_Status": {
+     "200": 2058,
+     "201": 686,
+     "202": 16,
+     "429": 675
+    },
+    "Warteschlange_max": 11,
+    "Aufträge_laufend_max": 2,
+    "Aufträge_Zustände_Datenbank": [
+     {
+      "Art": "collect",
+      "Zustand": "done",
+      "Anzahl": 4,
+      "Teilaufträge_ok": 200
+     },
+     {
+      "Art": "collect",
+      "Zustand": "running",
+      "Anzahl": 1,
+      "Teilaufträge_ok": 16
+     },
+     {
+      "Art": "distribute",
+      "Zustand": "done",
+      "Anzahl": 1,
+      "Teilaufträge_ok": 50
+     },
+     {
+      "Art": "distribute",
+      "Zustand": "queued",
+      "Anzahl": 9,
+      "Teilaufträge_ok": 0
+     },
+     {
+      "Art": "distribute",
+      "Zustand": "running",
+      "Anzahl": 1,
+      "Teilaufträge_ok": 4
+     }
+    ],
+    "Verteildurchsatz_simuliert_MB_s": 83.5,
+    "Teilaufträge_ok_gesamt": 270,
+    "Fehler_Lehrkräfte": [],
+    "Fehler_Lehrkräfte_Anzahl": 0
+   },
+   "Agentenverkehr_Fehler": 0,
+   "Meldungen_beantwortet": 600,
+   "Erneuerung": {
+    "Geräte": 50,
+    "Erfolgreich": 50,
+    "Fehlgeschlagen": 0,
+    "Fehlerarten": {},
+    "Dauer_gesamt_s": 1.094,
+    "je_Gerät_s_p50": 1.02,
+    "je_Gerät_s_p95": 1.036,
+    "renew_s_p95": 0.959,
+    "confirm_s_p95": 0.853,
+    "Signaturen_laut_Datenbank": 50,
+    "openssl_Aufrufe_Server": 500,
+    "openssl_gleichzeitig_max": 4,
+    "Zertifikate_active_erneuert": 50,
+    "Zertifikate_retiring": 50,
+    "Weg": "echtes mTLS über Loopback (/v1/renew, /v1/renew/confirm), echte openssl-Signatur",
+    "CPU_Mittel_Prozent": 97.8,
+    "RSS_nachher_MB": 84.1
+   },
+   "Nofile_Limit_weich_Lasterzeuger": 1048576,
+   "Laufzeit_Stufe_s": 54
+  },
+  {
+   "Clients": 100,
+   "Basisverkehr": "mTLS-Kanal (WebSocket, wie 0.16.0)",
+   "Leerlauf": {
+    "Proben": 19,
+    "CPU_Mittel_Prozent": 6.4,
+    "CPU_Spitze_Prozent": 113.1,
+    "RSS_Mittel_MB": 83.6,
+    "RSS_Spitze_MB": 83.7,
+    "Threads_Spitze": 16,
+    "Dateideskriptoren_Spitze": 146,
+    "WAL_Spitze_MB": 0.0
+   },
+   "ohne_Dateilast": {
+    "Proben": 6,
+    "CPU_Mittel_Prozent": 29.8,
+    "CPU_Spitze_Prozent": 42.7,
+    "RSS_Mittel_MB": 84.7,
+    "RSS_Spitze_MB": 84.9,
+    "Threads_Spitze": 16,
+    "Dateideskriptoren_Spitze": 172,
+    "WAL_Spitze_MB": 2.21,
+    "Runden": 3,
+    "Zustellung_je_Gerät_s_p50": 0.113,
+    "Zustellung_je_Gerät_s_p95": 0.181,
+    "Zustellung_je_Gerät_s_max": 0.295,
+    "Zustellung_letztes_Gerät_s_p50": 0.19,
+    "Zustellung_letztes_Gerät_s_p95": 0.295,
+    "Bedienaktion_HTTP_s_p50": 0.019,
+    "Bedienaktion_HTTP_s_p95": 0.024,
+    "nicht_zugestellt": 0
+   },
+   "Upload": {
+    "Proben": 1,
+    "Parallele_Uploads": 6,
+    "Uploads_fertig": 24,
+    "Datei_MiB": 24.0,
+    "Dauer_gesamt_s": 0.7,
+    "Durchsatz_MiB_s_gesamt": 826.2,
+    "je_Upload_s_p50": 0.04,
+    "je_Upload_s_max": 0.59,
+    "erzwungene_Abbrüche": 3,
+    "Wiederaufnahme_ok": 3,
+    "HTTP_Status": {
+     "200": 75,
+     "201": 24
+    },
+    "Fehler": []
+   },
+   "mit_Dateilast": {
+    "Proben": 15,
+    "CPU_Mittel_Prozent": 130.2,
+    "CPU_Spitze_Prozent": 182.3,
+    "RSS_Mittel_MB": 94.3,
+    "RSS_Spitze_MB": 95.3,
+    "Threads_Spitze": 29,
+    "Dateideskriptoren_Spitze": 187,
+    "WAL_Spitze_MB": 3.99,
+    "Runden": 7,
+    "Zustellung_je_Gerät_s_p50": 0.106,
+    "Zustellung_je_Gerät_s_p95": 0.295,
+    "Zustellung_je_Gerät_s_max": 0.465,
+    "Zustellung_letztes_Gerät_s_p50": 0.283,
+    "Zustellung_letztes_Gerät_s_p95": 0.465,
+    "Bedienaktion_HTTP_s_p50": 0.01,
+    "Bedienaktion_HTTP_s_p95": 0.21,
+    "nicht_zugestellt": 0,
+    "Dauer_s": 15.5,
+    "Uploads_währenddessen_fertig": 628,
+    "Upload_Wartezeit_429_Summe_Versuche": 0,
+    "Aufträge_eingereicht": {
+     "collect": 5,
+     "distribute": 11
+    },
+    "Einreichung_abgewiesen": {
+     "distribute_429": 617
+    },
+    "HTTP_Status": {
+     "200": 1884,
+     "201": 628,
+     "202": 16,
+     "429": 617
+    },
+    "Warteschlange_max": 13,
+    "Aufträge_laufend_max": 2,
+    "Aufträge_Zustände_Datenbank": [
+     {
+      "Art": "collect",
+      "Zustand": "done",
+      "Anzahl": 1,
+      "Teilaufträge_ok": 100
+     },
+     {
+      "Art": "collect",
+      "Zustand": "queued",
+      "Anzahl": 3,
+      "Teilaufträge_ok": 0
+     },
+     {
+      "Art": "collect",
+      "Zustand": "running",
+      "Anzahl": 1,
+      "Teilaufträge_ok": 88
+     },
+     {
+      "Art": "distribute",
+      "Zustand": "queued",
+      "Anzahl": 10,
+      "Teilaufträge_ok": 0
+     },
+     {
+      "Art": "distribute",
+      "Zustand": "running",
+      "Anzahl": 1,
+      "Teilaufträge_ok": 78
+     }
+    ],
+    "Verteildurchsatz_simuliert_MB_s": 120.7,
+    "Teilaufträge_ok_gesamt": 266,
+    "Fehler_Lehrkräfte": [],
+    "Fehler_Lehrkräfte_Anzahl": 0
+   },
+   "Agentenverkehr_Fehler": 0,
+   "Meldungen_beantwortet": 1200,
+   "Erneuerung": {
+    "Geräte": 100,
+    "Erfolgreich": 100,
+    "Fehlgeschlagen": 0,
+    "Fehlerarten": {},
+    "Dauer_gesamt_s": 2.392,
+    "je_Gerät_s_p50": 2.272,
+    "je_Gerät_s_p95": 2.317,
+    "renew_s_p95": 2.119,
+    "confirm_s_p95": 1.986,
+    "Signaturen_laut_Datenbank": 100,
+    "openssl_Aufrufe_Server": 1000,
+    "openssl_gleichzeitig_max": 4,
+    "Zertifikate_active_erneuert": 100,
+    "Zertifikate_retiring": 100,
+    "Weg": "echtes mTLS über Loopback (/v1/renew, /v1/renew/confirm), echte openssl-Signatur",
+    "CPU_Mittel_Prozent": 104.5,
+    "RSS_nachher_MB": 119.5
+   },
+   "Nofile_Limit_weich_Lasterzeuger": 1048576,
+   "Laufzeit_Stufe_s": 61
+  },
+  {
+   "Clients": 200,
+   "Basisverkehr": "mTLS-Kanal (WebSocket, wie 0.16.0)",
+   "Leerlauf": {
+    "Proben": 19,
+    "CPU_Mittel_Prozent": 12.0,
+    "CPU_Spitze_Prozent": 218.9,
+    "RSS_Mittel_MB": 121.0,
+    "RSS_Spitze_MB": 121.1,
+    "Threads_Spitze": 16,
+    "Dateideskriptoren_Spitze": 246,
+    "WAL_Spitze_MB": 0.0
+   },
+   "ohne_Dateilast": {
+    "Proben": 6,
+    "CPU_Mittel_Prozent": 72.6,
+    "CPU_Spitze_Prozent": 140.9,
+    "RSS_Mittel_MB": 122.5,
+    "RSS_Spitze_MB": 122.7,
+    "Threads_Spitze": 17,
+    "Dateideskriptoren_Spitze": 274,
+    "WAL_Spitze_MB": 4.02,
+    "Runden": 3,
+    "Zustellung_je_Gerät_s_p50": 0.215,
+    "Zustellung_je_Gerät_s_p95": 0.256,
+    "Zustellung_je_Gerät_s_max": 0.513,
+    "Zustellung_letztes_Gerät_s_p50": 0.427,
+    "Zustellung_letztes_Gerät_s_p95": 0.513,
+    "Bedienaktion_HTTP_s_p50": 0.028,
+    "Bedienaktion_HTTP_s_p95": 0.151,
+    "nicht_zugestellt": 0
+   },
+   "Upload": {
+    "Proben": 1,
+    "Parallele_Uploads": 6,
+    "Uploads_fertig": 24,
+    "Datei_MiB": 24.0,
+    "Dauer_gesamt_s": 0.69,
+    "Durchsatz_MiB_s_gesamt": 837.4,
+    "je_Upload_s_p50": 0.03,
+    "je_Upload_s_max": 0.58,
+    "erzwungene_Abbrüche": 3,
+    "Wiederaufnahme_ok": 3,
+    "HTTP_Status": {
+     "200": 75,
+     "201": 24
+    },
+    "Fehler": []
+   },
+   "mit_Dateilast": {
+    "Proben": 15,
+    "CPU_Mittel_Prozent": 153.4,
+    "CPU_Spitze_Prozent": 222.3,
+    "RSS_Mittel_MB": 130.5,
+    "RSS_Spitze_MB": 133.0,
+    "Threads_Spitze": 28,
+    "Dateideskriptoren_Spitze": 285,
+    "WAL_Spitze_MB": 4.01,
+    "Runden": 7,
+    "Zustellung_je_Gerät_s_p50": 0.215,
+    "Zustellung_je_Gerät_s_p95": 0.416,
+    "Zustellung_je_Gerät_s_max": 0.652,
+    "Zustellung_letztes_Gerät_s_p50": 0.535,
+    "Zustellung_letztes_Gerät_s_p95": 0.652,
+    "Bedienaktion_HTTP_s_p50": 0.024,
+    "Bedienaktion_HTTP_s_p95": 0.117,
+    "nicht_zugestellt": 0,
+    "Dauer_s": 15.5,
+    "Uploads_währenddessen_fertig": 562,
+    "Upload_Wartezeit_429_Summe_Versuche": 0,
+    "Aufträge_eingereicht": {
+     "collect": 9,
+     "distribute": 10
+    },
+    "Einreichung_abgewiesen": {
+     "distribute_429": 1114,
+     "collect_429": 1
+    },
+    "HTTP_Status": {
+     "200": 1686,
+     "201": 562,
+     "202": 19,
+     "429": 1115
+    },
+    "Warteschlange_max": 15,
+    "Aufträge_laufend_max": 2,
+    "Aufträge_Zustände_Datenbank": [
+     {
+      "Art": "collect",
+      "Zustand": "done",
+      "Anzahl": 2,
+      "Teilaufträge_ok": 200
+     },
+     {
+      "Art": "collect",
+      "Zustand": "queued",
+      "Anzahl": 5,
+      "Teilaufträge_ok": 0
+     },
+     {
+      "Art": "collect",
+      "Zustand": "running",
+      "Anzahl": 2,
+      "Teilaufträge_ok": 178
+     },
+     {
+      "Art": "distribute",
+      "Zustand": "queued",
+      "Anzahl": 10,
+      "Teilaufträge_ok": 0
+     }
+    ],
+    "Verteildurchsatz_simuliert_MB_s": 0.0,
+    "Teilaufträge_ok_gesamt": 378,
+    "Fehler_Lehrkräfte": [],
+    "Fehler_Lehrkräfte_Anzahl": 0
+   },
+   "Agentenverkehr_Fehler": 0,
+   "Meldungen_beantwortet": 2400,
+   "Erneuerung": {
+    "Geräte": 200,
+    "Erfolgreich": 200,
+    "Fehlgeschlagen": 0,
+    "Fehlerarten": {},
+    "Dauer_gesamt_s": 5.6,
+    "je_Gerät_s_p50": 5.38,
+    "je_Gerät_s_p95": 5.406,
+    "renew_s_p95": 4.997,
+    "confirm_s_p95": 4.817,
+    "Signaturen_laut_Datenbank": 200,
+    "openssl_Aufrufe_Server": 2000,
+    "openssl_gleichzeitig_max": 4,
+    "Zertifikate_active_erneuert": 200,
+    "Zertifikate_retiring": 200,
+    "Weg": "echtes mTLS über Loopback (/v1/renew, /v1/renew/confirm), echte openssl-Signatur",
+    "CPU_Mittel_Prozent": 108.0,
+    "RSS_nachher_MB": 191.0
+   },
+   "Nofile_Limit_weich_Lasterzeuger": 1048576,
+   "Laufzeit_Stufe_s": 68
+  }
+ ]
+}
