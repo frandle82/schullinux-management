@@ -102,3 +102,15 @@ Dieser Nachtrag beschreibt den neuen Korrekturstand auf Basis des unveränderten
 ### Testnachweis dieses Korrekturstands
 
 `bash scripts/test.sh` bestand auf macOS arm64 (Python 3.14.4, Chrome vorhanden) mit Exit 0: **1214 Tests bestanden, 231 erwartete Übersprünge, 0 Fehler**; enthalten sind Paket-/Installer-, Update-/Rollback-, Nginx-Konfigurations-, Profilreset- und Chrome-Browsertest. Der Nginx-Konfigurationstest mit auf dem Pfad installiertem Nginx bleibt dort übersprungen; der oben genannte isolierte TLS-Nginx-Lauf ergänzt ihn. Zusätzlich bestätigten die gezielten Sicherheitsprüfungen die Aufbewahrungssperre, die Prüfungsabgabe-Sperre und `/v1/renew` einschließlich Widerruf. Die allgemeine manuelle Einsammlung besitzt weiterhin keine Einzelprüfsumme; Prüfungsabgaben verwenden weiterhin die Manifest-Prüfsummen. Das ist kein in diesem Korrekturauftrag eingeführter Funktionsumfang und bleibt als Restrisiko dokumentiert.
+
+## 9. Nachtrag: Nginx-Updatepfad (Befund der Codex-Praxisnachprüfung auf `dacae58`)
+
+**Befund:** `scripts/update.sh` rief `deployment/server/nginx-uploads.sh` auf; auf dem Testserver stand noch der von einer früheren Version erzeugte Upload-Block mit `proxy_set_header Connection "";`. Das Skript lehnte den abweichenden Block mit Exit 4 ab, daher wurde `Connection "close"` (C17-006) im realen Updatepfad nicht ausgerollt.
+
+**Korrektur (Inhaltscommit `ed63a75e2f179613df02598e3719ab80705f8638`, Basis `dacae58`):** Nur ein Block, dessen Direktiven **exakt** dem früheren SchulLinux-Block entsprechen (`LEGACY_BODY`), wird automatisch auf `Connection "close"` migriert (mit Sicherung, `nginx -t`, Rollback bei Fehler). Jede weitere Abweichung (zusätzlicher Header, `alias`, `root`, andere Werte, mehrere Blöcke) bleibt Exit 4 ohne Änderung.
+
+**Regression:** `tests/test_nginx_uploads.sh` deckt Migration des Altblocks, Idempotenz danach und Ablehnung eines Altblocks mit lokalem Zusatz ab. Die reale Migration auf dem Testserver wurde von Codex durchgeführt (`nginx -t` bestanden, Sicherung angelegt).
+
+**Test:** `bash scripts/test.sh` (macOS arm64, Chrome): Exit 0, Ran 1214 tests in 170.234s, Installer-, Update/Rollback-, Nginx-, Profilreset- und Browsertest bestanden. Paket- und Dateiprüfsummen unverändert gegenüber Abschnitt 8 (keine Änderung an `agent-packages`, `client`).
+
+**Offen für die unabhängige Nachprüfung:** C17-005 und C17-007 praktisch (Clients waren 0.9.0 am Greeter bzw. 0.7.2), authentifizierter HTTPS-Upload mit gültigem Administratorzugang. Keine Veröffentlichung, kein Merge.
