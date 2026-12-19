@@ -163,7 +163,7 @@ class AgentTest(unittest.TestCase):
         self.assertEqual(self.agents()[0]['state'], 'getrennt')
         self.assertEqual(client.beat()['commands'], [])
         agent = self.agents()[0]
-        self.assertEqual((agent['state'], agent['version'], agent['capabilities']), ('verbunden', client.VERSION, ['heartbeat']))
+        self.assertEqual((agent['state'], agent['version'], agent['capabilities']), ('verbunden', client.VERSION, ['heartbeat', 'cert-renew/1']))
         self.assertEqual(self.call('/api/agents/revoke', 'POST', {'device_id': 1}, self.admin)[2]['revoked'], 1)
         self.assertRaisesRegex(ValueError, 'nicht .*zugelassen', client.beat)
         self.assertEqual(self.agents()[0]['state'], 'gesperrt')
@@ -579,7 +579,7 @@ class AgentTest(unittest.TestCase):
     def test_old_session_agent_gets_no_preview(self):
         running = self.live_setup(old=True)
         time.sleep(1.5)  # weitere Umläufe ändern daran nichts
-        self.assertEqual(self.agents()[0]['capabilities'], ['heartbeat', 'live', 'screenshot'])
+        self.assertEqual(self.agents()[0]['capabilities'], ['heartbeat', 'live', 'screenshot', 'cert-renew/1'])
         self.assertEqual(self.preview(self.admin)[0], '400 Bad Request')
         self.assertEqual(client.execute({'id': 'a', 'action': 'live-start', 'offer': 'v=0', 'mode': 'vorschau'})['ok'], False)
         self.assertEqual(running, {})
@@ -587,7 +587,7 @@ class AgentTest(unittest.TestCase):
 
     def test_preview_reaches_the_session_agent_and_the_single_view_replaces_it(self):
         running = self.live_setup()
-        self.assertEqual(self.agents(self.teacher())[0]['capabilities'], ['heartbeat', 'live', 'preview', 'screenshot'])
+        self.assertEqual(self.agents(self.teacher())[0]['capabilities'], ['heartbeat', 'live', 'preview', 'screenshot', 'cert-renew/1'])
         status, _, data = self.preview(self.admin)
         self.assertEqual(status, '201 Created', data)
         first = data['id']
