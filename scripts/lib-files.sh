@@ -3,9 +3,9 @@
 # Alle Pfade sind relativ zur Release-Wurzel. Kompatibel mit Bash 3.2 (keine assoziativen Arrays, keine leeren Arrays).
 
 # Python-Module des Dienstes (werden vor jeder Änderung am System auf Syntaxfehler geprüft).
-SL_PY_MODULES=(app.py manage.py agent_server.py agent_update.py onboarding.py sysmon.py agent_async.py agent_channel.py client/schullinux_school.py)
+SL_PY_MODULES=(app.py manage.py agent_server.py agent_update.py onboarding.py sysmon.py agent_async.py agent_channel.py storage.py certlife.py client/schullinux_school.py)
 # Anwendungsdateien unter APP/ (Modus 644). onboarding.py wird von app.py und agent_server.py importiert.
-SL_CODE_FILES=(app.py manage.py agent_server.py agent_update.py onboarding.py sysmon.py agent_async.py agent_channel.py VERSION)
+SL_CODE_FILES=(app.py manage.py agent_server.py agent_update.py onboarding.py sysmon.py agent_async.py agent_channel.py storage.py certlife.py VERSION)
 # Client-Programme und -Installer unter APP/client/ (Modus 755); der Server liefert sie an Clients aus.
 SL_CLIENT_SCRIPTS=(install-transfer-client.sh schullinux-transfer-sync install-maintenance-client.sh schullinux-maint schullinux-maint-gate schullinux-internet install-agent-client.sh schullinux-agent schullinux-helper schullinux-session-agent schullinux-unlock schullinux-updater schullinux-client-setup schullinux-setup-helper schullinux-setup-gui)
 # Client-Dateien ohne Ausführungsrecht unter APP/client/ (Modus 644); onboarding.py lädt schullinux_school.py von dort.
