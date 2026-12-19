@@ -1,6 +1,6 @@
 # Praxisabnahme 0.16.0 (persistenter Agentenkanal, Stabilisierung, Dateiübertragung)
 
-**Status: nicht durchgeführt.** Diese Liste ist die Vorlage für Andreas. Bis zum Abschluss aller Szenarien gilt 0.16.0 als nicht praktisch erprobt; die Hardware-Mindestanforderungen (HARDWARE_REQUIREMENTS.md) bleiben unverändert. Ein Punkt gilt nur als bestanden, wenn das Ergebnis am echten Gerät beobachtet wurde. Simulierte Werte stehen in LASTTEST_0.16.0.md und ersetzen keinen dieser Punkte. **Keine Installation auf Schulserver oder Schülerclients ohne ausdrückliche Freigabe.**
+**Status: teilweise durchgeführt.** Die unten dokumentierten Ergebnisse stammen ausschließlich von nichtproduktiven Testsystemen am 18.12.2026. Bis zum Abschluss aller Szenarien gilt 0.16.0 als nicht praktisch erprobt; die Hardware-Mindestanforderungen (HARDWARE_REQUIREMENTS.md) bleiben unverändert. Ein Punkt gilt nur als bestanden, wenn das Ergebnis am echten Gerät beobachtet wurde. Simulierte Werte stehen in LASTTEST_0.16.0.md und ersetzen keinen dieser Punkte.
 
 ## Testumgebung (auszufüllen)
 | Rolle | Gerät | Eintrag |
@@ -9,6 +9,8 @@
 | Server Raspberry Pi 5 | 4 GB oder 8 GB, SSD oder SD | Netzteil, Kühlung, Datenträger |
 | Clients | mindestens 2 echte Xubuntu-Clients (Agent 0.7.2 und 0.8.0 gleichzeitig), für Last ein zweiter Rechner mit `tools/loadtest_tls.py` | |
 | Verwaltung | iPad (Safari), PC-Browser | |
+
+Tatsächlich verwendet: Debian 13 (x86-64, 1 CPU-Kern, 967 MiB RAM) als Managementserver und zwei registrierte Ubuntu-26.04.1-Testclients. Die Zielhardware und ein iPad waren nicht verfügbar. Der Server lief mit `engine: async`, `LimitNOFILE=524288`; das Update ergänzte `X-Real-IP` und sicherte die vorherige Nginx-Konfiguration.
 
 Vorbereitung: Sicherung prüfen, `sqlite3 /var/lib/schullinux/db.sqlite ".backup /root/vor-0.16.0.sqlite"`, Version und Commit notieren, `"engine": "async"` in `/etc/schullinux/agent.json` setzen, `X-Real-IP` in der Nginx-Konfiguration ergänzen (`proxy_set_header X-Real-IP $remote_addr;`, danach `nginx -t` und Neuladen), `LimitNOFILE` des Dienstes prüfen (mindestens 4096).
 
@@ -49,7 +51,23 @@ Vorbereitung: Sicherung prüfen, `sqlite3 /var/lib/schullinux/db.sqlite ".backup
 ## Ergebnisse
 | Nr | Ergebnis | Beobachtung | Datum |
 | --- | --- | --- | --- |
-| 1–23 | offen | Nicht durchgeführt. | |
+| 1 | offen | Neuinstallation auf leerem Debian-13-System nicht durchgeführt. | |
+| 2 | bestanden | Update 0.15.0 → 0.16.0 über `schullinux-update v0.16.0`; Health 0.16.0, beide Dienste aktiv, Datenbankintegrität `ok`, zwei bestehende 0.7.2-Agenten wieder verbunden und Nachricht an beide erfolgreich. | 2026-12-18 |
+| 3 | offen | Rückkehr des Servers auf 0.15.0 mit einem 0.8.0-Agenten nicht wiederholt. | |
+| 4 | bestanden | Client1 0.7.2 → 0.8.0 zentral aktualisiert; `channel: true` und `agenten.kanaele: 1`. Danach zentral auf 0.7.2 wiederhergestellt; verbunden, `channel: false`. | 2026-12-18 |
+| 5 | nicht durchführbar | Das 0.16.0-Clientpaket wurde auf dem Testserver nicht erzeugt; keine Neuinstallation mit `.deb`. | |
+| 6 | bestanden | Mit Agent 0.8.0/Kanal: Nachricht bestätigt; Sperren 0,528 s, Entsperren 0,408 s, Screenshot als JPEG (13.842 Byte). | 2026-12-18 |
+| 7 | teilweise | Agentendienst statt WLAN für den Ausfall gestoppt. Auftrag blieb `pending` und wurde nach der Wiederverbindung genau einmal erfolgreich ausgeführt; die tatsächliche Zustellung erfolgte nach 107 s und ist damit auffällig langsam. Kabel-/WLAN-Trennung nach exakt 20 s noch offen. | 2026-12-18 |
+| 8 | offen | Kein zweites Netz bzw. Access Point für Roaming-Test. | |
+| 9 | offen | Serverneustart mit laufendem Kanalauftrag nicht geprüft. | |
+| 10 | offen | `kill -9` des Client-Agenten mit `seen.json`-Prüfung nicht durchgeführt. | |
+| 11 | offen | Widerruf und Wiederregistrierung wurden für 0.15.0 geprüft, nicht mit offenem 0.16.0-Kanal. | |
+| 12 | offen | Stromtrennung mit zugestelltem Auftrag nicht durchgeführt. | |
+| 13 | nicht durchführbar | Kein Image-Klon bzw. kein zweiter Agent mit derselben Identität vorbereitet. | |
+| 14 | teilweise | Zwei 0.7.2-Agenten blieben nach dem Serverupdate per Langabfrage verbunden. Die explizite Servereinstellung `channel: false` wurde nicht gesetzt. | 2026-12-18 |
+| 15–18 | offen | Zielhardware (4 Kerne/4 GB), Raspberry Pi 5 und Lastgenerator auf zweitem Rechner nicht vorhanden. | |
+| 19–22 | offen | Transfer- und Prüfungsabschluss-Lasttests nicht durchgeführt; nur zwei Clients verfügbar. | |
+| 23 | nicht durchführbar | Kein iPad/Safari verfügbar. | |
 
 ## Zusätzliche Prüfpunkte (Entscheidungen vom 18.12.2026)
 - **Verzeichniskonzept:** Migration auf einem Bestandsclient; bearbeitete Datei in `~/Unterricht` bleibt bei neuerem Original erhalten und die neue Fassung erscheint als „Name (neu von Lehrkraft).ext“; `~/Arbeitsdateien` überlebt den Profilreset (Sicherung `arbeit/`); Path-Unit löst nach Reset und Änderung in `~/Abgabe` aus; LibreOffice mit Ordner 0555.
