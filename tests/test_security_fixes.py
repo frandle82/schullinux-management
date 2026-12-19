@@ -239,8 +239,12 @@ class CollectChecksTest(ApiCase):
     def test_collect_from_device_names_cannot_escape_and_oversize_files_are_dropped(self):
         listing = "sftp> ls -1 abgabe\n../../evil\nabgabe/ok.txt\nabgabe/gross.bin\n.manifest.json\nsub/dir.txt\n..\n"
 
+        calls = []
         def fake_sftp(host, commands):
+            calls.extend(commands)
             if commands[0].startswith('ls'):
+                if commands[0].startswith('ls -ln'):
+                    return '-rw-r--r-- 1 1000 1000 %d Jan 1 00:00 %s\n' % (50 if 'gross' in commands[0] else 3, commands[0].split('/')[-1])
                 return listing
             target = Path(commands[0].split(' ', 1)[1].split(' ')[-1].strip("'"))
             target.write_bytes(b'x' * (50 if 'gross' in commands[0] else 3))
@@ -254,6 +258,7 @@ class CollectChecksTest(ApiCase):
         self.assertTrue(all(str(p).startswith(str(out)) for _, p in received))
         self.assertEqual(len(failed), 1)
         self.assertIn('gross.bin', failed[0])
+        self.assertFalse(any(command.startswith('get ') and 'gross.bin' in command for command in calls), 'Übergroße Datei darf nicht vollständig abgerufen werden')
         self.assertFalse(any('gross' in p.name or p.stat().st_size > 10 for p in out.iterdir()))
         self.assertEqual(skipped, [])  # '..' und Punktdateien werden still ignoriert
 

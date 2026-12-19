@@ -136,6 +136,7 @@ class AppTest(unittest.TestCase):
   original=app.sftp
   def fake_sftp(_host,commands):
    command=commands[0]
+   if command.startswith('ls -ln '): return '-rw-r--r-- 1 1 1 11 Jan 1 00:00 abgabe-test.txt\n'
    if command.startswith('ls '): return 'abgabe/abgabe-test.txt\n'
    if command.startswith('get '):
     local=Path(shlex.split(command)[2]);local.write_text('eingesammelt')
@@ -165,6 +166,7 @@ class AppTest(unittest.TestCase):
   head=self.admin_session()
   def fake(host,commands):
    words=shlex.split(commands[0])
+   if words[:2]==['ls','-ln']:return '-rw-r--r-- 1 1 1 10 Jan 1 00:00 '+words[-1].rsplit('/',1)[-1]+'\n'
    if words[0]=='ls':return listing
    if get:get(words[1])
    Path(words[2]).write_text(words[1]);return ''
@@ -210,6 +212,7 @@ class AppTest(unittest.TestCase):
   head=self.admin_session();folder=app.DATA/'collections';folder.mkdir(parents=True,exist_ok=True);old=set(folder.iterdir())
   def fake(host,commands):
    words=shlex.split(commands[0])
+   if words[:2]==['ls','-ln']:return '-rw-r--r-- 1 1 1 1 Jan 1 00:00 a.txt\n'
    if words[0]=='ls':return 'abgabe/a.txt\n'
    Path(words[2]).write_text('a');return ''
   with patch.object(app,'sftp',fake),patch.object(zipfile.ZipFile,'write',side_effect=OSError(28,'Platte voll')):
@@ -290,6 +293,7 @@ class AppTest(unittest.TestCase):
   self.assertEqual(status,'403 Forbidden')
   original=app.sftp
   def fake_sftp(_host,commands):
+   if commands[0].startswith('ls -ln '):return '-rw-r--r-- 1 1 1 1 Jan 1 00:00 test.txt\n'
    if commands[0].startswith('ls '): return 'abgabe/test.txt\n'
    Path(shlex.split(commands[0])[2]).write_text('test');return ''
   try:
@@ -334,6 +338,7 @@ class AppTest(unittest.TestCase):
   def fake_v(host,calls):vcalls.append((host,[(u,a,x) for u,a,x in calls]))
   def fake_t(host,local,remote='unterricht'):tcalls.append((host,Path(local).name))
   def fake_sftp(_h,commands):
+   if commands[0].startswith('ls -ln '):return '-rw-r--r-- 1 1 1 1 Jan 1 00:00 loesung.txt\n'
    if commands[0].startswith('ls '):return 'abgabe/loesung.txt\n'
    Path(shlex.split(commands[0])[2]).write_text('x');return ''
   try:

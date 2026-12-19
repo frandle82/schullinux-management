@@ -51,10 +51,12 @@ WAITING = {}  # Auftrag -> Zeitpunkt: Nachricht mit Bestätigung, auf Klick wart
 # Zustellung nach dem Start (Praxisabnahme 0.16.0, Szenario 7): Der Server stellt Aktionen erst zu, wenn die Fähigkeit gemeldet ist.
 # Sie steht aber erst nach dem ersten Abgleich mit dem Sitzungs-Agenten fest; das war bis zu zwei volle Pausen später.
 STARTUP_WINDOW, STARTUP_PAUSE = 300, 5  # Sekunden: so lange gilt die kurze Pause nach Anmeldung der Schülersitzung; deren Obergrenze
+AGENT_STARTUP_WINDOW, AGENT_STARTUP_PAUSE = 15, 1  # Nach einem Dienststart kann der Sitzungs-Agent seinen Socket erst später verbinden. Bis dahin nicht einen vollen 25-s-Takt warten.
 RECAP_LIMIT, RECAP_PERIOD = 6, 60  # höchstens so viele sofortige Folgemeldungen je Zeitraum (Schutz vor flatternden Fähigkeiten)
 REPORTED = None  # Fähigkeiten der jüngsten Meldung dieses Umlaufs
 RECAPS = collections.deque()  # Zeitpunkte sofortiger Folgemeldungen
 FAST = {"until": 0.0, "present": False}  # Ende des Startfensters; war eine Schülersitzung beim letzten Umlauf da?
+AGENT_STARTUP_UNTIL = 0.0  # monotonic: nur nach Dienststart, begrenzt deshalb die zusätzlichen Meldungen auch ohne erkannte Schülersitzung
 # Neue Aufträge und Fähigkeiten der Version 0.9.0; der alte Server kennt nur Fähigkeiten ohne Schrägstrich (valid_report).
 EXAM_CLOSE, CERT_RENEW = "exam-close/1", "cert-renew/1"
 CLOSURE_CAPS_FILE = Path(os.getenv("SCHULLINUX_TRANSFER_CAPS", "/etc/schullinux-transfer-closure"))  # nur der Transfer-Installer (root) legt sie an
@@ -1390,6 +1392,14 @@ def quick_pause(pause, reported):
     if reported is not None and capabilities() != reported and len(RECAPS) < RECAP_LIMIT:
         RECAPS.append(now)
         return 0
+    # Der Sitzungs-Agent verbindet sich nach einem Neustart des Systemdienstes
+    # asynchron mit dem neu angelegten Unix-Socket. Ohne diese kurze Startphase
+    # würde ein Auftrag wie „Nachricht“ bis zum regulären Kanalintervall (25 s)
+    # warten, wenn die Schülersitzung gerade nicht über /run/user erkennbar ist.
+    # Die Phase ist zeitlich eng und endet sofort, sobald sich die Fähigkeiten
+    # geändert haben (oben); sie kann keine Aufträge doppelt zustellen.
+    if LINK and now < AGENT_STARTUP_UNTIL and not LINK.connected():
+        return min(pause, AGENT_STARTUP_PAUSE)
     if session_pending():
         return min(pause, random.uniform(1, STARTUP_PAUSE))
     return pause
@@ -1439,7 +1449,8 @@ def step(result, wait=25):
 
 
 def run():
-    global LINK, STREAMS
+    global LINK, STREAMS, AGENT_STARTUP_UNTIL
+    AGENT_STARTUP_UNTIL = time.monotonic() + AGENT_STARTUP_WINDOW
     try:
         LINK = SessionLink(SESSION_SOCKET)
     except OSError as error:

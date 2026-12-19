@@ -560,7 +560,8 @@ class StartupDeliveryTest(BeatCase):
         self.start = self.clock.now
         for patcher in (patch.object(agent, 'time', self.clock), patch.object(agent, 'student_session', lambda: self.session, create=True),
                         patch.object(agent, 'REPORTED', None, create=True), patch.object(agent, 'RECAPS', agent.collections.deque(), create=True),
-                        patch.object(agent, 'FAST', {'until': 0.0, 'present': False}, create=True)):
+                        patch.object(agent, 'FAST', {'until': 0.0, 'present': False}, create=True),
+                        patch.object(agent, 'AGENT_STARTUP_UNTIL', 0.0, create=True)):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.session = True
@@ -588,6 +589,15 @@ class StartupDeliveryTest(BeatCase):
         self.loop(StartLink(self.clock, connects_at=self.start + 3), 120)
         self.assertIsNotNone(self.first_full())
         self.assertLessEqual(self.first_full() - 3, 10, self.times)  # vorher: 57 s (zwei Pausen zu je 30 s)
+
+    def test_agent_restart_rechecks_a_late_session_socket_within_ten_seconds_without_run_user_marker(self):
+        """C17-007: Nach einem Dienstneustart kann /run/user kurz fehlen, obwohl der Sitzungs-Agent gleich wieder verbindet.
+        Die zusätzliche, begrenzte Startabfrage darf dann keinen 25-s-Zustelltakt verursachen."""
+        self.session = False
+        agent.AGENT_STARTUP_UNTIL = self.start + agent.AGENT_STARTUP_WINDOW
+        self.loop(StartLink(self.clock, connects_at=self.start + 3), 20)
+        self.assertIsNotNone(self.first_full())
+        self.assertLessEqual(self.first_full(), 10, self.times)
 
     def test_changed_capabilities_after_sync_are_reported_at_once(self):
         self.session = False  # kein Startfenster: allein die Änderung nach sync() zählt

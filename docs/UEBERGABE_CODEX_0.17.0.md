@@ -75,3 +75,30 @@ Vor dem Commit wurde zusätzlich der unveränderte Vorgängerstand `d53df43` mit
 - C17-003: Die Korrektur ist nur simuliert belegt (Loopback, SFTP-Attrappe). Weniger parallele Aufträge senken den Verteildurchsatz; die 50-Clients/3-Lehrkräfte/30-Minuten-Prüfung auf Zielhardware (A9) bleibt maßgeblich. Die Warteschlangenbegrenzung (5 Aufträge je Benutzer, 20 gesamt) weist schnelle Folgeeinreichungen mit 429 ab (erwartet).
 - Weitere in `SICHERHEITSPRUEFUNG_0.17.0.md` genannte niedrige und mittlere Restrisiken sind nicht als geschlossen zu übernehmen.
 - Der Async-Server ist weiterhin **nicht** Standard (Entscheidung nach A12).
+
+## 8. Korrekturstand nach Codex-Praxisabnahme
+
+Dieser Nachtrag beschreibt einen **neuen, noch zu committenden Abnahmekandidaten** auf Basis des unveränderten Kandidaten `69033b41c5fc7e4f2e9777ecacb9ea0719c3aa53`. Seine Commit-SHA wird erst mit dem abschließenden Dokumentationscommit festgelegt und außerhalb dieser Datei übergeben.
+
+| Befund | Ursache und Korrektur | Regression / Nachweis |
+| --- | --- | --- |
+| C17-005 | `restored` übernahm bei leerem Fehlerfeld den Standard `failed`. Wiederherstellungen speichern nun die erwartete Version der letzten erfolgreichen Aktualisierung und werden nur bei derselben Version als `restored` ohne Fehler beendet; jede Abweichung endet eindeutig als `failed/version`. | `tests/test_agent_update.py`: erfolgreiche Wiederherstellung, leere Fehlerfelder und falsche Zielversion. |
+| C17-006 | Der untersuchte Risikopfad war die Kombination aus HTTP/1.1-Upstream-Keepalive und dem HTTP/1.0-`wsgiref`-Antwortabschluss. Die Konfiguration erzwingt für Abschnittsanfragen nun `Connection: close`; Request-Streaming, Content-Length, `Content-Range`, CSRF und die Prüfsumme bleiben unverändert. Der in der Praxis beobachtete 30-s-Timeout ließ sich im lokalen Nginx-Aufbau nicht erneut erzwingen. | Echter isolierter Nginx 1.31.11 mit TLS: Login, 1-MiB-Upload in zwei 512-KiB-Abschnitten, beide 200-Antworten, HEAD-Wiederaufnahme und finaler SHA-256-Abschluss. Die Nachprüfung auf Debian-Nginx bleibt Pflicht. |
+| C17-007 | Nach Agentenneustart konnte ein verspätet verbundener Sitzungs-Agent bei fehlendem `/run/user` erst nach dem regulären 25-s-Takt gemeldet werden. Die ersten 15 s fragen höchstens sekündlich nach; bei geänderten Fähigkeiten folgt weiterhin sofort genau eine Meldung. | `tests/test_agent_client.py`: Socket nach 3 s, ohne `/run/user`-Marker; volle Fähigkeiten binnen höchstens 10 s. Genau-einmal-Schutz bleibt getestet. |
+| SFTP-Größenlimit | Der Server prüfte die Größe erst nach dem vollständigen Download. Er liest sie jetzt vor `get` über `sftp ls -ln` und lehnt nicht lesbare Angaben geschlossen ab; der Nachcheck nach `get` schützt gegen einen Größenwechsel. | `tests/test_security_fixes.py`: übergroße Datei löst kein `get` aus. |
+
+### Paketprüfsummen dieses Korrekturstands (Entwicklungsschlüssel `5ea374e86d65911c`, kein Release)
+
+| Artefakt | SHA-256 |
+| --- | --- |
+| `agent-packages/0.9.0/package.tar.gz` | `9dbeae507ab2c15fedc079a57aa2867339fac8dfbf000a994b8ceca36d91e846` |
+| `agent-packages/0.9.0/manifest.json` | `6ac678e7e7f1532a5e3d97b2cf806fbdb19b6d5243fb19880da57338e946d132` |
+| `agent-packages/0.9.0/manifest.sig` | `9f5c43d0d4c08b9602bfa2d95effadd4fbd3a6b186b1e0889662adad5e1b240c` |
+| `agent-packages/client/schullinux-client_0.17.0_all.deb` | `093bfc9799146f199b2b70034afbd4e9c3b98d8419370b7747f7af78d45781f0` |
+| `agent-packages/client/schullinux-client_0.17.0_all.deb.sig` | `c750cf104de69eba771dec2dcf5166d4274ad97d5c8806e462ac997e974c24c7` |
+
+`python3 tools/agentpkg.py check` und `debcheck` bestanden. Der Entwicklungsschlüssel bleibt ein Produktiv-Release-Blocker.
+
+### Testnachweis dieses Korrekturstands
+
+`bash scripts/test.sh` bestand auf macOS arm64 (Python 3.14.4, Chrome vorhanden) mit Exit 0: **1214 Tests bestanden, 231 erwartete Übersprünge, 0 Fehler**; enthalten sind Paket-/Installer-, Update-/Rollback-, Nginx-Konfigurations-, Profilreset- und Chrome-Browsertest. Der Nginx-Konfigurationstest mit auf dem Pfad installiertem Nginx bleibt dort übersprungen; der oben genannte isolierte TLS-Nginx-Lauf ergänzt ihn. Zusätzlich bestätigten die gezielten Sicherheitsprüfungen die Aufbewahrungssperre, die Prüfungsabgabe-Sperre und `/v1/renew` einschließlich Widerruf. Die allgemeine manuelle Einsammlung besitzt weiterhin keine Einzelprüfsumme; Prüfungsabgaben verwenden weiterhin die Manifest-Prüfsummen. Das ist kein in diesem Korrekturauftrag eingeführter Funktionsumfang und bleibt als Restrisiko dokumentiert.

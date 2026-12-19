@@ -552,16 +552,30 @@ def collection_files(host):
    LOG.warning("Ignoriere unsicheren SFTP-Dateinamen von %s: %r",host,line);skipped.append(printable(filename or line))
  if len(skipped)>MAX_SKIPPED:skipped[MAX_SKIPPED:]=[f"… und {len(skipped)-MAX_SKIPPED} weitere"]
  return sorted(files),skipped
+def sftp_submission_size(host,filename):
+ """Dateigröße vor dem Abruf aus dem Chroot bestimmen. Ein übergroßes Schülerobjekt
+ wird so nie vollständig auf den Server kopiert. Nicht eindeutig lesbare Antworten
+ werden abgelehnt (fail closed), statt die Größenbegrenzung zu umgehen."""
+ output=sftp(host,[f"ls -ln {shlex.quote('abgabe/'+filename)}"])
+ for line in output.split("\n"):
+  line=line.rstrip("\r")
+  if not line or line.startswith("sftp> "):continue
+  # OpenSSH-sftp: mode links uid gid size date time-or-year name
+  match=re.match(r"^[bcdlps-][rwxStTs-]{9}\s+\d+\s+\d+\s+\d+\s+(\d+)\s+",line)
+  if match:return int(match.group(1))
+ raise ValueError("Dateigröße vor dem Abruf nicht feststellbar")
 def collect_from_device(device,target):
  """(geholte (Name, Pfad), übersprungene Namen, Fehler); ein Fehler verwirft nur die betroffene Datei."""
  files,skipped=collection_files(device["host"]); received=[]; failed=[]
  for number,filename in enumerate(files):
   local=target/f"{device['id']}-{number}"  # lokal ohne Schülernamen: 120 Zeichen können 255 Bytes übersteigen
   try:
+   if sftp_submission_size(device["host"],filename)>MAX_UPLOAD:
+    raise ValueError(f"Datei größer als {MAX_UPLOAD//2**20} MB, vor dem Abruf verworfen")
    sftp(device["host"],[f"get {shlex.quote('abgabe/'+filename)} {shlex.quote(str(local))}"])
    os.chmod(local,0o600)  # sftp übernimmt die Rechte des Originals, auch ohne Leserecht
    if local.stat().st_size>MAX_UPLOAD:
-    local.unlink(missing_ok=True);raise ValueError(f"Datei größer als {MAX_UPLOAD//2**20} MB, verworfen")  # kein Schüler-Datenträgerfüller im Archiv
+    local.unlink(missing_ok=True);raise ValueError(f"Datei größer als {MAX_UPLOAD//2**20} MB, verworfen")  # Schutz gegen Größenwechsel zwischen Vorabprüfung und get
    received.append((filename,local))
   except Exception as e:
    LOG.warning("Abgabe %r von %s nicht abgeholt: %s",filename,device["host"],e)

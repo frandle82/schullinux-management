@@ -34,7 +34,7 @@ for good in ("/api/uploads", "/api/uploads/" + "0123456789abcdef" * 2, "/api/upl
     need(rx.search(good), "muss passen: " + good)
 for bad in ("/api/uploads/", "/api/uploads/xyz", "/api/uploads/" + "A" * 32, "/api/uploads/" + "a" * 31, "/api/uploads/" + "a" * 33, "/api/uploads/" + "a" * 32 + "/x", "/api/uploadsx", "/x/api/uploads", "/api/files/upload", "/api/files", "/api/upload"):
     need(not rx.search(bad), "darf nicht passen: " + bad)
-for d in ("client_max_body_size 9m", "proxy_request_buffering off", "proxy_http_version 1.1", "proxy_pass http://127.0.0.1:8000", "proxy_set_header Host $host",
+for d in ("client_max_body_size 9m", "proxy_request_buffering off", "proxy_http_version 1.1", 'proxy_set_header Connection "close"', "proxy_pass http://127.0.0.1:8000", "proxy_set_header Host $host",
           "proxy_set_header X-Real-IP $remote_addr", "proxy_set_header X-Forwarded-Proto https", "proxy_read_timeout 120s", "proxy_send_timeout 120s"):
     need(d in body, "fehlt im Upload-Block: " + d)
 need(not any(d.startswith(("proxy_buffering", "alias", "root", "autoindex", "client_body_temp_path")) for d in body), "unerwartete Direktive im Upload-Block")

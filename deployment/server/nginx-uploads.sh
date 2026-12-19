@@ -27,7 +27,7 @@ BODY = [
     "client_max_body_size 9m;",
     "proxy_request_buffering off;",
     "proxy_http_version 1.1;",
-    'proxy_set_header Connection "";',
+    'proxy_set_header Connection "close";',
     "proxy_read_timeout 120s;",
     "proxy_send_timeout 120s;",
     "proxy_pass http://127.0.0.1:8000;",
@@ -66,7 +66,9 @@ def directives(body): return {norm(d) for d in body.split(";") if d.strip()}
 found = [b for b in blocks()]
 uploads = [b for b in found if "/api/uploads" in b[1]]
 if uploads:
-    ok = len(uploads) == 1 and norm(uploads[0][1]) == HEAD and {norm(d.rstrip(";")) for d in BODY} <= directives(uploads[0][2])
+    # directives() arbeitet auf maskiertem Text; auch erwartete Werte maskieren,
+    # damit nichtleere Zeichenketten wie Connection "close" idempotent bleiben.
+    ok = len(uploads) == 1 and norm(uploads[0][1]) == HEAD and {norm(mask(d).rstrip(";")) for d in BODY} <= directives(uploads[0][2])
     if ok:
         print("Route /api/uploads ist bereits eingerichtet; nichts zu tun."); sys.exit(0)
     print("Ein location-Block für /api/uploads ist vorhanden, weicht aber ab; nichts geändert. " + MANUAL, file=sys.stderr); sys.exit(4)
