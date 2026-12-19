@@ -245,7 +245,7 @@ class AgentTest(unittest.TestCase):
 
     def fake_client(self, port):
         """Echter Agent und echter Root-Helfer; nur das Sperrskript selbst ist eine Attrappe."""
-        helper = SourceFileLoader('slmc_helper', str(ROOT / 'client/schullinux-helper')).load_module()
+        helper = SourceFileLoader('slmc_helper_agent_test', str(ROOT / 'client/schullinux-helper')).load_module()
         state = {'blocked': False, 'calls': []}
         real = helper.subprocess.run
 
