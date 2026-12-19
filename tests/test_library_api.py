@@ -104,10 +104,10 @@ class LibraryApiTest(LibraryCase):
         limits = {'library_per_owner': (3000, 1, 2 ** 40), 'library_total': (10 ** 6, 1, 2 ** 40)}
         with patch.dict(storage.SETTINGS, limits):
             with app.con() as c:
-                storage.set_setting(c, 'library_per_owner', 1500)  # storage.reserve zählt die offene Sitzung doppelt
+                storage.set_setting(c, 'library_per_owner', 1500)
                 storage.set_setting(c, 'library_total', 5000)
             self.create(self.alice, b'a' * 600, 'Eins')
-            status, _, out = self.call('/api/uploads', 'POST', {'filename': 'b.bin', 'size': 600, 'sha256': sha(b'b' * 600), 'purpose': 'library'}, self.alice)
+            status, _, out = self.call('/api/uploads', 'POST', {'filename': 'b.bin', 'size': 1000, 'sha256': sha(b'b' * 1000), 'purpose': 'library'}, self.alice)
             self.assertEqual((status, out.get('code')), ('507 Insufficient Storage', 'quota'))
             usage = self.call('/api/library/usage', headers=self.admin)[2]
             self.assertEqual((usage['total_bytes'], usage['quota_total']), (600, 5000))

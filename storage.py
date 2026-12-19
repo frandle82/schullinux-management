@@ -266,7 +266,9 @@ def reserve(c, table, row_id, need, path=".", owner_id=None, library_used=None, 
         current = row[0]
         settings = get_all(c)
         if library_used is not None:
-            check_quota(c, need if quota_add is None else quota_add, owner_id, library_used(c, owner_id), settings)
+            # Eine Upload-Sitzung zählt über library_pending bereits mit (Zeile existiert): sonst würde sie doppelt gerechnet.
+            default_add = 0 if table == "upload_sessions" else need
+            check_quota(c, default_add if quota_add is None else quota_add, owner_id, library_used(c, owner_id), settings)
         # Die eigene bisherige Reservierung zählt nur bei add=True weiter (dann kommt need obendrauf).
         admit(c, need, path, exclude=None if add else (table, row_id), fs=fs, settings=settings)
         value = current + need if add else need
