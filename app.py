@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
-import agent_server, agent_update, onboarding, sysmon
+import agent_server, agent_update, onboarding, storage, sysmon
 
 VERSION="0.16.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
@@ -164,6 +164,7 @@ def migrate(c):
  c.execute("CREATE TABLE IF NOT EXISTS device_selection(user_id INTEGER PRIMARY KEY,device_ids TEXT NOT NULL,updated_at INTEGER NOT NULL)")
  c.execute("CREATE TABLE IF NOT EXISTS archive_meta(id TEXT PRIMARY KEY,exam_id TEXT,status TEXT NOT NULL DEFAULT 'unbekannt',created_at INTEGER NOT NULL,downloaded_at INTEGER)")  # 0.16.0, rein additiv
  agent_server.migrate(c)
+ storage.migrate(c)  # 0.17.0: Einstellungen, Löschprotokoll, Upload- und Übertragungstabellen (additiv)
  c.execute("INSERT OR REPLACE INTO schema_migrations(version,applied_at) VALUES('0.3.0',?)",(now(),))
 def password_hash(pw,salt=None):
  salt=salt or secrets.token_bytes(16); return base64.b64encode(salt+hashlib.pbkdf2_hmac("sha256",pw.encode(),salt,310000)).decode()
