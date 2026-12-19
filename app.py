@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
-import agent_server, agent_update, onboarding, storage, sysmon, transfers, uploads
+import agent_server, agent_update, exams_close, library, onboarding, storage, sysmon, transfers, uploads
 
 VERSION="0.16.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
@@ -54,10 +54,10 @@ class Throttle:
    for store in (self.fails,self.locked,self.ufails,self.ulocked):store.pop(key,None)
 LOGIN_THROTTLE=Throttle()
 DUMMY_HASH=base64.b64encode(b"\0"*16+hashlib.pbkdf2_hmac("sha256",b"kein Konto",b"\0"*16,310000)).decode()
-EXAM_STARTING,EXAM_ENDING=set(),set()
+EXAM_STARTING=set()  # Beenden wird seit 0.17.0 über die Zeile exam_closures (eindeutiger Teilindex) serialisiert
 # Automatischer Abschluss: erst nach der Nachfrist, weil die Clients nur einmal pro Minute synchronisieren.
 # Länger Überfälliges (z. B. nach Serverausfall) bleibt liegen, damit keine Geräte späterer Stunden gesperrt werden.
-EXAM_AUTO_GRACE,EXAM_AUTO_LATEST,EXAM_AUTO_FAILED=75,15*60,set()
+EXAM_AUTO_GRACE,EXAM_AUTO_LATEST=75,15*60
 def now(): return datetime.now(timezone.utc).isoformat()
 SYNCHRONOUS=os.getenv("SCHULLINUX_SQLITE_SYNCHRONOUS","FULL").upper() if os.getenv("SCHULLINUX_SQLITE_SYNCHRONOUS","FULL").upper() in ("FULL","NORMAL") else "FULL"
 class Connection(sqlite3.Connection):
@@ -89,8 +89,26 @@ def transfer_lane(kind,wait=None):
  with transfers.lane(kind,exam=seconds>0,wait=wait):yield
 def tw():
  """Verdrahtung der Module für Dateien (bei jedem Aufruf aktuell, damit DATA/DB in Tests umgelenkt werden können)."""
- transfers.configure(con=con,data=DATA,executors={"distribute":exec_distribute,"collect":exec_collect},activity=sysmon.activity)
- uploads.configure(DATA);return transfers
+ transfers.configure(con=con,data=DATA,executors={"distribute":exec_distribute,"collect":exec_collect,"exam_collect":exams_close.executor},activity=sysmon.activity)
+ uploads.configure(DATA);library.configure(data_dir=DATA,consume=uploads.consume,status=uploads.status,in_use=library_in_use)
+ exams_close.configure(con=con,data=DATA,device_action=lambda *a:device_action(*a),selected_devices=lambda ids:selected_devices(ids),agent_job=exam_agent_jobs,supported=exam_supported,
+  fetch_raw=lambda *a:fetch_manifest_raw(*a),parse_manifest=lambda r:parse_manifest(r),gather_manifests=lambda *a:gather_manifests(*a),collect_from_device=lambda *a:collect_from_device(*a),
+  verify_manifest=lambda *a:verify_manifest(*a),folder_name=lambda n:folder_name(n),audit=lambda *a:audit(*a),mark_exam=lambda *a:mark_exam(*a))
+ return transfers
+def library_in_use(item,version):
+ with con() as c:return bool(c.execute("SELECT 1 FROM transfer_job_items i JOIN transfer_jobs j ON j.id=i.job_id WHERE i.source_kind='library' AND i.source_ref=? AND j.state IN ('queued','running','cancelling')",(f"{item}:{version}",)).fetchone())
+def lib_user(u):return {"id":u["id"],"username":u["username"],"role":u["role"]}
+def exam_supported(c):
+ return agent_server.reachable(c,exams_close.CAPABILITY) if agent_server.config() and agent_server.control_mode(c)!="legacy" else set()
+def exam_agent_jobs(username,batch,pairs):
+ """Agentenaufträge 'abgabe-abschluss' {closure: Nonce}; die Nonce wird nie protokolliert (params stehen nur in agent_jobs)."""
+ out={}
+ with con() as c:
+  c.execute("BEGIN IMMEDIATE");agent_server.sweep(c)
+  for did,params in pairs:
+   try:out[did]=agent_server.create_job(c,username,batch,did,"abgabe-abschluss",params)
+   except agent_server.JobRefused:pass
+ agent_server.notify(list(out));return out
 def con():
  c=sqlite3.connect(DB,timeout=15,factory=Connection); c.row_factory=sqlite3.Row; c.execute("PRAGMA foreign_keys=ON")
  if SYNCHRONOUS!="FULL":c.execute("PRAGMA synchronous="+SYNCHRONOUS)
@@ -118,7 +136,7 @@ def init_db():
  with con() as c:
   migrate(c)
   agent_server.recover(c)
-  tw();transfers.recover(c,uuid.uuid4().hex);c.commit()  # running/cancelling -> unknown, nie automatische Wiederholung
+  tw();transfers.recover(c,uuid.uuid4().hex);exams_close.recover(c);c.commit()  # running/cancelling -> unknown, nie automatische Wiederholung
   c.execute("UPDATE maintenance_runs SET status='interrupted',finished_at=? WHERE status='running'",(int(time.time()),))
   pw=os.getenv("SCHULLINUX_INITIAL_PASSWORD")
   if pw and not c.execute("SELECT 1 FROM users").fetchone(): c.execute("INSERT INTO users(username,password,role,created_at) VALUES(?,?,?,?)",("admin",password_hash(pw),"administrator",now()))
@@ -167,6 +185,7 @@ def migrate(c):
  c.execute("CREATE TABLE IF NOT EXISTS archive_meta(id TEXT PRIMARY KEY,exam_id TEXT,status TEXT NOT NULL DEFAULT 'unbekannt',created_at INTEGER NOT NULL,downloaded_at INTEGER)")  # 0.16.0, rein additiv
  agent_server.migrate(c)
  storage.migrate(c)  # 0.17.0: Einstellungen, Löschprotokoll, Upload- und Übertragungstabellen (additiv)
+ library.migrate(c);exams_close.migrate(c)  # 0.17.0: Bibliothek, Prüfungsabschluss, archive_meta.confirmed_*
  c.execute("INSERT OR REPLACE INTO schema_migrations(version,applied_at) VALUES('0.3.0',?)",(now(),))
 def password_hash(pw,salt=None):
  salt=salt or secrets.token_bytes(16); return base64.b64encode(salt+hashlib.pbkdf2_hmac("sha256",pw.encode(),salt,310000)).decode()
@@ -512,10 +531,10 @@ def sftp(host,commands):
  except subprocess.TimeoutExpired:raise SftpLost("Zeitüberschreitung") # sonst wartet jede weitere Datei erneut
  if run.returncode:raise (SftpLost if run.returncode==255 else RuntimeError)(run.stderr.decode(errors="replace")[-400:])
  return run.stdout.decode(errors="replace")
-def transfer_to_device(host,local,remote="unterricht"):
+def transfer_to_device(host,local,remote="unterricht",name=None):
  # Erst unter einem Punktnamen schreiben (der Abgleich am Client ignoriert ihn), dann umbenennen: ein abgebrochener Vorgang
  # hinterlässt nie eine abgeschnittene Datei unter dem endgültigen Namen. "-rm" ignoriert Fehler (Ziel existiert noch nicht).
- name=safe_filename(local.name);part=f"{remote}/.part-{uuid.uuid4().hex[:12]}"
+ name=safe_filename(name or local.name);part=f"{remote}/.part-{uuid.uuid4().hex[:12]}"
  sftp(host,[f"put {shlex.quote(str(local))} {shlex.quote(part)}",f"-rm {shlex.quote(remote+'/'+name)}",f"rename {shlex.quote(part)} {shlex.quote(remote+'/'+name)}"])
 def collection_files(host):
  """(abholbare Abgaben, Namen, die nicht abgeholt werden können) aus dem SFTP-Chroot."""
@@ -618,6 +637,18 @@ def fetch_manifest(host,work,device_id):
  try:
   if local.stat().st_size>MANIFEST_MAX:raise ManifestError("Manifest ist zu groß")
   return parse_manifest(local.read_bytes())
+ finally:local.unlink(missing_ok=True)
+def fetch_manifest_raw(host,work,device_id):
+ """Manifest-Bytes (für Hash und Abschluss-ID); None, wenn nicht vorhanden. Gleiche Grenzen wie fetch_manifest."""
+ local=work/f"{device_id}-manifest-raw"
+ try:sftp(host,[f"get {shlex.quote('abgabe/'+MANIFEST_NAME)} {shlex.quote(str(local))}"])
+ except SftpLost:raise
+ except RuntimeError as e:
+  if re.search(r"not found|no such file",str(e),re.I):return None
+  raise
+ try:
+  if local.stat().st_size>MANIFEST_MAX:raise ManifestError("Manifest ist zu groß")
+  return local.read_bytes()
  finally:local.unlink(missing_ok=True)
 def gather_manifests(devices,work,ctx):
  """Manifeste aller Geräte rundenweise und parallel abfragen, mit EINER gemeinsamen Frist (MANIFEST_WAIT ab Beginn) statt je Gerät.
@@ -786,6 +817,7 @@ def retention_items(c,now_ts):
    try:running_files|=set(json.loads(r["results"]).get("start",{}).get("files",[]))
    except (ValueError,AttributeError):pass
  meta={r["id"]:r for r in c.execute("SELECT * FROM archive_meta")}
+ confirmed_ids={r[0] for r in c.execute("SELECT archive_id FROM archive_confirm")}
  owners={r["id"]:r["username"] for r in c.execute("SELECT id,username FROM transfers WHERE kind='collect'")}
  def scan(root):
   if root.is_symlink() or not root.is_dir():return []
@@ -800,7 +832,7 @@ def retention_items(c,now_ts):
   st=e.stat(follow_symlinks=False)
   if ARCHIVE_RE.fullmatch(e.name) and e.is_file(follow_symlinks=False):
    aid=e.name[:-4];exam=exam_of.get(aid);m=meta.get(aid)
-   items.append({"id":aid,"category":"exams" if exam else "collections","kind":"archive","path":Path(e.path),"size":st.st_size,"created":int(st.st_mtime),"expires_at":int(st.st_mtime)+cfg["exams_days" if exam else "collections_days"]*day,"exam_id":exam,"owner":owners.get(aid),"status":m["status"] if m else None,"downloaded":bool(m and m["downloaded_at"]),"protected":"laufende_pruefung" if exam in running else None})
+   items.append({"id":aid,"category":"exams" if exam else "collections","kind":"archive","path":Path(e.path),"size":st.st_size,"created":int(st.st_mtime),"expires_at":int(st.st_mtime)+cfg["exams_days" if exam else "collections_days"]*day,"exam_id":exam,"owner":owners.get(aid),"status":m["status"] if m else None,"downloaded":bool(m and m["downloaded_at"]),"confirmed":aid in confirmed_ids,"secured":exams_close.exam_secured(c,exam) if exam else True,"protected":"laufende_pruefung" if exam in running else None})
   elif LEFTOVER_RE.fullmatch(e.name) and (e.is_dir(follow_symlinks=False) or e.is_file(follow_symlinks=False)):
    items.append({"id":e.name,"category":"collections","kind":"leftover","path":Path(e.path),"size":0,"created":int(st.st_mtime),"expires_at":int(st.st_mtime)+LEFTOVER_AGE,"exam_id":None,"owner":None,"downloaded":True,"protected":None})
  return items
@@ -814,7 +846,8 @@ def retention_run(dry_run=False,now_ts=None,actor="system"):
  with open(DATA/".retention.lock","a") as lock:
   try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except OSError:result["deferred"]="läuft bereits";return result
-  with EXAM_LOCK:busy=bool(EXAM_ENDING or EXAM_STARTING)
+  with EXAM_LOCK:busy=bool(EXAM_STARTING)
+  with con() as c:busy=busy or exams_close.open_exists(c)
   if busy or transfers.active() or tw() and open_transfer_jobs():result["deferred"]="Prüfung oder Übertragung läuft";return result
   try:tlock=open(DATA/".transfer.lock","a");fcntl.flock(tlock,fcntl.LOCK_EX|fcntl.LOCK_NB)  # gehalten bis zum Ende des Laufs
   except OSError:result["deferred"]="Übertragung in einem anderen Prozess läuft";return result
@@ -822,8 +855,8 @@ def retention_run(dry_run=False,now_ts=None,actor="system"):
   for it in items:
    if it["expires_at"]>now_ts:continue
    if it["protected"]:result["protected"]+=1;continue
-   if it["category"]=="exams" and not it["downloaded"]:
-    result["unsecured_overdue"].append({"id":it["id"],"exam":it["exam_id"],"status":it.get("status"),"expired_at":it["expires_at"],"message":"ungesichert, Ablauf überschritten"});continue
+   if it["category"]=="exams" and not (it["confirmed"] and it["secured"]):  # nur nach ausdrücklicher Bestätigung der Lehrkraft UND vollständiger Sicherung; ein Download zählt nie
+    result["unsecured_overdue"].append({"id":it["id"],"exam":it["exam_id"],"status":it.get("status"),"expired_at":it["expires_at"],"confirmed":it["confirmed"],"message":"nicht bestätigt oder unvollständig gesichert, Ablauf überschritten"});continue
    if dry_run:result["deleted"][it["category"]]+=1;result["bytes"][it["category"]]+=it["size"];continue
    try:
     path=it["path"]
@@ -833,6 +866,11 @@ def retention_run(dry_run=False,now_ts=None,actor="system"):
     result["deleted"][it["category"]]+=1;result["bytes"][it["category"]]+=it["size"]
    except FileNotFoundError:pass
    except OSError as e:result["errors"]+=1;LOG.warning("Aufbewahrung: %s nicht gelöscht: %s",it["kind"],e.__class__.__name__)
+  try:
+   with con() as c:
+    for category,n in result["deleted"].items():
+     if n:storage.log_deletion(c,actor,category,"",n,result["bytes"][category],"retention" if actor=="system" else "admin",dry_run)
+  except sqlite3.Error:LOG.warning("Löschprotokoll nicht geschrieben")
   if not dry_run:
    user={"username":actor}
    for category,n in result["deleted"].items():
@@ -865,27 +903,38 @@ def retention_expiring(user,now_ts=None):
   if it["kind"]=="archive" and not admin and it["owner"]!=user["username"]:continue
   secured=it["downloaded"] if it["category"]=="exams" else None
   out.append({"id":it["id"],"category":it["category"],"kind":it["kind"],"size":it["size"],"expires_at":it["expires_at"],"expired":it["expires_at"]<=now_ts,"exam":it["exam_id"],"exam_title":titles.get(it["exam_id"]),"archive_status":it.get("status"),"downloaded":it["downloaded"] if it["kind"]=="archive" else None,
-   "blocked_until_downloaded":bool(it["category"]=="exams" and not it["downloaded"]),"download":f"/api/files/collections/{it['id']}.zip" if it["kind"]=="archive" else None})
+   "blocked_until_downloaded":bool(it["category"]=="exams" and not (it.get("confirmed") and it.get("secured"))),"confirmed":it.get("confirmed"),"secured":it.get("secured"),"download":f"/api/files/collections/{it['id']}.zip" if it["kind"]=="archive" else None})
  return sorted(out,key=lambda x:x["expires_at"])
+def library_source(ref):
+ """Bibliotheksversion 'Material:Version' als lokale Quelle; Pfad-Containment, Größe und SHA-256 werden vor dem Senden geprüft."""
+ item,_,version=ref.partition(":")
+ with con() as c:row=c.execute("SELECT v.path,v.size,v.sha256,v.filename FROM library_versions v JOIN library_items i ON i.id=v.item_id WHERE v.item_id=? AND v.version=? AND v.deleted_at IS NULL AND i.deleted_at IS NULL",(item,int(version))).fetchone()
+ if not row:raise ValueError("Material nicht gefunden")
+ local=Path(library._resolve(row["path"]))
+ if not local.is_file() or local.is_symlink() or local.stat().st_size!=row["size"] or file_sha256(local)!=row["sha256"]:raise ValueError("Material stimmt nicht mit der Bibliothek überein")
+ return local,row["filename"],row["size"],row["sha256"]
 def exec_distribute(job,items,ctl):
  """Ausführer der Warteschlange (eigener Thread je Platz): je Gerät Teilauftrag, Abbruch nur an Teilauftragsgrenzen. Größe + SHA-256 per Rücklesen im Chroot geprüft."""
- owner={"username":job["owner_name"]};file_id=items[0]["source_ref"];root=(DATA/"uploads").resolve();local=(root/file_id).resolve()
- if not re.fullmatch(r"[0-9a-f]{32}-[A-Za-z0-9._ -]{1,120}",file_id) or root not in local.parents or local.is_symlink() or not local.is_file():raise ValueError("Upload nicht gefunden")
- size=local.stat().st_size;sha=file_sha256(local);results=[]
+ owner={"username":job["owner_name"]};fname=None
+ if items[0]["source_kind"]=="library":local,fname,size,sha=library_source(items[0]["source_ref"]);results=[]
+ else:
+  file_id=items[0]["source_ref"];root=(DATA/"uploads").resolve();local=(root/file_id).resolve()
+  if not re.fullmatch(r"[0-9a-f]{32}-[A-Za-z0-9._ -]{1,120}",file_id) or root not in local.parents or local.is_symlink() or not local.is_file():raise ValueError("Upload nicht gefunden")
+  size=local.stat().st_size;sha=file_sha256(local);results=[]
  def one(item):
   if ctl.cancelled():return None  # bleibt pending und wird als abgebrochen abgeschlossen
   device=next(iter(selected_devices([item["device_id"]] if item["device_id"] else [])),None)
   ctl.start_item(item["seq"])
   if not device:ctl.finish_item(item["seq"],"failed",error_code="device_gone",error="Gerät nicht mehr aktiv");return {"id":item["device_id"],"ok":False,"error":"Gerät nicht mehr aktiv"}
   try:
-   transfer_to_device(device["host"],local);state,check=remote_check(device["host"],local.name,size,sha)
+   transfer_to_device(device["host"],local,name=fname);state,check=remote_check(device["host"],fname or local.name,size,sha)
    ctl.finish_item(item["seq"],state,size if state=="ok" else 0,size,sha,check,"" if state=="ok" else "mismatch","" if state=="ok" else "Größe oder Prüfsumme am Gerät weicht ab")
    return {"id":device["id"],"ok":state=="ok"}
   except Exception as e:
    ctl.finish_item(item["seq"],"failed",error_code="sftp",error=str(e));return {"id":device["id"],"ok":False,"error":str(e)}
  with ThreadPoolExecutor(max_workers=min(4,len(items)),thread_name_prefix="sl-verteilen") as pool:results=[x for x in pool.map(one,items) if x]
  job_id=uuid.uuid4().hex
- with con() as c:c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)",(job_id,now(),owner["username"],"distribute",safe_filename(local.name.split("-",1)[1]),"completed",json.dumps(results)))
+ with con() as c:c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)",(job_id,now(),owner["username"],"distribute",safe_filename(fname or local.name.split("-",1)[1]),"completed",json.dumps(results)))
  audit(owner,"dateiverteilung",[x["device_id"] for x in items],results)
 def remote_check(host,name,size,sha):
  """('ok'|'mismatch', Prüfung): liest die Datei im Chroot zurück; ist sie dort schon vom Gerät abgeholt, bleibt ok nur 'unverifiziert' (nie fälschlich bestätigt)."""
@@ -1094,12 +1143,12 @@ def maint_state():
    runs.setdefault(r["device_id"],{})[r["action"]]={"status":r["status"],"username":r["username"],"started_at":r["started_at"],"finished_at":r["finished_at"],"result":json.loads(r["result"])}
  for d in devices:d["runs"]=runs.get(d["id"],{})
  return devices
-def download(start,path,filename,env=None):
+def download(start,path,filename,env=None,ctype="application/zip"):
  """Archiv ausliefern. Ist SCHULLINUX_NGINX_ACCEL=1 gesetzt (Umgebung des Dienstes, nicht vom Client beeinflussbar) und der interne Ort
  /_protected/collections/ in Nginx eingerichtet (docs/PERFORMANCE_OPTIMIZATION.md, optional), liefert Nginx die Datei aus und der
  Anfrageplatz ist sofort wieder frei. Ohne diese Einrichtung (alle bestehenden Installationen) gilt der bisherige Weg;
  die Berechtigung prüft immer zuvor der Server."""
- headers=[("Content-Type","application/zip"),("Content-Disposition",f'attachment; filename="{filename}"'),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff")]
+ headers=[("Content-Type",ctype),("Content-Disposition",f'attachment; filename="{filename}"'),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff")]
  if os.getenv("SCHULLINUX_NGINX_ACCEL")=="1" and path.parent==(DATA/"collections").resolve() and re.fullmatch(r"[0-9a-f]{32}\.zip",path.name):
   start("200 OK",headers+[("X-Accel-Redirect","/_protected/collections/"+path.name)]);return [b""]
  size=path.stat().st_size;headers.append(("Accept-Ranges","bytes"))
@@ -1118,51 +1167,50 @@ def download(start,path,filename,env=None):
      left-=len(chunk);yield chunk
   start("206 Partial Content",headers+[("Content-Range",f"bytes {first}-{last}/{size}"),("Content-Length",str(last-first+1))]);return part()
  start("200 OK",headers+[("Content-Length",str(size))]); return FileWrapper(path.open("rb"),65536)
+def mark_exam(exam_id,v):
+  """Ergebnis des Abschlusses in exams.results['end'] übernehmen; die Prüfung wird 'ended', sobald Nachricht und Sperre ausgeführt sind und ein Archiv entstand."""
+  with con() as c:
+   r=c.execute("SELECT * FROM exams WHERE id=?",(exam_id,)).fetchone()
+   if not r or not v:return
+   results=json.loads(r["results"]);end=results.get("end",{});end.update(v.get("details",{}));end["closure"]=v["id"];end["attempt"]=v["attempt"]
+   if v["archive_id"]:
+    rows=[{"id":x["device_id"],"name":x["name"],"ok":x["state"]=="ok","status":x["state"] if x["state"] in exams_close.VERDICTS else "fehler","files":[],"skipped":[],**({"error":x["error"] or x["label"]} if x["state"]!="ok" else {}),"verification":{"status":x["state"],"summary":x["label"]}} for x in v["devices"]]
+    end["collection"]={"id":v["archive_id"],"download":f"/api/files/collections/{v['archive_id']}.zip","results":rows,**collection_summary(rows)}
+   results["end"]=end
+   if r["status"]=="running" and (v["archive_id"] or v["state"]=="done"):c.execute("UPDATE exams SET status='ended',ended_at=?,results=? WHERE id=? AND status='running'",(int(time.time()),json.dumps(results),exam_id))
+   else:c.execute("UPDATE exams SET results=? WHERE id=?",(json.dumps(results),exam_id))
 def finish_exam(u,d,row,auto=False):
- ids=json.loads(row["devices"]);devices=selected_devices(ids);end={};collect_error=None
- ended=int(time.time());since=min(ended,row["ends_at"]) if "ends_at" in row.keys() else ended  # Manifeste müssen nach diesem Zeitpunkt geschrieben sein
- if devices:
-  end["message_results"]=device_action(u,devices,"nachricht",{"text":f"Die Prüfung „{row['title']}“ ist beendet."})
-  # Sicherheit zuerst: Sperre vor dem Einsammeln (0.16.0). Die Wartezeit auf das Abschlussmanifest darf kein Weiterarbeiten erlauben.
-  if d.get("lock"):end["lock_results"]=device_action(u,devices,"sperren",{"text":f"Die Prüfung „{row['title']}“ ist beendet."})
-  if d.get("collect"):
-   LANE_WAIT.seconds=EXAM_LANE_WAIT;COLLECT_CONTEXT.exam={"id":row["id"],"since":since}
-   try:job,collected=collect_archive(u,devices)
-   except Exception as e:
-    collect_error=e  # Nachricht und Sperre sind bereits ausgeführt; der Fehler wird danach gemeldet
-    LOG.exception("Einsammeln beim Prüfungsende fehlgeschlagen")
-   else:end["collection"]={"id":job,"download":f"/api/files/collections/{job}.zip","results":collected,**collection_summary(collected)}
-   finally:LANE_WAIT.seconds=0;COLLECT_CONTEXT.exam=None
-  if collect_error:  # Prüfung bleibt offen (Lehrkraft kann erneut einsammeln)
-   audit(u,"pruefung_ende_einsammeln_fehlgeschlagen",ids,{"exam":row["id"],"locked":bool(d.get("lock"))});raise collect_error
- if auto:end["auto"]=True
- results=json.loads(row["results"]);results["end"]=end
- with con() as c:c.execute("UPDATE exams SET status='ended',ended_at=?,results=? WHERE id=? AND status='running'",(int(time.time()),json.dumps(results),row["id"]))
- collection=end.get("collection",{})
+ """Prüfungsende über exams_close: Nachricht, optionale Speicherphase, Sperre (nie von Übertragungsplätzen abhängig), finale Synchronisation mit
+ Abschluss-ID, Einsammeln als P0-Auftrag, Prüfung, Archiv. Bei Fehlern vor dem Archiv bleibt die Prüfung 'running' (erneutes Einsammeln möglich)."""
+ tw();ids=json.loads(row["devices"])
+ try:v=exams_close.run(dict(u),row,d,auto=auto)
+ except Exception:
+  audit(u,"pruefung_ende_einsammeln_fehlgeschlagen",ids,{"exam":row["id"],"locked":bool(d.get("lock"))});raise
+ if auto:
+  with con() as c:
+   r=c.execute("SELECT results FROM exams WHERE id=?",(row["id"],)).fetchone();res=json.loads(r["results"]);res.setdefault("end",{})["auto"]=True;c.execute("UPDATE exams SET results=? WHERE id=?",(json.dumps(res),row["id"]))
+ collection=json.loads(con().execute("SELECT results FROM exams WHERE id=?",(row["id"],)).fetchone()["results"]).get("end",{}).get("collection",{})
  audit(u,"pruefung_ende",ids,{"exam":row["id"],"auto":auto,"collect":bool(d.get("collect")),"lock":bool(d.get("lock")),"collection_errors":sum(1 for x in collection.get("results",[]) if not x["ok"] or x.get("skipped")),"collection_status":collection.get("status"),"collection_counts":collection.get("counts")})
  with con() as c:return c.execute("SELECT * FROM exams WHERE id=?",(row["id"],)).fetchone()
 def claim_exam(exam_id):
- """Reserviert das Beenden, damit Handabschluss und Automatik sich nicht überlappen."""
- with EXAM_LOCK:
-  with con() as c:status=c.execute("SELECT status FROM exams WHERE id=?",(exam_id,)).fetchone()["status"]
-  if status!="running":raise ValueError("Die Prüfung ist bereits beendet")
-  if exam_id in EXAM_ENDING:raise ValueError("Die Prüfung wird bereits beendet")
-  EXAM_ENDING.add(exam_id)
-def release_exam(exam_id):
- with EXAM_LOCK:EXAM_ENDING.discard(exam_id)
+ """Vorabprüfung für das Beenden; die verbindliche Serialisierung (auch zwischen Prozessen) leistet der eindeutige Teilindex von exam_closures."""
+ with con() as c:
+  row=c.execute("SELECT status FROM exams WHERE id=?",(exam_id,)).fetchone()
+  if not row or row["status"]!="running":raise ValueError("Die Prüfung ist bereits beendet")
+  if c.execute("SELECT 1 FROM exam_closures WHERE exam_id=? AND state IN ('claimed','messaging','locking','collecting','archiving')",(exam_id,)).fetchone():raise ValueError("Die Prüfung wird bereits beendet")
+def release_exam(exam_id):return None
 def end_due_exams(now_ts=None):
- now_ts=int(time.time()) if now_ts is None else now_ts
- with con() as c:rows=c.execute("SELECT * FROM exams WHERE status='running' AND ends_at<=? AND ends_at>=?",(now_ts-EXAM_AUTO_GRACE,now_ts-EXAM_AUTO_LATEST)).fetchall()
+ now_ts=int(time.time()) if now_ts is None else now_ts;tw()
+ with con() as c:
+  rows=c.execute("SELECT * FROM exams WHERE status='running' AND ends_at<=? AND ends_at>=?",(now_ts-EXAM_AUTO_GRACE,now_ts-EXAM_AUTO_LATEST)).fetchall()
+  closed={r[0] for r in c.execute("SELECT DISTINCT exam_id FROM exam_closures")}
  for row in rows:
   options=json.loads(row["results"]).get("start",{}).get("auto_end")
-  if not options or row["id"] in EXAM_AUTO_FAILED:continue
+  if not options or row["id"] in closed:continue  # vorhandene Abschlusszeile (auch nach Neustart oder Fehler): nie ein zweites Mal Nachricht und Sperre
   try:claim_exam(row["id"])
   except ValueError:continue
   try:finish_exam({"username":row["username"]},options,row,auto=True)
-  except Exception:
-   # Nicht wiederholen: sonst gingen Nachrichten und Sperren alle paar Sekunden erneut raus.
-   EXAM_AUTO_FAILED.add(row["id"]);LOG.exception("Automatisches Prüfungsende %s fehlgeschlagen",row["id"])
-  finally:release_exam(row["id"])
+  except Exception:LOG.exception("Automatisches Prüfungsende %s fehlgeschlagen",row["id"])  # Abschlusszeile verhindert die Wiederholung
 STORAGE_TICK=[0.0]
 def storage_tick(interval=300,now_ts=None):
  """Abgleich der Reservierungen und Upload-Bereinigung alle 5 Minuten (im vorhandenen Hintergrundthread)."""
@@ -1173,6 +1221,8 @@ def storage_tick(interval=300,now_ts=None):
 def watch_exams(interval=10):
  while True:
   try:end_due_exams()
+  except Exception:LOG.exception("Prüfungsüberwachung fehlgeschlagen")
+  try:exams_close.tick()
   except Exception:LOG.exception("Prüfungsüberwachung fehlgeschlagen")
   try:retention_tick()
   except Exception:LOG.exception("Aufbewahrungslauf fehlgeschlagen")
@@ -1624,6 +1674,39 @@ def system_services():
  """Zusätzlich zu schullinux und nginx: der Veyon-Dienst nur dort, wo die Betriebsart ihn noch braucht."""
  with con() as c:mode=agent_server.control_mode(c)
  return () if mode=="agent-only" else ("veyon",)
+def system_extra():
+ """0.17.0: Übertragungsplätze, Speicher und Zertifikate für die Systemübersicht."""
+ with con() as c:
+  q=c.execute("SELECT COALESCE(SUM(state='queued'),0),COALESCE(SUM(state IN ('running','cancelling')),0) FROM transfer_jobs WHERE state IN ('queued','running','cancelling')").fetchone()
+  settings=storage.get_all(c);reserved=storage.reserved_total(c);library_bytes=library.committed(c)[0];certs={"ok":0,"bald":0,"abgelaufen":0,"ausstehend":0,"nicht_unterstuetzt":0}
+  for a in agent_server.list_agents(c):
+   key=str((a.get("certificate") or {}).get("state","")).replace(" ","_").replace("ü","ue")
+   if key in certs:certs[key]+=1
+ try:usage=shutil.disk_usage(DATA);free=usage.free
+ except OSError:free=0
+ return {"transfers":{"queued":q[0],"running":q[1],"slots_used":transfers.active(),"slots_total":settings["lanes"]},"storage":{"free_bytes":free,"reserved_bytes":reserved,"library_bytes":library_bytes},"zertifikate":certs}
+def storage_overview():
+ now_ts=int(time.time())
+ with con() as c:
+  settings=storage.get_all(c);items=retention_items(c,now_ts)
+  usage={"uploads":0,"collections":0,"exams":0,"library":library.committed(c)[0],"partial":c.execute("SELECT COALESCE(SUM(received),0) FROM upload_sessions WHERE state IN ('open','verifying')").fetchone()[0]}
+  protected=[]
+  for it in items:
+   if it["kind"]=="leftover":usage["partial"]+=0;continue
+   usage[it["category"]]+=it["size"]
+   if it["category"]=="exams" and not (it.get("confirmed") and it.get("secured")):protected.append({"id":it["id"],"exam":it["exam_id"],"size":it["size"],"status":it.get("status"),"confirmed":it.get("confirmed"),"secured":it.get("secured"),"reason":"nicht bestätigt" if not it.get("confirmed") else "unvollständig gesichert"})
+  reserved=storage.reserved_total(c)
+  view={k:{"value":settings[k],"default":storage.SETTINGS[k][0],"min":storage.SETTINGS[k][1],"max":storage.SETTINGS[k][2]} for k in storage.SETTINGS}
+ try:fs=shutil.disk_usage(DATA);free,total=fs.free,fs.total
+ except OSError:free=total=0
+ return {"settings":view,"usage":{**usage,"free_bytes":free,"total_bytes":total,"reserved_bytes":reserved},"expiring":retention_expiring({"role":"administrator","username":""},now_ts),"protected_exams":protected}
+def csv_cell(value):
+ text="" if value is None else str(value)
+ return "'"+text if text[:1] in ("=","+","-","@","\t","\r") else text
+def lib_item(d):
+ current=next((v for v in d["versions"] if v["version"]==d["current_version"]),None)
+ return {"id":d["id"],"title":d["title"],"description":d["description"],"category":d["category"],"owner":d["owner_name"],"owner_id":d["owner_id"],"current_version":d["current_version"],
+  "size":current["size"] if current else 0,"sha256":current["sha256"] if current else "","versions":d["versions"],"created_at":d["created_at"],"updated_at":d["updated_at"]}
 def row_owner(c,uid):
  return c.execute("SELECT owner_id FROM upload_sessions WHERE id=?",(uid,)).fetchone()[0]
 def api(env,start):
@@ -1631,7 +1714,7 @@ def api(env,start):
  if path=="/api/health":return respond(start,"200 OK",{"status":"ok","version":VERSION})
  if path=="/api/system" and method=="GET":
   protect_read(env,True)
-  return respond(start,"200 OK",sysmon.snapshot(con,agent_server,DATA,DB,VERSION,extra_services=system_services()))
+  return respond(start,"200 OK",{**sysmon.snapshot(con,agent_server,DATA,DB,VERSION,extra_services=system_services()),**system_extra()})
  if path=="/api/login" and method=="POST":
   d=body(env); login_name=d.get("username","")
   if not isinstance(login_name,str) or not isinstance(d.get("password",""),str):raise ValueError("Anmeldedaten ungültig")
@@ -1838,7 +1921,9 @@ def api(env,start):
    return respond(start,"202 Accepted",{"id":new,"retry_of":job_id,"state":"queued","status":f"/api/transfers/{new}"})
  if path=="/api/uploads" and method=="POST":
   d=body(env);u=protect(env)
-  with con() as c:out=tw() and uploads.create(c,u["id"],u["username"],"transfer",d.get("filename",""),d.get("size"),d.get("sha256",""))
+  purpose=d.get("purpose","transfer")
+  if purpose not in ("transfer","library"):raise ValueError("Zweck ungültig")
+  with con() as c:out=tw() and uploads.create(c,u["id"],u["username"],purpose,d.get("filename",""),d.get("size"),d.get("sha256",""),library_used=library.committed if purpose=="library" else None)
   return respond(start,"200 OK" if out["resumed"] else "201 Created",out)
  m=re.fullmatch(r"/api/uploads/([0-9a-f]{32})",path)
  if m:
@@ -1864,7 +1949,7 @@ def api(env,start):
     if received==row["size"] and row["purpose"]=="transfer":
      uploads.finalize(c,row_owner(c,uid),uid);file_id=f"{uuid.uuid4().hex}-{row['filename']}";directory=DATA/"uploads";directory.mkdir(mode=0o700,parents=True,exist_ok=True)
      uploads.consume(c,uid,directory/file_id);out.update(state="consumed",file_id=file_id,filename=row["filename"],bytes=row["size"])
-    elif received==row["size"]:out["state"]="open"  # Bibliothek schließt selbst ab (library.py ruft uploads.finalize)
+    elif received==row["size"]:uploads.finalize(c,row_owner(c,uid),uid);out["state"]="complete"  # Bibliothek: Prüfsumme prüfen; create_item/add_version übernehmen die Datei
    return respond(start,"200 OK",out)
  m=re.fullmatch(r"/api/files/collections/([0-9a-f]{32})\.zip",path)
  if m and method=="GET":
@@ -1879,8 +1964,88 @@ def api(env,start):
   u=protect_read(env)
   with con() as c:return respond(start,"200 OK",{**retention_status(c),"editable":u["role"]=="administrator"})
  if path=="/api/retention/expiring" and method=="GET":
-  u=protect_read(env);return respond(start,"200 OK",{"now":int(time.time()),"days":RETENTION_WARN_DAYS,"items":retention_expiring(u)})
- d=body(env) if method in ("POST","PUT","DELETE") else {}
+  u=protect_read(env);items=retention_expiring(u)
+  if (parse_qs(env.get("QUERY_STRING","")).get("format") or [""])[0]=="csv":
+   import csv,io
+   cols=("id","category","kind","size","expires_at","expired","exam","exam_title","archive_status","downloaded","confirmed","blocked_until_downloaded");buf=io.StringIO();w=csv.writer(buf);w.writerow(cols)
+   for it in items:w.writerow([csv_cell(it.get(k)) for k in cols])
+   raw=buf.getvalue().encode("utf-8")
+   start("200 OK",[("Content-Type","text/csv; charset=utf-8"),("Content-Disposition",'attachment; filename="ablaufliste.csv"'),("Content-Length",str(len(raw))),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff")]);return [raw]
+  return respond(start,"200 OK",{"now":int(time.time()),"days":RETENTION_WARN_DAYS,"items":items})
+ d=body(env) if method in ("POST","PUT","DELETE","PATCH") else {}
+ if path=="/api/library/usage" and method=="GET":
+  u=protect_read(env);lu=lib_user(u)
+  with con() as c:use=library.usage(c,lu)
+  owners=use.get("owners") or [{"owner_id":u["id"],"owner_name":u["username"],"bytes":use["used_own"],"items":0}]
+  return respond(start,"200 OK",{"total_bytes":use["used_total"],"quota_total":use["limit_total"],"used_own":use["used_own"],"quota_owner":use["limit_owner"],"by_owner":[{"owner":x["owner_name"],"owner_id":x["owner_id"],"bytes":x["bytes"],"quota":use["limit_owner"]} for x in owners]})
+ if path=="/api/library" and method=="GET":
+  u=protect_read(env);lu=lib_user(u);q=parse_qs(env.get("QUERY_STRING",""))
+  def qv(k,default=""):return (q.get(k) or [default])[0]
+  with con() as c:
+   out=library.list_items(c,lu,qv("q"),qv("category"),int(qv("owner_id")) if qv("owner_id") else None,int(qv("limit","50")),int(qv("offset","0")))
+   out["items"]=[lib_item(library.get_item(c,lu,i["id"])) for i in out["items"]]
+  return respond(start,"200 OK",out)
+ if path=="/api/library" and method=="POST":
+  u=protect(env);tw()
+  with con() as c:item=library.create_item(c,lib_user(u),d.get("title"),d.get("description",""),d.get("category",""),str(d.get("upload_id","")))
+  return respond(start,"201 Created",lib_item(item))
+ m=re.fullmatch(r"/api/library/([0-9a-f]{32})(?:/(download|verify|distribute|versions)(?:/(\d{1,6}))?)?",path)
+ if m:
+  item_id,sub,number=m.groups();tw()
+  if sub is None and method=="GET":
+   u=protect_read(env)
+   with con() as c:return respond(start,"200 OK",lib_item(library.get_item(c,lib_user(u),item_id)))
+  if sub is None and method=="PATCH":
+   u=protect(env);lu=lib_user(u)
+   with con() as c:library.update_item(c,lu,item_id,d.get("title"),d.get("description"),d.get("category"));item=library.get_item(c,lu,item_id)
+   return respond(start,"200 OK",lib_item(item))
+  if sub is None and method=="DELETE":
+   u=protect(env)
+   with con() as c:out=library.delete_item(c,lib_user(u),item_id)
+   return respond(start,"200 OK",{"id":item_id,**out})
+  if sub=="versions" and number is None and method=="POST":
+   u=protect(env);lu=lib_user(u)
+   with con() as c:library.add_version(c,lu,item_id,str(d.get("upload_id","")));item=library.get_item(c,lu,item_id)
+   return respond(start,"201 Created",lib_item(item))
+  if sub=="versions" and number is not None and method=="DELETE":
+   u=protect(env)
+   with con() as c:out=library.delete_version(c,lib_user(u),item_id,int(number))
+   return respond(start,"200 OK",{"id":item_id,"version":int(number),**out})
+  if sub=="download" and method=="GET":
+   u=protect_read(env);version=(parse_qs(env.get("QUERY_STRING","")).get("version") or [""])[0]
+   with con() as c:path_,filename,size,digest=library.open_for_download(c,lib_user(u),item_id,int(version) if version else None)
+   return download(start,Path(path_),filename,env,"application/octet-stream")
+  if sub=="verify" and method=="POST":
+   u=protect(env)
+   with con() as c:return respond(start,"200 OK",library.verify(c,lib_user(u),item_id,d.get("version")))
+  if sub=="distribute" and method=="POST":
+   u=protect(env);lu=lib_user(u);ids=device_ids(d.get("device_ids",[]));devices=selected_devices(ids)
+   if not devices:raise ValueError("Keine aktiven Empfänger ausgewählt")
+   with con() as c:
+    src=library.source_for_distribution(c,lu,item_id,d.get("version"))
+    items=[{"device_id":x["id"],"device_name":x["name"],"file_name":src["file_name"],"source_kind":"library","source_ref":src["source_ref"],"size":src["size"],"sha256":src["sha256"]} for x in devices]
+    job=tw().submit(c,u,"distribute",items)
+   return respond(start,"202 Accepted",{"id":job,"transfer_id":job,"state":"queued","status":f"/api/transfers/{job}","results":[]})
+ if path=="/api/storage" and method=="GET":
+  protect_read(env,True);return respond(start,"200 OK",storage_overview())
+ if path=="/api/storage/settings" and method=="PUT":
+  u=protect(env,True)
+  if not isinstance(d,dict) or not d:raise ValueError("Einstellungen fehlen")
+  clean={k:storage.clean_setting(k,v) for k,v in d.items()}
+  with con() as c:
+   merged={**storage.get_all(c),**clean}
+   if merged["library_per_owner"]>merged["library_total"]:raise ValueError("Der Platz je Person darf den Gesamtplatz nicht überschreiten")
+   if merged["lanes_exam_reserved"]>=merged["lanes"]:raise ValueError("Es muss mindestens ein Platz für normale Aufträge bleiben")
+   for k,v in clean.items():storage.set_setting(c,k,v,u["username"])
+  audit(u,"speicher_einstellungen",[],clean);return respond(start,"200 OK",{"settings":storage_overview()["settings"]})
+ if path=="/api/storage/deletions" and method=="GET":
+  protect_read(env,True);limit=max(1,min(int((parse_qs(env.get("QUERY_STRING","")).get("limit") or ["100"])[0]),500))
+  with con() as c:rows=c.execute("SELECT * FROM deletion_log ORDER BY id DESC LIMIT ?",(limit,)).fetchall()
+  return respond(start,"200 OK",{"items":[dict(r) for r in rows]})
+ if path=="/api/storage/cleanup" and method=="POST":
+  u=protect(env,True);dry=d.get("dry_run",True)
+  if not isinstance(dry,bool):raise ValueError("dry_run muss true oder false sein")
+  return respond(start,"200 OK",retention_run(dry_run=dry,actor=u["username"]))
  if path=="/api/device-selection" and method=="PUT":
   u=protect(env);ids=d.get("device_ids")
   if not isinstance(ids,list) or len(ids)>500 or not all(type(x) is int and 0<x<2**63 for x in ids):raise ValueError("Auswahl ungültig")
@@ -2089,6 +2254,23 @@ def api(env,start):
    row=finish_exam(u,d,row)
    return respond(start,"200 OK",{"now":int(time.time()),"exam":exam_row(row,True)})
   finally:release_exam(row["id"])
+ m=re.fullmatch(r"/api/exams/([0-9a-f]{32})/(closure|closure/recollect|archive-confirm)",path)
+ if m and (method=="GET" if m.group(2)=="closure" else method=="POST"):
+  u=protect_read(env) if method=="GET" else protect(env);tw()
+  with con() as c:row=c.execute("SELECT * FROM exams WHERE id=?",(m.group(1),)).fetchone()
+  if not row or (u["role"]!="administrator" and row["username"]!=u["username"]):return respond(start,"404 Not Found",{"error":"Prüfung nicht gefunden","code":"not_found"})
+  if m.group(2)=="closure":
+   with con() as c:v=exams_close.view_c(c,row["id"])
+   if v is None:return respond(start,"404 Not Found",{"error":"Für diese Prüfung gibt es keinen Abschluss","code":"not_found"})
+   return respond(start,"200 OK",v)
+  if m.group(2)=="archive-confirm":
+   with con() as c:out=exams_close.confirm(c,dict(u),row["id"])
+   audit(u,"archiv_bestaetigt",[],{"exam":row["id"]});return respond(start,"200 OK",out)
+  ids=d.get("device_ids")
+  if ids is not None and (not isinstance(ids,list) or len(ids)>500 or not all(type(x) is int for x in ids)):raise ValueError("Geräteauswahl ungültig")
+  job,attempt=exams_close.recollect(dict(u),row["id"],ids,u["role"]=="administrator")
+  audit(u,"pruefung_erneut_einsammeln",ids or [],{"exam":row["id"],"attempt":attempt})
+  return respond(start,"202 Accepted",{"transfer_id":job,"attempt":attempt,"status":f"/api/transfers/{job}"})
  if path=="/api/live-sessions" and method=="POST":
   u=protect(env);ids=device_ids([d.get("device_id")]);offer=d.get("offer");mode=d.get("mode","ansehen")
   if mode not in agent_server.LIVE_MODES:raise ValueError("Unbekannter Ansichtsmodus")
@@ -2223,6 +2405,9 @@ def application(env,start):
    raw=(Path(__file__).parent/"static/index.html").read_bytes();start("200 OK",[("Content-Type","text/html; charset=utf-8"),("Content-Length",str(len(raw))),("Content-Security-Policy","default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'")]);return [raw]
   return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
  except PermissionError as e:return respond(start,"403 Forbidden",{"error":str(e)})
+ except library.NotFound as e:return respond(start,"404 Not Found",{"error":str(e),"code":"not_found"})
+ except exams_close.ClosureBusy as e:return respond(start,"409 Conflict",{"error":str(e),"code":"busy"})
+ except exams_close.ClosureFailed as e:return respond(start,"502 Bad Gateway",{"error":str(e),"code":"closure_failed"})
  except Busy as e:return respond(start,"429 Too Many Requests",{"error":e.message,"code":e.code},[("Retry-After","5")])
  except uploads.OffsetMismatch as e:return respond(start,"409 Conflict",{"error":e.message,"code":e.code,"received":e.received})
  except storage.StorageError as e:return respond(start,f"{e.status} {http.client.responses.get(e.status,'Fehler')}",{"error":e.message,"code":e.code})
