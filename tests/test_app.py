@@ -143,12 +143,20 @@ class AppTest(unittest.TestCase):
    raise AssertionError(command)
   try:
    app.sftp=fake_sftp
-   _,_,result=self.call('/api/files/collect','POST',{'device_ids':[99]},{'Cookie':h['Set-Cookie'],'X-CSRF-Token':login['csrf']})
+   _,_,result=self.call('/api/files/collect','POST',{'device_ids':[99]},{'Cookie':h['Set-Cookie'],'X-CSRF-Token':login['csrf']});result=self.finish(result)
    status,headers,data=self.call(result['download'],'GET',headers={'Cookie':h['Set-Cookie']})
    self.assertEqual(status,'200 OK');self.assertEqual(headers['Content-Type'],'application/zip')
    with zipfile.ZipFile(io.BytesIO(data)) as archive:self.assertEqual(archive.read('Test-PC-99/abgabe-test.txt'),b'eingesammelt')
   finally: app.sftp=original
   self.assertEqual((result['results'][0]['skipped'],result['results'][0]['ok']),([],True))
+ def finish(self,accepted):
+  """Die Übertragung läuft jetzt in der Warteschlange (202): warten, bis sie fertig ist, und das Ergebnis wie früher zusammenstellen."""
+  import transfers
+  self.assertTrue(transfers.wait_idle(20))
+  with app.con() as c:
+   job=dict(c.execute("SELECT * FROM transfer_jobs WHERE id=?",(accepted['id'],)).fetchone());row=c.execute("SELECT details FROM transfers WHERE id=?",(job['archive_id'],)).fetchone()
+  return {**accepted,'state':job['state'],'error_code':job['error_code'],'id':job['archive_id'] or accepted['id'],'job':accepted['id'],
+          'download':f"/api/files/collections/{job['archive_id']}.zip" if job['archive_id'] else None,'results':json.loads(row[0]) if row else []}
  def collect(self,devices,listing,get=None):
   """Einsammeln mit sftp-Attrappe; devices: {id: (Name, Host)}."""
   from unittest.mock import patch
@@ -162,7 +170,7 @@ class AppTest(unittest.TestCase):
    Path(words[2]).write_text(words[1]);return ''
   with patch.object(app,'sftp',fake):
    status,_,result=self.call('/api/files/collect','POST',{'device_ids':list(devices)},head)
-   self.assertEqual(status,'200 OK',result)
+   self.assertEqual(status,'202 Accepted',result);result=self.finish(result)
   data=self.call(result['download'],headers=head)[2]
   with zipfile.ZipFile(io.BytesIO(data)) as z:return result['results'],{n:z.read(n).decode() for n in z.namelist()}
  def test_collect_unicode_names_and_reports_skipped(self):
@@ -205,7 +213,7 @@ class AppTest(unittest.TestCase):
    if words[0]=='ls':return 'abgabe/a.txt\n'
    Path(words[2]).write_text('a');return ''
   with patch.object(app,'sftp',fake),patch.object(zipfile.ZipFile,'write',side_effect=OSError(28,'Platte voll')):
-   self.assertEqual(self.call('/api/files/collect','POST',{'device_ids':[707]},head)[0],'500 Internal Server Error')
+   accepted=self.call('/api/files/collect','POST',{'device_ids':[707]},head);self.assertEqual(accepted[0],'202 Accepted');self.assertEqual(self.finish(accepted[2])['state'],'failed')  # Auftrag scheitert, nie als Erfolg
   self.assertEqual(set(folder.iterdir()),old)
   self.assertEqual(app.con().execute("SELECT COUNT(*) FROM transfers").fetchone()[0],before)
  def test_sftp_runs_with_utf8_locale(self):
@@ -286,7 +294,7 @@ class AppTest(unittest.TestCase):
    Path(shlex.split(commands[0])[2]).write_text('test');return ''
   try:
    app.sftp=fake_sftp
-   _,_,result=self.call('/api/files/collect','POST',{'device_ids':[98]},{'Cookie':admin_headers['Set-Cookie'],'X-CSRF-Token':admin['csrf']})
+   _,_,result=self.call('/api/files/collect','POST',{'device_ids':[98]},{'Cookie':admin_headers['Set-Cookie'],'X-CSRF-Token':admin['csrf']});result=self.finish(result)
    _,teacher_headers,_=self.call('/api/login','POST',{'username':'lehrkraft','password':'SicheresLehrkraftPasswort!'})
    status,_,_=self.call(result['download'],'GET',headers={'Cookie':teacher_headers['Set-Cookie']})
    self.assertEqual(status,'404 Not Found')

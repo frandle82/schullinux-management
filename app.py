@@ -12,7 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 from urllib.request import Request, urlopen
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
-import agent_server, agent_update, onboarding, storage, sysmon
+import agent_server, agent_update, onboarding, storage, sysmon, transfers, uploads
 
 VERSION="0.16.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux")); DB=Path(os.getenv("SCHULLINUX_DB",str(DATA/"db.sqlite"))); CFG=Path(os.getenv("SCHULLINUX_CONFIG","/etc/schullinux/veyon.json")); TRANSFER_CFG=Path(os.getenv("SCHULLINUX_TRANSFER_CONFIG","/etc/schullinux/transfer.json")); MAINT_CFG=Path(os.getenv("SCHULLINUX_MAINTENANCE_CONFIG","/etc/schullinux/maintenance.json")); MAINT_ACTIONS=("status","check","upgrade","reboot"); MAINT_TIMEOUT={"status":30,"check":700,"upgrade":3700,"reboot":30}; TTL=28800; MAX_UPLOAD=100*1024*1024
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
@@ -75,30 +75,22 @@ POOL_ACT,POOL_PROBE,POOL_FILES=SharedPool(16,"sl-aktion"),SharedPool(8,"sl-pruef
 # Getrennt, damit Sperren und Nachrichten (POOL_ACT) nie hinter Statusabfragen oder Bildarchiven (POOL_PROBE) und diese nie hinter Übertragungen (POOL_FILES) warten.
 class NoSpace(OSError):
  """Zu wenig freier Speicherplatz (Antwort 507): lieber ablehnen als die Platte füllen."""
-class Busy(Exception):
- """Alle Übertragungsplätze belegt (Antwort 429); Unterrichtsaktionen haben eigene Plätze und warten nie darauf."""
+Busy=transfers.Busy  # 429; die Plätze verwaltet transfers.py (Planer, Warteschlange, Sperrdatei .transfer.lock)
 TRANSFER_LANES=4
-EXAM_LANE_WAIT=120  # Prüfungsende wartet auf einen freien Übertragungsplatz, statt das Einsammeln zu verlieren (die Prüfung ist dann längst beendet)
-TRANSFER_SLOTS=threading.BoundedSemaphore(TRANSFER_LANES)
-ACTIVE_TRANSFERS=[0]  # laufende Übertragungen dieses Prozesses; die Aufbewahrung löscht währenddessen nichts
+EXAM_LANE_WAIT=transfers.EXAM_LANE_WAIT  # Prüfungsende wartet auf einen freien Übertragungsplatz, statt das Einsammeln zu verlieren (die Prüfung ist dann längst beendet)
 LANE_WAIT=threading.local()  # seconds: wie lange dieser Thread auf einen Übertragungsplatz warten darf (Prüfungsende)
 @contextmanager
 def transfer_lane(kind,wait=None):
- """Uploads, ZIP-Erstellung und Verteilung teilen sich höchstens TRANSFER_LANES gleichzeitige Plätze, damit große Übertragungen
- nicht alle MAX_REQUESTS Anfrageplätze belegen und Sperren, Nachrichten oder Livebild blockieren (docs/PERFORMANCE_OPTIMIZATION.md)."""
- wait=getattr(LANE_WAIT,"seconds",0) if wait is None else wait
- if not TRANSFER_SLOTS.acquire(timeout=wait) if wait else not TRANSFER_SLOTS.acquire(blocking=False):raise Busy(f"Es laufen bereits {TRANSFER_LANES} Dateiübertragungen. Bitte in einigen Sekunden erneut versuchen.")
- try:
-  ACTIVE_TRANSFERS[0]+=1;handle=None
-  try:  # geteilte Sperre: die Aufbewahrung (auch aus manage.py) erkennt laufende Übertragungen anderer Prozesse; Fehler hier dürfen die Übertragung nie verhindern
-   DATA.mkdir(parents=True,exist_ok=True);handle=open(DATA/".transfer.lock","a");fcntl.flock(handle,fcntl.LOCK_SH|fcntl.LOCK_NB)
-  except OSError:pass
-  try:
-   with sysmon.activity(kind):yield
-  finally:
-   ACTIVE_TRANSFERS[0]-=1
-   if handle:handle.close()
- finally:TRANSFER_SLOTS.release()
+ """Synchroner Übertragungsplatz für Altaufrufer (Prüfungsabschluss, Ein-Anfrage-Upload); belegt dieselben Plätze wie die Warteschlange.
+ Mit LANE_WAIT (Prüfungsende) zählt der Aufruf als Abschluss und darf auch den reservierten Platz nutzen."""
+ seconds=getattr(LANE_WAIT,"seconds",0)
+ wait=seconds if wait is None else wait
+ tw()
+ with transfers.lane(kind,exam=seconds>0,wait=wait):yield
+def tw():
+ """Verdrahtung der Module für Dateien (bei jedem Aufruf aktuell, damit DATA/DB in Tests umgelenkt werden können)."""
+ transfers.configure(con=con,data=DATA,executors={"distribute":exec_distribute,"collect":exec_collect},activity=sysmon.activity)
+ uploads.configure(DATA);return transfers
 def con():
  c=sqlite3.connect(DB,timeout=15,factory=Connection); c.row_factory=sqlite3.Row; c.execute("PRAGMA foreign_keys=ON")
  if SYNCHRONOUS!="FULL":c.execute("PRAGMA synchronous="+SYNCHRONOUS)
@@ -111,12 +103,22 @@ def enable_wal():
  try:
   with con() as c: return c.execute("PRAGMA journal_mode=WAL").fetchone()[0]
  except sqlite3.Error: LOG.warning("WAL nicht aktivierbar; Datenbank bleibt im bisherigen Modus"); return "unbekannt"
+def backup_before_migration():
+ """SQLite-Sicherung per Backup-API vor der 0.17.0-Migration (nur wenn die Datenbank schon existiert und noch nicht migriert ist)."""
+ try:
+  if not DB.is_file() or DB.stat().st_size==0:return
+  with con() as c:
+   if c.execute("SELECT 1 FROM sqlite_master WHERE name='schema_migrations'").fetchone() and c.execute("SELECT 1 FROM schema_migrations WHERE version='0.17.0-files'").fetchone():return
+   target=DATA/"backups";target.mkdir(mode=0o700,parents=True,exist_ok=True);storage.backup(c,target/f"db-vor-0.17.0-{int(time.time())}.sqlite")
+ except sqlite3.Error:LOG.exception("Sicherung vor der Migration fehlgeschlagen")
 def init_db():
  DATA.mkdir(parents=True,exist_ok=True)
  enable_wal()
+ backup_before_migration()
  with con() as c:
   migrate(c)
   agent_server.recover(c)
+  tw();transfers.recover(c,uuid.uuid4().hex);c.commit()  # running/cancelling -> unknown, nie automatische Wiederholung
   c.execute("UPDATE maintenance_runs SET status='interrupted',finished_at=? WHERE status='running'",(int(time.time()),))
   pw=os.getenv("SCHULLINUX_INITIAL_PASSWORD")
   if pw and not c.execute("SELECT 1 FROM users").fetchone(): c.execute("INSERT INTO users(username,password,role,created_at) VALUES(?,?,?,?)",("admin",password_hash(pw),"administrator",now()))
@@ -547,16 +549,21 @@ def save_upload(env):
  user=protect(env); length=int(env.get("CONTENT_LENGTH") or 0)
  if length<1 or length>MAX_UPLOAD:raise ValueError("Dateigröße ungültig")
  filename=safe_filename(env.get("HTTP_X_FILENAME","")); directory=DATA/"uploads";directory.mkdir(mode=0o700,parents=True,exist_ok=True)
- ensure_free_space(directory,length)
- target=directory/f"{uuid.uuid4().hex}-{filename}";remaining=length
+ ensure_free_space(directory,length);tw()
+ with con() as c:session=uploads.begin_inline(c,user["id"],user["username"],filename,length)  # gleiche Reservierung wie die Abschnitts-Uploads (507/413)
+ target=directory/f"{uuid.uuid4().hex}-{filename}";remaining=length;expected=env.get("HTTP_X_CONTENT_SHA256","").lower();digest=hashlib.sha256();ok=False
  try:
   with transfer_lane("upload"),target.open("xb") as out:
    while remaining:
     chunk=env["wsgi.input"].read(min(65536,remaining))
     if not chunk:raise ValueError("Unvollständiger Upload")
-    out.write(chunk);remaining-=len(chunk)
+    out.write(chunk);digest.update(chunk);remaining-=len(chunk)
+  if expected and expected!=digest.hexdigest():raise ValueError("Prüfsumme stimmt nicht überein; Datei verworfen")  # nie als Erfolg behandeln
+  ok=True
  except BaseException:
   target.unlink(missing_ok=True);raise
+ finally:
+  with con() as c:uploads.end_inline(c,session,ok)
  os.chmod(target,0o600);return user,target,filename
 def device_ids(value):
  if not isinstance(value,list) or not value or len(value)>100: raise ValueError("Empfängerauswahl ungültig")
@@ -797,6 +804,8 @@ def retention_items(c,now_ts):
   elif LEFTOVER_RE.fullmatch(e.name) and (e.is_dir(follow_symlinks=False) or e.is_file(follow_symlinks=False)):
    items.append({"id":e.name,"category":"collections","kind":"leftover","path":Path(e.path),"size":0,"created":int(st.st_mtime),"expires_at":int(st.st_mtime)+LEFTOVER_AGE,"exam_id":None,"owner":None,"downloaded":True,"protected":None})
  return items
+def open_transfer_jobs():
+ with con() as c:return transfers.open_jobs(c)
 def retention_run(dry_run=False,now_ts=None,actor="system"):
  """Löscht abgelaufene Elemente. Prüfungsabgaben nur nach mindestens einem Download; laufende Prüfungen/Übertragungen bleiben unberührt."""
  now_ts=int(time.time()) if now_ts is None else now_ts
@@ -806,8 +815,8 @@ def retention_run(dry_run=False,now_ts=None,actor="system"):
   try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB)
   except OSError:result["deferred"]="läuft bereits";return result
   with EXAM_LOCK:busy=bool(EXAM_ENDING or EXAM_STARTING)
-  if busy or ACTIVE_TRANSFERS[0]:result["deferred"]="Prüfung oder Übertragung läuft";return result
-  try:transfers=open(DATA/".transfer.lock","a");fcntl.flock(transfers,fcntl.LOCK_EX|fcntl.LOCK_NB)  # gehalten bis zum Ende des Laufs
+  if busy or transfers.active() or tw() and open_transfer_jobs():result["deferred"]="Prüfung oder Übertragung läuft";return result
+  try:tlock=open(DATA/".transfer.lock","a");fcntl.flock(tlock,fcntl.LOCK_EX|fcntl.LOCK_NB)  # gehalten bis zum Ende des Laufs
   except OSError:result["deferred"]="Übertragung in einem anderen Prozess läuft";return result
   with con() as c:items=retention_items(c,now_ts)
   for it in items:
@@ -858,6 +867,48 @@ def retention_expiring(user,now_ts=None):
   out.append({"id":it["id"],"category":it["category"],"kind":it["kind"],"size":it["size"],"expires_at":it["expires_at"],"expired":it["expires_at"]<=now_ts,"exam":it["exam_id"],"exam_title":titles.get(it["exam_id"]),"archive_status":it.get("status"),"downloaded":it["downloaded"] if it["kind"]=="archive" else None,
    "blocked_until_downloaded":bool(it["category"]=="exams" and not it["downloaded"]),"download":f"/api/files/collections/{it['id']}.zip" if it["kind"]=="archive" else None})
  return sorted(out,key=lambda x:x["expires_at"])
+def exec_distribute(job,items,ctl):
+ """Ausführer der Warteschlange (eigener Thread je Platz): je Gerät Teilauftrag, Abbruch nur an Teilauftragsgrenzen. Größe + SHA-256 per Rücklesen im Chroot geprüft."""
+ owner={"username":job["owner_name"]};file_id=items[0]["source_ref"];root=(DATA/"uploads").resolve();local=(root/file_id).resolve()
+ if not re.fullmatch(r"[0-9a-f]{32}-[A-Za-z0-9._ -]{1,120}",file_id) or root not in local.parents or local.is_symlink() or not local.is_file():raise ValueError("Upload nicht gefunden")
+ size=local.stat().st_size;sha=file_sha256(local);results=[]
+ def one(item):
+  if ctl.cancelled():return None  # bleibt pending und wird als abgebrochen abgeschlossen
+  device=next(iter(selected_devices([item["device_id"]] if item["device_id"] else [])),None)
+  ctl.start_item(item["seq"])
+  if not device:ctl.finish_item(item["seq"],"failed",error_code="device_gone",error="Gerät nicht mehr aktiv");return {"id":item["device_id"],"ok":False,"error":"Gerät nicht mehr aktiv"}
+  try:
+   transfer_to_device(device["host"],local);state,check=remote_check(device["host"],local.name,size,sha)
+   ctl.finish_item(item["seq"],state,size if state=="ok" else 0,size,sha,check,"" if state=="ok" else "mismatch","" if state=="ok" else "Größe oder Prüfsumme am Gerät weicht ab")
+   return {"id":device["id"],"ok":state=="ok"}
+  except Exception as e:
+   ctl.finish_item(item["seq"],"failed",error_code="sftp",error=str(e));return {"id":device["id"],"ok":False,"error":str(e)}
+ with ThreadPoolExecutor(max_workers=min(4,len(items)),thread_name_prefix="sl-verteilen") as pool:results=[x for x in pool.map(one,items) if x]
+ job_id=uuid.uuid4().hex
+ with con() as c:c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)",(job_id,now(),owner["username"],"distribute",safe_filename(local.name.split("-",1)[1]),"completed",json.dumps(results)))
+ audit(owner,"dateiverteilung",[x["device_id"] for x in items],results)
+def remote_check(host,name,size,sha):
+ """('ok'|'mismatch', Prüfung): liest die Datei im Chroot zurück; ist sie dort schon vom Gerät abgeholt, bleibt ok nur 'unverifiziert' (nie fälschlich bestätigt)."""
+ work=Path(tempfile.mkdtemp(dir=DATA,prefix=".verify-"));copy=work/"copy"
+ try:
+  try:sftp(host,[f"get {shlex.quote('unterricht/'+safe_filename(name))} {shlex.quote(str(copy))}"])
+  except Exception:return "ok","unverifiziert"
+  if not copy.is_file() or copy.is_symlink():return "ok","unverifiziert"
+  return ("ok","size+sha256") if copy.stat().st_size==size and file_sha256(copy)==sha else ("mismatch","abweichend")
+ finally:shutil.rmtree(work,ignore_errors=True)
+def exec_collect(job,items,ctl):
+ """Einsammeln als ein Auftrag je Gerätegruppe: das ZIP entsteht atomar (.part+rename), Abbruch daher nur vor dem Start."""
+ if ctl.cancelled():return
+ devices=selected_devices([x["device_id"] for x in items if x["device_id"]])
+ try:archive,results=_collect_archive({"username":job["owner_name"]},devices)
+ except NoSpace as e:raise storage.NoSpace(str(e))
+ ctl.set_archive(archive);by={x["id"]:x for x in results}
+ for item in items:
+  r=by.get(item["device_id"])
+  if r is None:ctl.finish_item(item["seq"],"failed",error_code="device_gone",error="Gerät nicht mehr aktiv")
+  elif r.get("ok"):ctl.finish_item(item["seq"],"ok",0,verification=r.get("status","") or "gesichert")
+  else:ctl.finish_item(item["seq"],"failed",error_code="collect",error=r.get("error","Fehler"))
+ audit({"username":job["owner_name"]},"dateien_einsammeln",[x["device_id"] for x in items],results)
 def distribute_files(devices,files):
  with transfer_lane("verteilen"):return _distribute_files(devices,files)
 def _distribute_files(devices,files):
@@ -1112,12 +1163,21 @@ def end_due_exams(now_ts=None):
    # Nicht wiederholen: sonst gingen Nachrichten und Sperren alle paar Sekunden erneut raus.
    EXAM_AUTO_FAILED.add(row["id"]);LOG.exception("Automatisches Prüfungsende %s fehlgeschlagen",row["id"])
   finally:release_exam(row["id"])
+STORAGE_TICK=[0.0]
+def storage_tick(interval=300,now_ts=None):
+ """Abgleich der Reservierungen und Upload-Bereinigung alle 5 Minuten (im vorhandenen Hintergrundthread)."""
+ if time.monotonic()-STORAGE_TICK[0]<interval:return None
+ STORAGE_TICK[0]=time.monotonic();tw()
+ with con() as c:counts=storage.reconcile(c,transfers.BOOT_ID,now=now_ts);c.commit();counts["uploads_cleaned"]=uploads.cleanup(c,now=now_ts)
+ return counts
 def watch_exams(interval=10):
  while True:
   try:end_due_exams()
   except Exception:LOG.exception("Prüfungsüberwachung fehlgeschlagen")
   try:retention_tick()
   except Exception:LOG.exception("Aufbewahrungslauf fehlgeschlagen")
+  try:storage_tick()
+  except Exception:LOG.exception("Speicherabgleich fehlgeschlagen")
   time.sleep(interval)
 def valid_offer(offer,mode):
  "Ansehen/Vorschau: genau ein Video. Steuern: Video, danach der DataChannel, beide in einer BUNDLE-Gruppe."
@@ -1564,6 +1624,8 @@ def system_services():
  """Zusätzlich zu schullinux und nginx: der Veyon-Dienst nur dort, wo die Betriebsart ihn noch braucht."""
  with con() as c:mode=agent_server.control_mode(c)
  return () if mode=="agent-only" else ("veyon",)
+def row_owner(c,uid):
+ return c.execute("SELECT owner_id FROM upload_sessions WHERE id=?",(uid,)).fetchone()[0]
 def api(env,start):
  path=env["PATH_INFO"]; method=env["REQUEST_METHOD"]
  if path=="/api/health":return respond(start,"200 OK",{"status":"ok","version":VERSION})
@@ -1748,21 +1810,62 @@ def api(env,start):
   if root not in local.parents or not local.is_file():raise ValueError("Upload nicht gefunden")
   devices=selected_devices(ids)
   if not devices:raise ValueError("Keine aktiven Empfänger ausgewählt")
-  results=[]
-  with transfer_lane("verteilen"),POOL_FILES as pool:
-   futures={pool.submit(transfer_to_device,x["host"],local):x for x in devices}
-   for future in as_completed(futures):
-    device=futures[future]
-    try:future.result();results.append({"id":device["id"],"ok":True})
-    except Exception as e:results.append({"id":device["id"],"ok":False,"error":str(e)})
-  job=uuid.uuid4().hex
-  with con() as c:c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)",(job,now(),user["username"],"distribute",safe_filename(local.name.split("-",1)[1]),"completed",json.dumps(results)))
-  audit(user,"dateiverteilung",ids,results);return respond(start,"200 OK",{"id":job,"results":results})
+  items=[{"device_id":x["id"],"device_name":x["name"],"file_name":safe_filename(local.name.split("-",1)[1]),"source_kind":"upload","source_ref":file_id,"size":local.stat().st_size} for x in devices]
+  with con() as c:job=tw().submit(c,user,"distribute",items)
+  return respond(start,"202 Accepted",{"id":job,"state":"queued","status":f"/api/transfers/{job}","results":[]})
  if path=="/api/files/collect" and method=="POST":
   d=body(env);user=protect(env);ids=device_ids(d.get("device_ids",[]));devices=selected_devices(ids)
   if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")
-  job,results=collect_archive(user,devices)
-  audit(user,"dateien_einsammeln",ids,results);return respond(start,"200 OK",{"id":job,"results":results,"download":f"/api/files/collections/{job}.zip"})
+  items=[{"device_id":x["id"],"device_name":x["name"],"source_kind":"device"} for x in devices]
+  with con() as c:job=tw().submit(c,user,"collect",items)
+  return respond(start,"202 Accepted",{"id":job,"state":"queued","status":f"/api/transfers/{job}","results":[]})
+ if path=="/api/transfers" and method=="GET":
+  u=protect_read(env)
+  with con() as c:return respond(start,"200 OK",{"transfers":transfers.list_jobs(c,u["id"],u["role"]=="administrator")})
+ m=re.fullmatch(r"/api/transfers/([0-9a-f]{32})(?:/(cancel|retry))?",path)
+ if m:
+  job_id,action=m.groups()
+  if action is None and method=="GET":
+   u=protect_read(env)
+   with con() as c:return respond(start,"200 OK",tw() and transfers.get(c,job_id,u["id"],u["role"]=="administrator"))
+  if action=="cancel" and method=="POST":
+   u=protect(env)
+   with con() as c:state=tw().cancel(c,job_id,u["id"],u["role"]=="administrator")
+   return respond(start,"200 OK",{"id":job_id,"state":state})
+  if action=="retry" and method=="POST":
+   d=body(env);u=protect(env)
+   with con() as c:new=tw().retry(c,job_id,u,u["role"]=="administrator",d.get("items"))
+   return respond(start,"202 Accepted",{"id":new,"retry_of":job_id,"state":"queued","status":f"/api/transfers/{new}"})
+ if path=="/api/uploads" and method=="POST":
+  d=body(env);u=protect(env)
+  with con() as c:out=tw() and uploads.create(c,u["id"],u["username"],"transfer",d.get("filename",""),d.get("size"),d.get("sha256",""))
+  return respond(start,"200 OK" if out["resumed"] else "201 Created",out)
+ m=re.fullmatch(r"/api/uploads/([0-9a-f]{32})",path)
+ if m:
+  uid=m.group(1)
+  if method in ("GET","HEAD"):
+   u=protect_read(env);tw()
+   with con() as c:out=uploads.status(c,u["id"],uid,u["role"]=="administrator")
+   return respond(start,"200 OK",out,[("X-Upload-Offset",str(out["received"]))])
+  if method=="DELETE":
+   u=protect(env);tw()
+   with con() as c:uploads.abort(c,u["id"],uid,u["role"]=="administrator")
+   return respond(start,"200 OK",{"id":uid,"state":"aborted"})
+  if method=="PUT":
+   u=protect(env);tw();rng=re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)",env.get("HTTP_CONTENT_RANGE",""))
+   if not rng:raise ValueError("Content-Range ungültig (bytes a-b/gesamt)")
+   a,b,total=map(int,rng.groups());length=int(env.get("CONTENT_LENGTH") or 0)
+   if b<a or length!=b-a+1:raise ValueError("Content-Length passt nicht zu Content-Range")
+   with con() as c:
+    row=uploads.status(c,u["id"],uid,u["role"]=="administrator")
+    if total!=row["size"]:raise ValueError("Gesamtgröße passt nicht zur Sitzung")
+    with transfer_lane("upload"):received=uploads.put_chunk(c,row_owner(c,uid),uid,a,env["wsgi.input"],length)
+    out={"id":uid,"received":received,"size":row["size"],"state":"open"}
+    if received==row["size"] and row["purpose"]=="transfer":
+     uploads.finalize(c,row_owner(c,uid),uid);file_id=f"{uuid.uuid4().hex}-{row['filename']}";directory=DATA/"uploads";directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+     uploads.consume(c,uid,directory/file_id);out.update(state="consumed",file_id=file_id,filename=row["filename"],bytes=row["size"])
+    elif received==row["size"]:out["state"]="open"  # Bibliothek schließt selbst ab (library.py ruft uploads.finalize)
+   return respond(start,"200 OK",out)
  m=re.fullmatch(r"/api/files/collections/([0-9a-f]{32})\.zip",path)
  if m and method=="GET":
   user=current(env)
@@ -2120,7 +2223,9 @@ def application(env,start):
    raw=(Path(__file__).parent/"static/index.html").read_bytes();start("200 OK",[("Content-Type","text/html; charset=utf-8"),("Content-Length",str(len(raw))),("Content-Security-Policy","default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'")]);return [raw]
   return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
  except PermissionError as e:return respond(start,"403 Forbidden",{"error":str(e)})
- except Busy as e:return respond(start,"429 Too Many Requests",{"error":str(e)},[("Retry-After","5")])
+ except Busy as e:return respond(start,"429 Too Many Requests",{"error":e.message,"code":e.code},[("Retry-After","5")])
+ except uploads.OffsetMismatch as e:return respond(start,"409 Conflict",{"error":e.message,"code":e.code,"received":e.received})
+ except storage.StorageError as e:return respond(start,f"{e.status} {http.client.responses.get(e.status,'Fehler')}",{"error":e.message,"code":e.code})
  except NoSpace as e:return respond(start,"507 Insufficient Storage",{"error":str(e)})
  except sqlite3.IntegrityError:return respond(start,"400 Bad Request",{"error":"Eintrag existiert bereits oder verweist auf ungültige Daten"})
  except (ValueError,sqlite3.IntegrityError,json.JSONDecodeError) as e:return respond(start,"400 Bad Request",{"error":str(e)})
@@ -2144,4 +2249,4 @@ class RequestHandler(WSGIRequestHandler):
  timeout=60  # Ein hängender Client darf keinen Thread dauerhaft belegen.
 def make_app_server(bind,port): return make_server(bind,port,application,server_class=AppServer,handler_class=RequestHandler)
 if __name__=="__main__":
- init_db();agent_server.start(DATA,con);threading.Thread(target=watch_exams,daemon=True).start();make_app_server("127.0.0.1",8000).serve_forever()
+ init_db();tw();transfers.start();agent_server.start(DATA,con);threading.Thread(target=watch_exams,daemon=True).start();make_app_server("127.0.0.1",8000).serve_forever()
