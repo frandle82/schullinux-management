@@ -111,3 +111,21 @@ Ziel: zuverlässige und schnelle Agentenkommunikation bei weniger Serverlast (50
 - [ ] **P7.17** Release-Schlüssel: Entwicklungsschlüssel `5ea374e86d65911c` ist kein produktiver Vertrauensschlüssel; Werkzeugsperren sind umgesetzt (UPDATE_SECURITY.md), Erzeugung und Freigabe des Release-Schlüssels sowie Übergang stehen vor der Produktivfreigabe an.
 - [ ] **P7.16** Praxisabnahme auf x86-64 und Raspberry Pi 5 (PRAXISABNAHME_0.16.0.md), danach Entscheidung über `async` + Kanal als Standard und über die Hardware-Mindestanforderungen.
 - [ ] **P7.17** Dateiverwaltung: Übertragungswarteschlange mit Fortschritt und Wiederaufnahme von Uploads (asynchrones Auftragsmodell, Upload in Stücken) – für 0.17 vorgesehen; Download-Wiederaufnahme ist umgesetzt.
+
+## 0.17.0 – Advanced File Management und Zertifikatslebenszyklus (Entwicklungsstand, Branch `feat/v0.17.0-dateiverwaltung`, Basis `049512f`)
+Vertrag: [KONZEPT_0.17.0_ADVANCED_FILE_MANAGEMENT.md](KONZEPT_0.17.0_ADVANCED_FILE_MANAGEMENT.md) Abschnitt 8/9. VERSION bleibt 0.16.0. Thread-Server bleibt Standard (Entscheidung Andreas, 2026-12-19); Async/Kanal wird erst nach unabhängiger Abnahme durch Codex neu bewertet. Praktische Abnahme: Codex.
+
+**Baseline (049512f, saubere Worktree-Kopie, macOS 27.2.1, Python 3.14.4, Node v26.7.0, LibreSSL 3.3.6, Chrome vorhanden):** `bash scripts/test.sh` Exit 0. Bestanden: 768 von 854 Python-Tests; übersprungen: 86 (47 „geerbt, kein Test des Kanals“, 39 „kein Test des Empfangs“; strukturelle Überspringungen geerbter Basisklassen, keine fehlenden Werkzeuge); fehlgeschlagen: 0; nicht ausgeführt: 0. Agentenpakete, `.deb`, Update-/Rollback-, Installations-, Wartungs-, Nginx-, Profilreset- und echter Chrome-Browsertest bestanden.
+
+| Phase | Inhalt | Zuständig | Status |
+| --- | --- | --- | --- |
+| 0 | Branch, Worktrees, Baseline | Koordinator | erledigt |
+| 1 | Architekturvertrag, Ursachenanalyse Zustellverzug (P0) | architecture-reviewer | erledigt (Konzept 8/9) |
+| 2a | `storage.py`, `certlife.py`, zentrale Auth, Erneuerungsendpunkte | backend-engineer | in Arbeit |
+| 2b | Agent 0.9.0 (Erneuerung, Zustellverzug), Abschluss-ID am Client | deployment-engineer | in Arbeit |
+| 3 | `transfers.py`, `uploads.py`, `library.py`, `exams_close.py`, Aufbewahrung | backend-engineer | offen |
+| 4 | Nginx-Route Chunk-Upload, Installer, Updater, Paketierung, Migration/Rollback | deployment-engineer | offen |
+| 5 | Oberfläche (REA) | frontend-engineer | offen |
+| 6 | Sicherheitsprüfung, Korrekturen, Nachprüfung | security-reviewer | offen |
+| 7 | Lasttest 10/25/50/100/200 (Simulation), Release-/Rollback-Prüfung | qa-engineer, release-reviewer | offen |
+| 8 | Dokumentation, Übergabe Codex, Abnahmekandidat (lokaler Commit, Patch, Archiv, SHA-256) | Koordinator | offen |
