@@ -196,7 +196,7 @@ Beide Geräte: Ubuntu 26.04.1, Xubuntu-X11-Sitzung `schueler`, Async-Server. Die
 | P17-MIX-RESTART-01 | Neustart des Servers (`systemctl restart schullinux.service`) mit beiden Agenten online | Beide Geräte meldeten sich innerhalb von 0,6 s wieder (Gerät 4 per Abfrage, Gerät 3 per neuem Kanal). Danach `benutzerinfo` für beide: `success` nach 5,3 s ab Anlage (beide gleich, ein Zeitfenster nach dem Start), `nachricht` 0,5 s (Gerät 4) und 0,9 s (Gerät 3). | BESTANDEN |
 | P17-MIX-INPUT-01 | Eingabesperre (`eingaben_sperren`, 30 s) für beide Geräte | Auf **beiden** Geräten `failed`, `executed=false`, Fehler `Eingabe konnte nicht gesperrt werden`, obwohl `input-lock` als Fähigkeit gemeldet wird. `eingaben_entsperren` lief erfolgreich. | NICHT BESTANDEN |
 
-**Befund C17-008 (P2, Nicht-Mischbetriebsfehler):** Die Eingabesperre scheitert auf Agent 0.7.2 und 0.9.0 gleichermaßen unter Xubuntu/X11 (`loginctl`: Typ `x11`). Der Szenariopunkt B5 der Abnahme 0.12.0 war „NICHT GETESTET“; die Funktion wurde offenbar nie praktisch abgenommen, es handelt sich also nicht um eine Regression von 0.17.0, aber um eine beworbene Unterrichtsfunktion, die auf den Testgeräten nicht arbeitet, obwohl die Fähigkeit gemeldet wird. Das Sitzungs-Agentenprotokoll liefert keinen Fehlertext (`log()` des Sitzungs-Agenten ist weder im Journal des Kontos `schueler` noch sonst auffindbar). Korrekturauftrag für Claude: (1) Ursache des fehlgeschlagenen `Seat.grab` im Sitzungs-Agenten ermitteln (Eingabefenster/`self.notice` nicht sichtbar oder nicht gemappt, Rückgabestatus des Grabs ins Journal), (2) die Fähigkeit `input-lock` nur melden, wenn der Grab tatsächlich möglich ist, (3) Regressionstest und Praxisnachweis am Testclient.
+**Befund C17-008 (P2, Nicht-Mischbetriebsfehler; Ursache und Korrektur siehe unten, „C17-008 – Ursache, Korrektur und Nachweis“):** Die Eingabesperre scheitert auf Agent 0.7.2 und 0.9.0 gleichermaßen unter Xubuntu/X11 (`loginctl`: Typ `x11`). Der Szenariopunkt B5 der Abnahme 0.12.0 war „NICHT GETESTET“; die Funktion wurde offenbar nie praktisch abgenommen, es handelt sich also nicht um eine Regression von 0.17.0, aber um eine beworbene Unterrichtsfunktion, die auf den Testgeräten nicht arbeitet, obwohl die Fähigkeit gemeldet wird. Das Sitzungs-Agentenprotokoll liefert keinen Fehlertext (`log()` des Sitzungs-Agenten ist weder im Journal des Kontos `schueler` noch sonst auffindbar). Korrekturauftrag für Claude: (1) Ursache des fehlgeschlagenen `Seat.grab` im Sitzungs-Agenten ermitteln (Eingabefenster/`self.notice` nicht sichtbar oder nicht gemappt, Rückgabestatus des Grabs ins Journal), (2) die Fähigkeit `input-lock` nur melden, wenn der Grab tatsächlich möglich ist, (3) Regressionstest und Praxisnachweis am Testclient.
 
 Aufräumen: Administratorkonto, Sitzungen, Testaufträge und Hilfsdateien entfernt; Bildschirm und Internet sind freigegeben, die Eingabesperre wurde nie wirksam.
 
@@ -275,6 +275,27 @@ Korrektur im Commit `f52c727` (Branch `fix/c17-007-delivered-at`, nicht gepusht)
 Nicht geprüft: Rückstufungsschutz (`downgrade`, Floor), Kompatibilitätsverletzung (`min_server`/`max_server`/`min_agent`), voller Datenträger, Stromausfall während der Installation, Neustart des gesamten Clients während `checking`, widerrufener Signaturschlüssel, mehrere Geräte gleichzeitig mit Anhalten bei gehäuften Fehlern (`STOP_FAILURES`), manipulierte Sicherung beim Rollback.
 
 Aufräumen: alle QA-Läufe und -Aufträge (13, Anforderer `qa-retest`) entfernt, Paketordner auf dem Server wieder identisch mit dem Original, nftables-Tabelle, Hilfsskripte und Zeitgeber auf Gerät 4 entfernt. Endzustand: Gerät 3 Agent 0.9.0, Gerät 4 Agent 0.7.2.
+
+### C17-008 – Ursache, Korrektur und Nachweis (20.12.2026)
+
+**Ursache:** Auf beiden Testgeräten lief der Bildschirmschoner `xfce4-screensaver` im aktiven Zustand (VMs seit Stunden ohne Eingabe). Ein aktiver Bildschirmschoner hält Tastatur und Zeiger per X11-Grab. Der Grab des Session-Agenten (`Gdk.Seat.grab`) lieferte deshalb `ALREADY_GRABBED`; der Agent wertete jeden Status außer `SUCCESS` als „Eingabe konnte nicht gesperrt werden“ und schrieb nichts ins Journal. Die Annahme „Wayland/X11-Unterschied“ trifft nicht zu. Beleg mit einem Testprogramm als Sitzungsbenutzer (eigenes Fenster, `seat.grab`): Bildschirmschoner nicht gestartet oder inaktiv → Status 0 (`SUCCESS`); `xfce4-screensaver-command --activate` → Status 1 (`ALREADY_GRABBED`, Tastatur und Zeiger einzeln ebenfalls); `--deactivate` → wieder 0. Dasselbe Verhalten auf Gerät 3 und Gerät 4.
+
+**Korrektur** (Commit `1c4336e`, Branch `fix/c17-007-delivered-at`, nicht gepusht), `client/schullinux-session-agent`:
+- Bei `ALREADY_GRABBED` beendet die Oberfläche einmal einen aktiven Bildschirmschoner (`xfce4-screensaver-command --deactivate`, ohne Shell, 3 s Frist; ein Sperrbildschirm mit Anmeldung bleibt bestehen) und versucht den Grab nach 0,3 s erneut.
+- Scheitert er weiter, steht der Grund in der Antwort („… Tastatur und Zeiger werden von einem anderen Programm gehalten (z. B. Sperrbildschirm)“) und der Status im Journal (`Eingabe-Grab nicht möglich: Status …`).
+- Der Sperrfensterpfad (`screen-lock`) nutzt denselben Grab und profitiert ebenfalls.
+- Regressionstests: 6 neue Tests (`tests/test_session_agent.py`: `ScreensaverGrabTest`, `test_a_foreign_grab_is_named_in_the_error`); ohne Korrektur 1 Fehler und 5 Ausnahmen, mit Korrektur laufen alle 121 Tests der Datei durch.
+
+**Praxisnachweis Gerät 3** (Agent 0.9.0, Session-Agent mit Korrektur, Original gesichert):
+| Schritt | Ergebnis |
+| --- | --- |
+| Bildschirmschoner aktiv, `eingaben_sperren` mit altem Session-Agenten | `failed`, „Eingabe konnte nicht gesperrt werden“ (Fehlerbild reproduziert) |
+| Bildschirmschoner aktiv („Der Bildschirmschoner ist aktiv“), `eingaben_sperren` 300 s mit Korrektur | `success`, `executed=true` in 0,9 s |
+| Während der Sperre | Bildschirmschoner „inaktiv“; ein Testfenster kann Tastatur und Zeiger nicht greifen (Status 1, `ALREADY_GRABBED`): die Sperre hält Tastatur und Zeiger |
+| `eingaben_entsperren` | `success`; der Bildschirmschoner wurde nach dem Entsperren durch den Leerlauf wieder aktiv (erwartet) |
+**BESTANDEN** für die Ursache „aktiver Bildschirmschoner“. Nicht nachgewiesen: Sperre bei anderen Haltern des Grabs (z. B. aktiver Sperrbildschirm mit Anmeldung), Wirkung an einem echten Bildschirm (Tastenanschläge am Gerät), Gerät 4 mit Korrektur, Session-Agent in einem signierten Agentenpaket (die Korrektur liegt in `client/`, `agent-packages/0.9.0` entspricht nicht mehr dem Stand, vgl. C17-011).
+
+Aufräumen und Nebenwirkung: Der laufende Session-Agent auf Gerät 3 war beim Test beendet und manuell als Sitzungsbenutzer neu gestartet worden (Autostart startet ihn nur bei der Anmeldung); die Originaldatei wurde zurückgespielt, ein Session-Agent läuft wieder. Auf Gerät 4 waren für die Ursachensuche vorübergehend `xfce4-screensaver`, `VBoxClient`, der Session-Agent und der Agentendienst beendet; alle wurden wieder gestartet (Dienst `active`, `benutzerinfo` auf beiden Geräten `success`). Das QA-Konto und die Hilfsdateien sind entfernt.
 
 ### Gesamtbewertung
 
