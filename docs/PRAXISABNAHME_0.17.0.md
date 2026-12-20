@@ -103,7 +103,18 @@ Der Server setzte `delivered_at` beim Versand in einen eventuell toten Kanal. Ko
 - Einspielung am 20.12.2026 auf `/opt/schullinux`: `agent_server.py` SHA-256 `50f05e03…990d`, `agent_channel.py` SHA-256 `b8475b1f…d982`; Sicherung der Vorgängerdateien unter `/var/backups/c17-007-fix-20261220`. Dienst nach Neustart `active`, Agent-Kanal von Gerät 3 verbindet sich wieder.
 - Eine frühere, bei einem Zwischenstand getestete Variante (Agent-Neustart auf Gerät 3, Zustellung 6,2 s nach Dienststart, `dispatched_at`/`delivered_at`/`ack_at` konsistent) ist **nicht** der jetzt eingespielte Code.
 - **Praxisnachtest des eingespielten Stands (20.12.2026, Gerät 3, Agent 0.9.0):** Agent per `systemctl stop` angehalten (Stopp `1797765736,77`), Auftrag `user-info` serverseitig angelegt (`1797765759,30`), Agent gestartet (`1797765846,82`). Der Auftrag blieb während der gesamten Stillstandszeit von 110 s `pending` (`dispatched_at`, `delivered_at`, `ack_at` leer, 28 Abfragen im 4-s-Takt); der Server stellte also nichts in einen toten Kanal zu. Danach `success` mit `dispatched_at = delivered_at (Ansicht) = ack_at = 1797765872`, genau einmal, nicht vor dem Dienststart. **Der Konsistenzfehler von C17-007 ist damit behoben: BESTANDEN.**
-- **Zustelllatenz:** 25,2 s zwischen Dienststart und bestätigter Zustellung, über dem Richtwert von rund 10 s (Zwischenstand 6,2 s, ein Vorlauf am selben Tag). Eine Einzelmessung; die Ursache ist nicht isoliert. Auffällig ist die Startpause des Agenten (`STARTUP_PAUSE`, zufällig 1–5 s je Meldung, solange der Sitzungs-Agent nicht bestätigt hat). Einstufung **P2**, offene Auflage: Messung wiederholen (mindestens 5 Läufe) und Verbindungsaufbau/Startpause im Agentenjournal belegen.
+- **Zustelllatenz (fünf Wiederholungen, 20.12.2026, Gerät 3, Agent 0.9.0 nach zentralem Update von 0.7.2):** je Lauf Dienst gestoppt, nach 12 s Auftrag `user-info` angelegt, nach 25 s Dienst gestartet; Zustellzeit = `delivered_at` (= `dispatched_at` = `ack_at`) minus Dienststart:
+
+  | Lauf | Dienststart | Zustellung | Latenz |
+  | --- | --- | --- | --- |
+  | 1 | 1797766890,97 | 1797766916 | 25,0 s |
+  | 2 | 1797766990,91 | 1797767016 | 25,1 s |
+  | 3 | 1797767090,93 | 1797767116 | 25,1 s |
+  | 4 | 1797767190,70 | 1797767216 | 25,3 s |
+  | 5 | 1797767290,77 | 1797767316 | 25,2 s |
+
+  Mittel 25,1 s, Streuung 0,3 s; jeder Auftrag genau einmal, nie vor dem Dienststart, `delivered_at` konsistent. Der Kanal öffnete sich jeweils ca. 0,35 s nach dem Start (Server-Journal Lauf 1: `1797766891,32`); der Auftrag lag aber schon bereit. Die konstante Wartezeit ist deshalb **keine Zufallsstreuung und kein Serverfehler**, sondern liegt im Agenten nach dem Start. **Hypothese (nicht belegt):** `user-info` setzt die Sitzungsverbindung des Agenten voraus (`base_capabilities` meldet ohne `LINK` nur `heartbeat` und Leistungsaktionen); bis diese steht und die geänderten Fähigkeiten gemeldet sind, bleibt der Auftrag liegen. Methodische Einschränkung: Die Aufträge wurden direkt in der Datenbank angelegt, nicht über die API; ein Weckruf (`notify`) entfällt dabei, spielt hier aber keine Rolle, weil der Auftrag vor dem Start bereitlag. Aufträge ohne Sitzungsbezug (Leistungsaktionen) wurden nicht gemessen.
+  Einstufung **P2**: Wartezeit von 25 s nach einem Agenten-Dienstneustart für sitzungsbezogene Aufträge, über dem Richtwert von rund 10 s. Offene Auflage: Hypothese mit Journal des Agenten (Zeitpunkt der Sitzungsverbindung) und mit einem Auftrag ohne Sitzungsbezug prüfen; falls bestätigt, Fähigkeitsmeldung nach Aufbau der Sitzungsverbindung sofort senden oder den Richtwert für diesen Fall dokumentieren.
 - Die Testaufträge (Anforderer `qa-retest`) und Hilfsdateien wurden vom Server entfernt.
 
 ### C17-005 – Wiederherstellungsauftrag mit widersprüchlichem Zustand
@@ -117,4 +128,4 @@ Ursache: Der Client meldet am Ende einer Wiederherstellung `state=restored` ohne
 
 ### Gesamtbewertung
 
-Weiterhin **BLOCKIERT**: C17-005 und der Konsistenzfehler von C17-007 sind praktisch behoben; offen sind die Zustelllatenz von C17-007 (25,2 s, P2, Wiederholungsmessung nötig) und die Pflichtprüfungen Zertifikatserneuerung/Widerruf, Prozessabbruch, Netzunterbrechung, Mischbetrieb, Browserkompatibilität und Lasttest sind nicht ausgeführt.
+Weiterhin **BLOCKIERT**: C17-005 und der Konsistenzfehler von C17-007 sind praktisch behoben; offen sind die Zustelllatenz von C17-007 (25,1 s im Mittel über fünf Läufe, P2, Ursache im Agenten nach dem Start) und die Pflichtprüfungen Zertifikatserneuerung/Widerruf, Prozessabbruch, Netzunterbrechung, Mischbetrieb, Browserkompatibilität und Lasttest sind nicht ausgeführt.
