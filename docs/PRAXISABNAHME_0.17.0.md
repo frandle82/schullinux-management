@@ -202,6 +202,35 @@ Aufräumen: Administratorkonto, Sitzungen, Testaufträge und Hilfsdateien entfer
 
 Nicht ausgeführt im Mischbetrieb: Live-Ansicht und Fernsteuerung gegen Agent 0.7.2, Prüfungsabschluss und Abgabe-Abschluss mit Agent 0.7.2 (Gerät 4 meldet kein `exam-close/1`; das Verhalten des Servers bei einer Prüfung mit gemischten Agenten ist praktisch **ungeprüft** und stellt ein Risiko dar), Datei- und Transferfunktionen mit Agent 0.7.2, Update von Gerät 4 von 0.7.2 auf 0.9.0 und Rücksicherung, Agent 0.8.0, Server 0.16.0 mit Agent 0.9.0.
 
+## Nachtrag 20.12.2026: Prüfungsabschluss im Mischbetrieb (Gerät 3 mit `exam-close/1`, Gerät 4 ohne)
+
+Aufbau: Server 0.17.0, Gerät 3 (Agent 0.9.0, schreibt `.manifest.json`), Gerät 4 (Agent 0.7.2, kein Manifest, keine Fähigkeit `exam-close/1`). Je Gerät eine Testabgabe im Abgabeordner (`/home/schueler/Abgabe`), Prüfung „QA Mischbetrieb“ über `POST /api/exams` mit beiden Geräten, Ende mit `collect` und `lock` über `POST /api/exams/<id>/end`. Alles über die echte Lehrkraft-API mit einem temporären Administratorkonto.
+
+**Vorbedingungen, die erst hergestellt werden mussten (Testumgebung, kein Produktfehler):**
+
+1. `transfer.json` des Testservers zeigte auf `/etc/schullinux/transfer_ed25519` und `transfer_known_hosts` (beide `root:root 0600`). Der Dienst läuft als `schullinux` und kann sie nicht lesen. Folge: SFTP scheiterte für beide Geräte mit „Host key verification failed / Connection closed“.
+2. Gerät 3 erlaubte nur den Root-Schlüssel des Servers, Gerät 4 nur den Dienstschlüssel `schullinux`. Die known_hosts-Datei des Dienstnutzers kannte beide Geräte bereits.
+3. Auf beiden Clients fehlte `/home/schueler/Unterricht` (Gerät 4: `schullinux-transfer-sync.service` im Zustand `failed`). Verzeichnisse `Unterricht` und `Abgabe` angelegt.
+
+Korrektur nur an der Testumgebung (mit Sicherung `*.bak-qa`): `transfer.json` auf die vom Installer (`deployment/server/transfer-key.sh`) vorgesehenen Pfade `/var/lib/schullinux/ssh/id_ed25519` und `known_hosts` umgestellt; auf Gerät 3 den Dienstschlüssel zusätzlich in `/etc/ssh/authorized_keys/slmc-transfer` eingetragen. Die bei der Fehlersuche veränderte `transfer_known_hosts` wurde aus der Sicherung wiederhergestellt.
+
+| ID | Prüfung | Beobachtung | Ergebnis |
+| --- | --- | --- | --- |
+| P17-EXAM-MIX-01 | Prüfungsende mit Einsammeln und Sperre, Gerät 3 und 4 | HTTP 200 nach 22,7 s. Aufträge: `nachricht` und `screen-lock` auf beiden `success`; `abgabe-abschluss` nur für Gerät 3 (`success`), für Gerät 4 kein Auftrag (Fähigkeit fehlt). Abschluss `partial`, Zusammenfassung `ok 1, unverifiziert 1, fehler 0`. Gerät 3: `ok`, Methode `abschluss-id`. Gerät 4: `unverifiziert`, Methode `zeit`, Hinweis „Ohne Abschluss-ID nur zeitlich geprüft; Kein Manifest vorhanden“. Gerät 4 wird nie als vollständig geführt. | BESTANDEN |
+| P17-EXAM-MIX-02 | Archivinhalt | ZIP enthält `Terra-Test-02-3/qa-abgabe.txt` (44 B), `Terra-Test-1-4/qa-abgabe.txt` (44 B) und die ältere `abgabe-test.txt` von Gerät 4 (30 B); Inhalte stimmen mit den Originalen überein. | BESTANDEN |
+| P17-EXAM-MIX-03 | Archiv bestätigen ohne Download (`archive-confirm`) | HTTP 200, `confirmed_by` gesetzt, `archive_confirmed: true`. | BESTANDEN |
+| P17-EXAM-MIX-04 | Erneutes Einsammeln (`closure/recollect`) | Ohne Geräteangabe: Versuch 2 nur für das unverifizierte Gerät 4, Gerät 3 bleibt `ok` mit Versuch 1; ausdrücklich nur Gerät 3: HTTP 400 „Alle gewählten Geräte sind bereits gesichert“ (kein Überschreiben). Versuch 3 analog. Je Versuch ein neues Archiv, das vorherige bleibt erhalten (3 Archive). Gerät 4 bleibt dauerhaft `unverifiziert`, weil ohne Manifest keine Vollständigkeit bewiesen werden kann. | BESTANDEN |
+| P17-EXAM-MIX-05 | Sperre wirksam | Beide `screen-lock`-Aufträge `success`. Die sichtbare Sperre wurde nicht per Bildschirmfoto belegt. Danach `entsperren` für beide ausgelöst. | TEILWEISE (Wirkung nicht visuell belegt) |
+| P17-EXAM-MIX-06 | Fehlerfall: SFTP von Server zu beiden Geräten nicht möglich (Ausgangslage vor den Korrekturen der Testumgebung) | Beide Geräte `fehler` („Connection closed“), Abschluss `partial`, trotzdem Archiv mit 0 Dateien (22-Byte-ZIP) und Prüfung auf `ended` gesetzt; Wiederholung (Versuch 2) lieferte dasselbe. Das Ergebnis ist in `closure` korrekt als `fehler` sichtbar, nichts wird als gesichert ausgegeben; erneutes Einsammeln bleibt möglich. | BESTANDEN mit Anmerkung C17-009 |
+
+**Anmerkung C17-009 (P3):** Scheitert der Abruf bei allen Geräten, entsteht ein leeres Archiv und die Prüfung wechselt auf `ended`, obwohl nichts gesichert ist. Das Konzept sieht für Fehler vor dem Archiv „Prüfung bleibt running“ vor. Die Daten sind nicht gefährdet (Abgaben bleiben auf den Geräten, Abschlussansicht zeigt `fehler`, Löschen setzt Bestätigung voraus), aber die Prüfungsliste kann den Eindruck „beendet“ erwecken. Korrekturauftrag: Archiv erst anlegen, wenn mindestens ein Gerät Dateien geliefert hat, sonst Abschluss `failed` und Prüfung `running` lassen; Test dafür.
+
+**Anmerkung C17-010 (P3, Installation/Diagnose):** Der Installer behält eine vorhandene `transfer.json` ohne Prüfung bei („Bestehende transfer.json beibehalten; Pfade prüfen“). Zeigt sie auf für den Dienst unlesbare Dateien, meldet der Server nur „Connection closed“ beim Prüfungsende. Korrekturauftrag: Gesundheitsprüfung des Dienstes soll Lesbarkeit der Schlüssel- und known_hosts-Datei für den Dienstnutzer prüfen und das im Dashboard benennen, bevor eine Prüfung beendet wird.
+
+Aufräumen: temporäres Administratorkonto, Hilfsverzeichnis `/root/qa` und die Testabgaben auf den Clients und im Chroot entfernt; die angelegten Prüfungen „QA Mischbetrieb“ (2) und ihre Archive bleiben als Testdaten im Server (Aufbewahrungsfrist wirkt). Bewusst beibehalten: korrigierte `transfer.json` (Sicherung `transfer.json.bak-qa`) und der zusätzliche Schlüssel auf Gerät 3 (Sicherung `slmc-transfer.bak-qa`). Gerät 3 und 4 wurden entsperrt.
+
+Weiterhin **NICHT AUSGEFÜHRT** im Mischbetrieb: Live-Ansicht und Fernsteuerung gegen Agent 0.7.2, Update von Gerät 4 auf 0.9.0 mit Rückstufung, Agent 0.8.0 gegen Server 0.17.0, Agent 0.9.0 gegen Server 0.16.0; Prüfungsende mit Verteilung von Dateien (`file_ids`), automatisches Ende (`auto_end`), Prüfung bei Serverneustart während des Einsammelns.
+
 ### Gesamtbewertung
 
 Weiterhin **BLOCKIERT** (Mischbetrieb Grundfunktionen bestanden; offen C17-008 Eingabesperre und die Prüfungsfälle mit gemischten Agenten): C17-005 und der Konsistenzfehler von C17-007 sind praktisch behoben; offen sind das Paketieren des Latenz-Fixes (C17-007, Praxis bestanden, aber nur als Direkteinspielung auf Gerät 3) und die Pflichtprüfungen Zertifikatserneuerung/Widerruf (Grundablauf und sieben Abbruchfälle bestanden; Restfälle offen), Prozessabbruch, Netzunterbrechung, Mischbetrieb, Browserkompatibilität und Lasttest sind nicht ausgeführt.
