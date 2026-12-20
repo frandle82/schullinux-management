@@ -1,6 +1,6 @@
 # Praxisabnahme 0.17.0 (Dateiverwaltung, Zertifikatslebenszyklus) – für Codex
 
-**Status: BLOCKIERT.** Die Abnahme führt Codex unabhängig durch. Ein Punkt gilt nur als BESTANDEN, wenn das Ergebnis am echten Gerät beobachtet wurde; Simulationen und automatisierte Tests ersetzen keinen Punkt. Die Hardware-Mindestanforderungen bleiben unverändert. Abnahmekandidat: `69033b41c5fc7e4f2e9777ecacb9ea0719c3aa53`; Übergabe `UEBERGABE_CODEX_0.17.0.md`. Ergebnisspalten verwenden ausschließlich: BESTANDEN, NICHT BESTANDEN, NICHT AUSGEFÜHRT oder BLOCKIERT.
+**Status: BLOCKIERT** (Stand 20.12.2026: kein P0/P1 offen, aber Pflichtprüfungen unvollständig; siehe „Gesamtbewertung“ am Ende des Dokuments). Die Abnahme führt Codex unabhängig durch. Ein Punkt gilt nur als BESTANDEN, wenn das Ergebnis am echten Gerät beobachtet wurde; Simulationen und automatisierte Tests ersetzen keinen Punkt. Die Hardware-Mindestanforderungen bleiben unverändert. Abnahmekandidat: `69033b41c5fc7e4f2e9777ecacb9ea0719c3aa53`; Übergabe `UEBERGABE_CODEX_0.17.0.md`. Ergebnisspalten verwenden ausschließlich: BESTANDEN, NICHT BESTANDEN, NICHT AUSGEFÜHRT oder BLOCKIERT.
 
 ## A. Offene und teilweise bestandene Szenarien aus 0.16.0 (gelten nicht als erledigt)
 Quelle: PRAXISABNAHME_0.16.0.md. Der Thread-Server ist Standard; die Szenarien mit Kanal einmal mit `"engine": "async"` wiederholen (Anleitung: ASYNC_SERVER.md).
@@ -408,4 +408,56 @@ Nicht geprüft: Tastaturbedienung und Screenreader, Dunkelmodus, lange Listen, F
 
 ### Gesamtbewertung
 
-Weiterhin **BLOCKIERT** (Mischbetrieb Grundfunktionen bestanden; offen C17-008 Eingabesperre und die Prüfungsfälle mit gemischten Agenten): C17-005 und der Konsistenzfehler von C17-007 sind praktisch behoben; offen sind das Paketieren des Latenz-Fixes (C17-007, Praxis bestanden, aber nur als Direkteinspielung auf Gerät 3) und die Pflichtprüfungen Zertifikatserneuerung/Widerruf (Grundablauf und sieben Abbruchfälle bestanden; Restfälle offen), Prozessabbruch, Netzunterbrechung, Mischbetrieb, Browserkompatibilität und Lasttest sind nicht ausgeführt.
+**Urteil (Stand 20.12.2026): BLOCKIERT.** Es ist kein P0 und kein P1 mehr offen, und keine Pflichtprüfung ist fehlgeschlagen. Die Freigabe wird trotzdem nicht erteilt, weil mehrere sicherheitsrelevante Pflichtprüfungen noch nicht oder nur teilweise ausgeführt sind und die Korrekturen noch nicht im Hauptzweig und nicht mit dem Release-Schlüssel signiert vorliegen. „Nicht ausgeführt“ zählt nicht als bestanden. Das Urteil wechselt auf **FREIGABEFÄHIG MIT AUFLAGEN**, sobald die Bedingungen unten erfüllt sind; ein Befund P2 oder höher bleibt dann nicht offen.
+
+Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrekturen aus `fix/c17-007-delivered-at`, Commits `9b37b52` bis `d354e05`, nicht gepusht und nicht gemergt), Agent 0.9.1 (Paket mit dem Entwicklungsschlüssel `5ea374e86d65911c` signiert, Testartefakt), Testserver Debian 13, zwei Ubuntu-26.04-Testclients, Netz zum Server 28 KiB/s.
+
+**Pflichtprüfungen**
+
+| Pflichtprüfung | Stand | Anmerkung |
+| --- | --- | --- |
+| HTTPS-Upload, Wiederaufnahme, SHA-256 | **bestanden, eingeschränkt** | Mit 3 MiB in 1-MiB-Teilen statt 100 MiB in 8-MiB-Teilen (Netz zu langsam, C17-006). Falsche SHA-256, falscher Offset und Fremdzugriff abgewiesen. |
+| Dateiübertragung, Bibliothek, Kontingente | **teilweise** | Bibliothek (Version, Suche, Besitzerrechte, Download-SHA-256), Quote 507, Einzelgrenze 413, Reservierungen bestanden. Verteilung an viele Geräte, Abbruch/Wiederholen laufender Aufträge und Gesamtgrenze nicht geprüft. |
+| Zertifikatserneuerung, Widerruf, Wiederanmeldung | **teilweise** | Grundablauf und sieben Abbruchfälle bestanden. Offen: Serverabsturz mitten in der Bestätigung, vollständiger Neustart des Clients, abgelaufenes Zertifikat mit Registrierungscode. |
+| Prüfungsabschluss, Archiv, Datensicherheit | **teilweise** | Mischbetrieb (Gerät mit und ohne `exam-close/1`), Archiv, Nachsammeln, Archivbestätigung bestanden; kein falsches „ok“. Offen: automatisches Ende, Ende mit Dateiverteilung, Neustart während des Einsammelns, viele Geräte. |
+| Agent-Update, Rückstufung, Mischbetrieb | **teilweise** | Update und Rückstufung, Fehlerpfade (Manipulation, Signatur, Gesundheitsprüfung, Abbruch), Rollout 0.9.1 über den Server bestanden. Offen: Rückstufungsschutz, Kompatibilitätsverstoß, voller Datenträger, Stromverlust, widerrufener Signaturschlüssel. |
+| Serverneustart, Netzunterbrechung, Prozessabbruch | **teilweise** | Upload: Verbindungsabbruch, Serverneustart, `kill -9`, Sitzungsablauf bestanden. Offen: Abbruch des Agenten (`kill -9`) während eines Auftrags, Stromunterbrechung des Servers, WLAN-Wechsel. |
+| Browserkompatibilität, Lasttest | **teilweise / offen** | Chrome (1280/820/390 px) bestanden, nur kosmetische Befunde. Safari (Mac, iPad), Firefox, Edge nicht geprüft. Lasttest nicht ausgeführt. |
+| Kompatibilität mit v0.16.0 | **bestanden** | Server 0.16.0 mit Agent 0.8.0/0.9.0 und Rückkehr zu 0.17.0 verlustfrei; Server 0.17.0 mit Agent 0.7.2/0.8.0/0.9.0. |
+| Async-Server als künftiger Standard | **nicht bewertet** | Entscheidungsgrundlage fehlt (Lasttest, Dauerbetrieb). Empfehlung: Thread-Server bleibt Standard. |
+| Bestehende Unterrichtsfunktionen erhalten | **bestanden (Stichprobe)** | Nachricht, Sperren, Live-Ansicht, Vorschau, Fernsteuerung, Screenshot, Eingabesperre, Abmelden, Neustart in allen Mischkombinationen. |
+
+**Befunde**
+
+| ID | Einstufung | Gegenstand | Stand |
+| --- | --- | --- | --- |
+| C17-001 | – | Version und Paketidentität | von der Entwicklung behoben; Update und Rückfall am echten Server bestanden (P17-UPDATE-01, P17-ROLLBACK-01) |
+| C17-002 | – | Praktische Pflichtnachweise | Gegenstand dieser Abnahme, siehe oben |
+| C17-003 | P2 | Upload-Zeitlimits bei belegten Plätzen (100/200 Clients) | in der Simulation behoben; Praxisprüfung offen |
+| C17-004 | – | Versionierte Sperrdatei | behoben |
+| C17-005 | P2 | Wiederherstellungsauftrag meldete `restored` als Fehler | **behoben**, Commit `99f51e2`, Praxis (Gerät 3, Gerät 4) bestanden |
+| C17-006 | war P1, jetzt P3 | HTTPS-Chunk-Upload ohne Antwort | Ursache Messaufbau (langsames Netz); Auflage: Zeitlimit der Oberfläche bei langsamen Strecken |
+| C17-007 | war P1 | Zustellzeit/Fähigkeitsmeldung nach Agentenstart (107 s) | **behoben**, Commits `9b37b52`, `b05446b`, Agent 0.9.1; Praxis: Fähigkeiten nach 7 s (eine Messung), Konsistenz von `delivered_at` bestanden |
+| C17-008 | P2 | Eingabesperre scheitert bei aktivem Bildschirmschoner | **behoben**, Commit `1c4336e`, Agent 0.9.1; Praxis auf beiden Geräten bestanden; nicht geprüft: Sperr-/Anmeldebildschirm, echte Tasten |
+| C17-009 | P3 | Leeres Archiv und Prüfung `ended`, wenn alle Geräte scheitern | offen |
+| C17-010 | P3 | Installer behält unlesbare `transfer.json` ohne Prüfung | offen |
+| C17-011 | P2 | Agent nimmt nach nach der Übergabe gescheitertem Update keine Aufträge an | **behoben**, Commit `f52c727`, Agent 0.9.1; Praxis mit Handpatch bestanden, im Rollout 0.9.1 nicht erneut ausgelöst |
+| C17-012 | P3 | Rückstufung nur einstufig | offen |
+| C17-013 | P3 | Fähigkeiten `/`-Block nach Serverwechsel bis zu 1 h | offen |
+| C17-014 | P3 | Update startet den laufenden Session-Agenten nicht neu | offen |
+| C17-015 | P3 | Upload-Sitzung nach Verbindungsabbruch kurz gesperrt (bis 61 s) | offen |
+| C17-016 | P3 | Navigation auf 390 px kaum bedienbar, Titel/Dateifeld überlappen | offen |
+| C17-017 | P3 | Inline-Style von der CSP blockiert | offen |
+| C17-018 | P3 | `/favicon.ico` liefert 404 | offen |
+| – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
+
+**Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
+1. Die Korrekturen (`fix/c17-007-delivered-at`) sind geprüft im Hauptzweig; Server und Agent 0.9.1 (oder höher) mit dem **Release-Schlüssel** gebaut und signiert (`check --release` und `debcheck --release` fehlerfrei; heute meldet `check --release` das Paket 0.9.1 erwartungsgemäß als mit dem Entwicklungsschlüssel signiert).
+2. Die offenen Sicherheits- und Datenpflichtprüfungen sind ausgeführt: Zertifikat (Serverabsturz in der Bestätigung, Client-Neustart, abgelaufenes Zertifikat), Prüfungsabschluss (automatisches Ende, Neustart beim Einsammeln, Dateiverteilung), Agent-Update (Rückstufungsschutz, Kompatibilitätsverstoß, voller Datenträger, widerrufener Schlüssel), Prozessabbruch des Agenten, Stromunterbrechung des Servers.
+3. C17-003 am echten Server mit belegten Übertragungsplätzen bestätigt und mindestens ein Lasttest mit 25 Geräten (oder dem tatsächlichen Schulbetrieb) bestanden.
+4. Safari (Mac und iPad) und Firefox sind geprüft; C17-016 ist für Tablets bewertet (820 px war ohne Befund).
+5. Der Upload ist mindestens einmal mit 100 MiB in 8-MiB-Teilen auf einem schnellen Netz geprüft (Hinweis: Auflage zum Zeitlimit der Oberfläche, C17-006).
+
+**Auflagen nach der Freigabe (P3, nicht blockierend):** C17-009 bis C17-018 und die genannten Kleinbefunde, davon zuerst C17-014 (Neustart des Session-Agenten nach dem Update, sonst wirken Korrekturen im Session-Agenten erst nach der nächsten Anmeldung) und C17-015 (Hinweis an Clients, 409 `state` zu wiederholen).
+
+**Korrekturaufträge an Claude (Entwicklung):** (1) C17-014, (2) C17-009 und C17-010, (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
