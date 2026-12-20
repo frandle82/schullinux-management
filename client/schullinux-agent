@@ -880,16 +880,40 @@ def set_update(**fields):
         UPDATE.update(fields)
 
 
-def update_report():
-    """Zustand des laufenden oder zuletzt beendeten Updates für die Meldung. Nach der Übergabe ist die Statusdatei des
-    Updaters maßgeblich (sie überlebt den Neustart des Agenten); davor und bei Fehlern der Übergabe der eigene Zustand."""
-    with UPDATE_LOCK:
-        current = dict(UPDATE)
+UPDATE_FINAL = ("success", "failed", "restored")
+UPDATE_STALE = 1800  # ein nach der Übergabe nie fortgeschriebener Auftrag blockiert nicht länger als so viele Sekunden
+
+
+def read_update_status():
     try:
         stored = json.loads(UPDATE_STATUS.read_text()) if UPDATE_STATUS.stat().st_size < 4096 else {}
     except (OSError, ValueError):
-        stored = {}
-    if isinstance(stored, dict) and stored.get("job") and (not current or stored.get("job") == current.get("job")) \
+        return {}
+    return stored if isinstance(stored, dict) else {}
+
+
+def settle_update():
+    """Nach der Übergabe führt der Updater den Zustand in seiner Statusdatei. Endet er dort (auch ohne Neustart des Agenten,
+    z. B. bei Prüfsummen-, Signatur- oder Speicherfehlern), muss der eigene Zustand das nachvollziehen; sonst bliebe er auf
+    "installing" und jeder weitere Auftrag würde still abgelehnt (C17-011). Ein nie fortgeschriebener Auftrag blockiert nur UPDATE_STALE Sekunden."""
+    with UPDATE_LOCK:
+        if UPDATE.get("state") != "installing":
+            return
+        stored = read_update_status()
+        if stored.get("job") == UPDATE.get("job") and stored.get("state") in UPDATE_FINAL:
+            UPDATE.update(state=stored["state"], error=str(stored.get("error", ""))[:200], code=str(stored.get("code", ""))[:40])
+        elif time.time() - UPDATE.get("handed_over", time.time()) > UPDATE_STALE:
+            UPDATE.update(state="failed", error="Der Updater hat keinen Zustand gemeldet", code="no-status")
+
+
+def update_report():
+    """Zustand des laufenden oder zuletzt beendeten Updates für die Meldung. Nach der Übergabe ist die Statusdatei des
+    Updaters maßgeblich (sie überlebt den Neustart des Agenten); davor und bei Fehlern der Übergabe der eigene Zustand."""
+    settle_update()
+    with UPDATE_LOCK:
+        current = dict(UPDATE)
+    stored = read_update_status()
+    if stored.get("job") and (not current or stored.get("job") == current.get("job")) \
             and time.time() - int(stored.get("at", 0) or 0) < UPDATE_REPORT_SECONDS:
         current = {k: stored.get(k, "") for k in ("job", "state", "version", "error", "code")}
     if not current or not ID_PATTERN.fullmatch(str(current.get("job", ""))):
@@ -945,7 +969,7 @@ def run_update(command, received):
         answer = helper({"action": "agent-update", "job": job, "version": command["version"], "server_version": command["server_version"]})
         if answer.get("ok") is not True:
             raise ValueError("failed|" + str(answer.get("error", "Übergabe an den Updatehelfer fehlgeschlagen")))
-        set_update(state="installing")  # ab hier schreibt der Updater den Zustand in seine Statusdatei
+        set_update(state="installing", handed_over=time.time())  # ab hier schreibt der Updater den Zustand in seine Statusdatei
     except ValueError as error:
         code, _, message = str(error).partition("|")
         set_update(state="failed", error=message or code, code=code if message else "failed")
@@ -965,6 +989,7 @@ def start_update(command, received):
     if "agent-update" not in capabilities():
         set_update(job=job, state="failed", version=version, error="Aktualisierung nicht möglich (Updatehelfer fehlt)", code="unsupported")
         return
+    settle_update()
     with UPDATE_LOCK:
         if UPDATE.get("state") in ("downloading", "verifying", "installing"):
             return  # läuft schon: derselbe Auftrag wird nicht doppelt gestartet

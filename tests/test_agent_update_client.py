@@ -137,6 +137,62 @@ class AcceptTest(Case):
         self.assertEqual(agent.UPDATE['code'], 'unsupported')
 
 
+class FollowUpTest(Case):
+    """C17-011: Scheitert der Updater nach der Übergabe, ohne dass der Agent neu startet, nimmt der Agent weitere Aufträge an."""
+    JOB2 = 'b' * 32
+
+    def status(self, state, job=JOB, at=None, **kw):
+        (self.dir / 'status.json').write_text(json.dumps({'job': job, 'state': state, 'version': '0.10.0', 'error': kw.get('error', ''),
+                                                           'code': kw.get('code', ''), 'at': int(time.time()) if at is None else at}))
+
+    def hand_over(self):
+        self.assertEqual(self.run_update()['state'], 'installing')
+        self.assertEqual(len(self.helper_calls), 1)
+
+    def test_a_failed_update_after_the_handover_does_not_block_the_next_job(self):
+        self.hand_over()
+        self.status('failed', error='Prüfsumme stimmt nicht', code='checksum')
+        state = self.run_update(id=self.JOB2)
+        self.assertEqual(len(self.helper_calls), 2, 'der zweite Auftrag wurde nicht übergeben')
+        self.assertEqual((state['job'], state['state']), (self.JOB2, 'installing'))
+
+    def test_the_failure_of_the_first_job_is_still_reported(self):
+        self.hand_over()
+        self.status('failed', error='Prüfsumme stimmt nicht', code='checksum')
+        report = agent.update_report()
+        self.assertEqual((report['job'], report['state'], report['code']), (JOB, 'failed', 'checksum'))
+
+    def test_a_running_updater_still_blocks_a_second_job(self):
+        self.hand_over()
+        self.status('checking')
+        self.run_update(id=self.JOB2)
+        self.assertEqual(len(self.helper_calls), 1)
+        self.assertEqual(agent.UPDATE['job'], JOB)
+
+    def test_a_status_of_another_job_does_not_release_the_agent(self):
+        self.hand_over()
+        self.status('failed', job='c' * 32)
+        self.run_update(id=self.JOB2)
+        self.assertEqual(len(self.helper_calls), 1)
+
+    def test_an_updater_that_never_reports_blocks_only_for_a_limited_time(self):
+        self.hand_over()
+        agent.UPDATE['handed_over'] = time.time() - agent.UPDATE_STALE - 1
+        self.run_update(id=self.JOB2)
+        self.assertEqual(len(self.helper_calls), 2)
+
+    def test_success_and_restored_also_release_the_agent(self):
+        for final in ('success', 'restored'):
+            with self.subTest(final):
+                agent.UPDATE.clear()
+                agent.SEEN.clear()
+                self.helper_calls.clear()
+                self.hand_over()
+                self.status(final)
+                self.run_update(id=self.JOB2)
+                self.assertEqual(len(self.helper_calls), 2)
+
+
 class ReportTest(Case):
     def test_progress_comes_from_memory_until_the_updater_takes_over(self):
         agent.UPDATE.update(job=JOB, state='verifying', version='0.7.0', error='', code='')
