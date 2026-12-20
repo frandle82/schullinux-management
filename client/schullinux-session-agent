@@ -10,7 +10,7 @@ die X11-Sitzung. Sie werden nirgends protokolliert.
 Unterrichtsaktionen (docs/AGENT_JOBS.md, Klasse Classroom): Sperrfenster, Eingabesperre, Nachricht, Programmstart,
 Webseite. Der Agent sendet die Aufträge; dieser Prozess prüft jede Angabe erneut und führt nichts über eine Shell aus.
 """
-import collections, ctypes, faulthandler, json, os, posixpath, pwd, re, shutil, signal, socket, stat, subprocess, sys, threading, time, unicodedata
+import collections, ctypes, faulthandler, hashlib, json, os, posixpath, pwd, re, shutil, signal, socket, stat, subprocess, sys, threading, time, unicodedata
 from types import SimpleNamespace
 from urllib.parse import urlsplit
 
@@ -35,6 +35,8 @@ SETTLE, TYPE_WAIT = 0.02, 0.1  # Sekunden nach dem Belegen und vor dem Zurückse
 DRAIN_TEXT, MAX_BACKLOG = 16, 512  # Zeichen
 RESTARTS, RESTART_WINDOW = 5, 600  # Neustarts nach einem Absturz je Zeitraum in Sekunden
 NO_DISPLAY = 3  # Endekennung ohne grafische Sitzung (auch nach der Abmeldung): kein weiterer Neustart
+RESTART = 75  # Endekennung: die eigene Programmdatei wurde ersetzt, der Aufseher startet den neuen Stand
+WATCH = 30  # Sekunden zwischen zwei Prüfungen, ob die eigene Programmdatei ersetzt wurde
 HANDLERS = []  # Xlib hält nur den nackten Zeiger; die Rückrufe dürfen nie freigegeben werden.
 # Keysyms. Nur diese Modifikatoren werden gehalten; alle anderen Tasten sind Drücken und Loslassen.
 SHIFT_KEYS, CTRL_KEYS, ALT_KEYS = {0xffe1, 0xffe2}, {0xffe3, 0xffe4}, {0xffe9, 0xffea}
@@ -1506,6 +1508,62 @@ def build_classroom(gi, Gtk, streams, post, environ=os.environ):
                      x11=environ.get("XDG_SESSION_TYPE") == "x11")
 
 
+class SelfFile:
+    """Merkt sich Stand und Inhalt der eigenen Programmdatei beim Start. Ein Update ersetzt die Datei, der laufende Prozess
+    führt aber weiter den alten Code aus (C17-014): replaced() meldet, ob inzwischen anderer Inhalt dort liegt."""
+
+    def __init__(self, path=None):
+        self.path = path or os.path.abspath(__file__)
+        self.seen = self.identity()
+        self.digest = self.content()
+
+    def identity(self):
+        try:
+            info = os.stat(self.path)
+        except OSError:
+            return None
+        return info.st_ino, info.st_mtime_ns, info.st_size
+
+    def content(self):
+        try:
+            with open(self.path, "rb") as handle:
+                return hashlib.sha256(handle.read(8 * 1024 * 1024)).hexdigest()
+        except OSError:
+            return None
+
+    def replaced(self):
+        now = self.identity()
+        if now is None or now == self.seen:
+            return False  # Datei fehlt gerade (Austausch läuft) oder blieb gleich
+        self.seen = now
+        digest = self.content()
+        return digest is not None and digest != self.digest
+
+
+def idle(streams):
+    """Nichts, was ein Neustart stören würde: keine Vorschau, Ansicht oder Fernsteuerung, keine Bildschirm- oder Eingabesperre."""
+    room = streams.classroom
+    return not streams.running and not (room and (room.lock_until is not None or room.input_until is not None))
+
+
+def restart_check(watch, streams, stop):
+    """Zeitschaltuhr: Wurde die eigene Datei ersetzt, wird der Neustart gemerkt und im Leerlauf ausgeführt. Liefert immer True."""
+    pending = [False]
+
+    def tick():
+        try:
+            if watch.replaced():
+                pending[0] = True
+            if pending[0] and idle(streams):
+                pending[0] = False
+                log("Programmdatei wurde ersetzt, Sitzungsagent startet mit dem neuen Stand neu")
+                stop()
+        except Exception as error:
+            log(f"Prüfung der Programmdatei fehlgeschlagen: {error}")
+        return True
+    return tick
+
+
 def supervise(command, popen=subprocess.Popen, clock=time.monotonic, sleep=time.sleep):
     """Startet nach einem Absturz neu: Erst der Nachfolger gibt hängende Tasten frei (Remote.startup)."""
     child, stopping, failures = None, False, []
@@ -1529,7 +1587,7 @@ def supervise(command, popen=subprocess.Popen, clock=time.monotonic, sleep=time.
         if len(failures) > RESTARTS:
             log(f"Sitzungsagent wiederholt beendet ({code}), kein weiterer Neustart")
             return 1
-        log(f"Sitzungsagent beendet ({code}), Neustart")
+        log("Sitzungsagent startet nach dem Austausch der Programmdatei neu" if code == RESTART else f"Sitzungsagent beendet ({code}), Neustart")
         sleep(2)
         if stopping:
             return 0
@@ -1572,7 +1630,10 @@ def main():
     except Exception as error:
         log(f"Unterrichtsaktionen nicht verfügbar: {error}")
 
-    def quit_():
+    ending = [0]
+
+    def quit_(code=0):
+        ending[0] = code if isinstance(code, int) else 0
         streams.keep(set())  # lässt alles los, bevor der Prozess endet
         if streams.classroom:
             streams.classroom.shutdown()
@@ -1584,10 +1645,11 @@ def main():
     except Exception as error:  # Reste räumt dann der nächste Start auf (Remote.startup).
         log(f"Signale nicht abfangbar: {error}")
     GLib.timeout_add_seconds(SAMPLE, sampler(streams))
+    GLib.timeout_add_seconds(WATCH, restart_check(SelfFile(), streams, lambda: GLib.idle_add(lambda: quit_(RESTART))))
     threading.Thread(target=serve, args=(streams,), daemon=True).start()
     Gtk.main()
     streams.keep(set())
-    return 0
+    return ending[0]
 
 
 if __name__ == "__main__":

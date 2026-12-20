@@ -1817,5 +1817,95 @@ class SupervisorCase(unittest.TestCase):
         self.assertEqual(self.run_with([1]), (1, session.RESTARTS + 1))
 
 
+class SelfUpdateTest(unittest.TestCase):
+    """C17-014: Wird die eigene Programmdatei durch ein Update ersetzt, startet der Sitzungsagent selbst mit dem neuen Stand neu,
+    aber nie mitten in einer Sperre, Vorschau oder Fernsteuerung."""
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.file = self.dir / 'schullinux-session-agent'
+        self.file.write_text('alt')
+
+    def replace(self, text):
+        # Wie der Updater: neue Datei schreiben und atomar austauschen (neuer Inode).
+        new = self.dir / 'neu'
+        new.write_text(text)
+        os.replace(new, self.file)
+
+    def test_an_unchanged_file_is_not_a_replacement(self):
+        watch = session.SelfFile(self.file)
+        self.assertFalse(watch.replaced())
+        self.assertFalse(watch.replaced())
+
+    def test_a_replaced_file_with_other_content_is_detected(self):
+        watch = session.SelfFile(self.file)
+        self.replace('neu')
+        self.assertTrue(watch.replaced())
+
+    def test_the_same_content_written_again_is_not_a_replacement(self):
+        watch = session.SelfFile(self.file)
+        self.replace('alt')
+        self.assertFalse(watch.replaced())
+
+    def test_a_missing_file_is_not_a_replacement(self):
+        watch = session.SelfFile(self.file)
+        self.file.unlink()
+        self.assertFalse(watch.replaced())
+
+    def streams(self, running=(), lock=None, inputs=None, classroom=True):
+        room = types.SimpleNamespace(lock_until=lock, input_until=inputs) if classroom else None
+        return types.SimpleNamespace(running=dict.fromkeys(running, 1), classroom=room)
+
+    def test_idle_means_no_stream_and_no_lock(self):
+        self.assertTrue(session.idle(self.streams()))
+        self.assertTrue(session.idle(self.streams(classroom=False)))
+        self.assertFalse(session.idle(self.streams(running=['a'])))
+        self.assertFalse(session.idle(self.streams(lock=5.0)))
+        self.assertFalse(session.idle(self.streams(inputs=5.0)))
+
+    def check(self, replaced, streams):
+        stopped = []
+        watch = types.SimpleNamespace(replaced=lambda: replaced)
+        with patch.object(session, 'log', lambda text: None):
+            tick = session.restart_check(watch, streams, lambda: stopped.append(True))
+            return tick(), stopped
+
+    def test_an_idle_agent_restarts_after_the_file_was_replaced(self):
+        result, stopped = self.check(True, self.streams())
+        self.assertEqual((result, stopped), (True, [True]))
+
+    def test_no_restart_while_a_lock_or_a_stream_is_active(self):
+        for busy in (self.streams(lock=9.0), self.streams(inputs=9.0), self.streams(running=['s'])):
+            self.assertEqual(self.check(True, busy), (True, []))
+
+    def test_no_restart_while_nothing_was_replaced(self):
+        self.assertEqual(self.check(False, self.streams()), (True, []))
+
+    def test_a_replacement_during_a_lock_is_applied_after_the_lock(self):
+        flags, stopped = [True, True], []
+        watch = types.SimpleNamespace(replaced=lambda: flags[0])
+        locked, free = self.streams(lock=9.0), self.streams()
+        with patch.object(session, 'log', lambda text: None):
+            tick = session.restart_check(watch, locked, lambda: stopped.append(1))
+            tick()
+            flags[0] = False  # die Datei ändert sich nicht weiter; der Wunsch bleibt gemerkt
+            self.assertEqual(stopped, [])
+            locked.classroom.lock_until = None
+            tick()
+        self.assertEqual(stopped, [1])
+
+    def test_the_restart_code_restarts_without_counting_as_a_crash_loop(self):
+        self.assertEqual(SupervisorCase.run_with(None, [session.RESTART, 0]), (0, 2))
+
+    def test_repeated_restart_codes_stop_at_the_limit(self):
+        self.assertEqual(SupervisorCase.run_with(None, [session.RESTART]), (1, session.RESTARTS + 1))
+
+    def test_the_agent_stays_free_of_privileged_calls(self):
+        source = (ROOT / 'client/schullinux-session-agent').read_text()
+        for word in ('sudo', 'shell=True', 'os.system', 'exec('):
+            self.assertNotIn(word, source)
+
+
 if __name__ == '__main__':
     unittest.main()
