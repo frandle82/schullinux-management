@@ -347,6 +347,24 @@ Prüfung von einem Mac im selben Netz über `https://10.1.1.26:8443` mit tempor�
 
 Ergebnis: 23 von 23 Prüfungen bestanden. Nicht geprüft: gleichzeitige Uploads mehrerer Lehrkräfte, Server-Neustart während eines Uploads, Gesamtgrenze der Bibliothek, Ablauf offener Sitzungen, Lasttest. Bei 28 KiB/s ist ein 8-MiB-Teil nicht in 240 s übertragbar; ob der Server selbst die Zeitgrenze setzt, ist offen.
 
+### Rollout des signierten Pakets 0.9.1 (C17-007, C17-008, C17-011)
+
+Paket `agent-packages/0.9.1` (Commit `d354e05` auf `fix/c17-007-delivered-at`, mit dem Entwicklungsschlüssel `5ea374e86d65911c` signiert, SHA-256 `2cb58493…de41ce`) auf den Testserver kopiert, geprüft und freigegeben (`scan`/`approve` durch das QA-Konto), dann über den Aktualisierungsauftrag des Servers an Gerät 3 (0.9.0 mit Handpatch) und Gerät 4 (0.8.0) verteilt.
+
+| Prüfung | Ergebnis |
+| --- | --- |
+| Verteilung 0.9.0 → 0.9.1 (Gerät 3) und 0.8.0 → 0.9.1 (Gerät 4) | beide Aufträge `success`, `status.json` `success`, Version 0.9.1 |
+| Dateien auf den Geräten | `schullinux-agent` und `schullinux-session-agent` stimmen mit dem Paket überein (`9ff0b56c…`, `f596e47d…`) |
+| C17-008: `eingaben_sperren`/`eingaben_entsperren` bei aktivem Bildschirmschoner | Gerät 3 und Gerät 4: `success`, 0,9 s / 1,3 s (vorher `ALREADY_GRABBED`) |
+| C17-007: Fähigkeiten nach Neustart des Agenten (Gerät 3, eine Messung) | 9 nach 1 s, 18 nach 7 s (vorher etwa 107 s) |
+| C17-011 | Aktualisierungsstatus nach dem Update auf beiden Geräten `success`; der Folgeauftrag nach einem Fehlschlag wurde in dieser Runde nicht erneut ausgelöst (Nachweis vom Handpatch, siehe C17-011) |
+
+**Neuer Befund C17-014 (P3):** Das Update ersetzt `schullinux-session-agent`, startet den bereits laufenden Session-Agenten aber nicht neu. Er führt bis zur nächsten Anmeldung der Schülersitzung den alten Code aus (hier: Prozessstart 20:15/20:18, Update 21:53). Die Korrektur C17-008 wirkt damit erst nach einer neuen Anmeldung. Für die Prüfung habe ich den Session-Agenten manuell neu gestartet, zuerst ohne `XDG_SESSION_TYPE=x11` (dann fehlten `input-lock` und Fernsteuerung, 17 statt 18 Fähigkeiten), danach mit vollständiger Umgebung.
+
+**Hinweis:** Gerät 4 meldet ohne `exam-close/1`: Die Fähigkeit hängt an einer vom Transfer-Installer angelegten Datei (`CLOSURE_CAPS_FILE`), nicht am Agentenpaket. Das Paket ist ein Testartefakt, das Installationspaket 0.16.0 wurde mit neu gebaut. Der Release-Schlüssel fehlt weiterhin (`check --release` meldet 0.9.1).
+
+Nicht geprüft: Eingabesperre mit echten Tastendrücken und mit Sperr-/Anmeldebildschirm, Paket auf einem frisch installierten Client, mehrere Messungen der Fähigkeitsmeldung.
+
 ### Gesamtbewertung
 
 Weiterhin **BLOCKIERT** (Mischbetrieb Grundfunktionen bestanden; offen C17-008 Eingabesperre und die Prüfungsfälle mit gemischten Agenten): C17-005 und der Konsistenzfehler von C17-007 sind praktisch behoben; offen sind das Paketieren des Latenz-Fixes (C17-007, Praxis bestanden, aber nur als Direkteinspielung auf Gerät 3) und die Pflichtprüfungen Zertifikatserneuerung/Widerruf (Grundablauf und sieben Abbruchfälle bestanden; Restfälle offen), Prozessabbruch, Netzunterbrechung, Mischbetrieb, Browserkompatibilität und Lasttest sind nicht ausgeführt.
