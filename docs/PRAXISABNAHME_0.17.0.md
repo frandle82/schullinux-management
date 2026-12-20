@@ -323,6 +323,30 @@ Zustand nach den Tests: Server 0.17.0 (Prüfsumme unverändert), Gerät 3 Agent 
 
 Nicht ausgeführt: Hochladen, Bibliothek und Kontingente, Lasttests, Browserkompatibilität, Prüfungsende mit Dateiverteilung und automatischem Ende, Nachweis der Korrekturen C17-007/-008/-011 in einem signierten Paket.
 
+### Upload, Bibliothek und Kontingente (HTTPS 8443, Praxistest)
+
+Prüfung von einem Mac im selben Netz über `https://10.1.1.26:8443` mit temporärem Administrator- und zwei temporären Lehrkraftkonten (danach gelöscht). Gemessener Durchsatz Mac → Server: etwa 28 KiB/s bei 6–35 ms Latenz. Der geplante 100-MiB-Upload in 8-MiB-Teilen war damit nicht durchführbar: 8 MiB überschritten den Client-Timeout von 240 s (siehe C17-006). Der Test lief deshalb mit 3 MiB in 1-MiB-Teilen. Die Logik ist dieselbe, die Größen sind kleiner. Große Dateien und 8-MiB-Teile sind auf einem schnellen Netz **nicht geprüft**.
+
+| Prüfung | Ergebnis |
+| --- | --- |
+| Upload-Sitzung anlegen (Teilgröße 8 MiB vom Server) | bestanden |
+| Teil 1 (1 MiB) empfangen, Stand bestätigt | bestanden |
+| Teil mit falschem Offset | HTTP 409 `offset`, bestätigter Stand wird zurückgemeldet |
+| Wiederaufnahme mit gleichem Inhalt | `resumed=true`, gleiche Sitzung, Stand 1 MiB |
+| Teil in fremde Sitzung (andere Lehrkraft) | HTTP 403 |
+| Abschluss, SHA-256 | `complete`, 100,3 s für 3 MiB |
+| Falsche SHA-256 beim Abschluss | HTTP 422 `checksum`, Datei verworfen |
+| Bibliothekseintrag, Suche, Version 2 | bestanden |
+| Download Version 1 und 2 | SHA-256 stimmt in beiden Fällen |
+| Integritätsprüfung (`verify`) | `ok` |
+| Fremde Lehrkraft: Lesen / Suche | HTTP 404 / 0 Treffer |
+| Persönliches Kontingent (64 MiB gesetzt, 64 MiB + 1 B angefragt) | HTTP 507 `quota`, Wert danach wiederhergestellt |
+| Datei über Einzelgrenze (10^12 B) | HTTP 413 `file_max` |
+| Reservierung bei offenem Upload / nach Abbruch | belegt, danach wieder 0 |
+| Aufräumen | Reservierung 0, Kontingent wiederhergestellt, Konten gelöscht, `library/` leer |
+
+Ergebnis: 23 von 23 Prüfungen bestanden. Nicht geprüft: gleichzeitige Uploads mehrerer Lehrkräfte, Server-Neustart während eines Uploads, Gesamtgrenze der Bibliothek, Ablauf offener Sitzungen, Lasttest. Bei 28 KiB/s ist ein 8-MiB-Teil nicht in 240 s übertragbar; ob der Server selbst die Zeitgrenze setzt, ist offen.
+
 ### Gesamtbewertung
 
 Weiterhin **BLOCKIERT** (Mischbetrieb Grundfunktionen bestanden; offen C17-008 Eingabesperre und die Prüfungsfälle mit gemischten Agenten): C17-005 und der Konsistenzfehler von C17-007 sind praktisch behoben; offen sind das Paketieren des Latenz-Fixes (C17-007, Praxis bestanden, aber nur als Direkteinspielung auf Gerät 3) und die Pflichtprüfungen Zertifikatserneuerung/Widerruf (Grundablauf und sieben Abbruchfälle bestanden; Restfälle offen), Prozessabbruch, Netzunterbrechung, Mischbetrieb, Browserkompatibilität und Lasttest sind nicht ausgeführt.
