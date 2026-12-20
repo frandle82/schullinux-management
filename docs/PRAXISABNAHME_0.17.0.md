@@ -383,6 +383,29 @@ Datei von 1,5 MiB in Teilen zu 512 KiB (wegen 28 KiB/s ins Netz), Prüfung von e
 
 Nicht geprüft: Neustart oder Abbruch während der Prüfsummenbildung (`verifying`), Datenträger voll, gleichzeitige Uploads, Abbruch im Browser (nur das Protokoll, kein Browser-Client).
 
+### Browserkompatibilität des Dashboards
+
+**Geprüft:** Google Chrome (macOS, headless, über das DevTools-Protokoll) gegen den echten Testserver `https://10.1.1.26:8443` mit einem temporären Administratorkonto (danach gelöscht). Breiten 1280, 820 und 390 Pixel (390 mit Mobile-Emulation). **Nicht geprüft:** Safari (macOS und iPad), Firefox, Edge, echte Touchbedienung. Safari ließ sich nicht automatisieren: `safaridriver` verlangt „Remote-Automatisierung zulassen“ in den Safari-Einstellungen, das kann ohne Zutun des Anwenders nicht eingeschaltet werden. Firefox ist nicht installiert (keine globale Installation ohne Zustimmung).
+
+| Prüfung (Chrome) | 1280 | 820 | 390 |
+| --- | --- | --- | --- |
+| Anmeldung | ok | ok | ok |
+| 13 Ansichten wechselbar, Titel und sichtbare Ansicht stimmen | ok | ok | ok |
+| JavaScript-Ausnahmen | 0 | 0 | 0 |
+| Waagerechter Seitenüberlauf, Elemente außerhalb des Fensters | keiner | keiner | keiner |
+| Fehlerhinweise der Oberfläche (`.state.error`) | nur Inhalt der Testdaten („Beim Start nicht erreicht …“) | gleich | gleich |
+| Materialbibliothek per Oberfläche: Datei wählen, hochladen, Eintrag erscheint, Suche findet ihn | ok | nicht geprüft | ok |
+| Alle 13 Navigationseinträge sichtbar | ja | ja | **nein** (2 von 13) |
+
+Neue Ansichten (Dateiverwaltung mit Übertragungen/Bibliothek/Abgaben, Speicher und Aufbewahrung, Systemzustand, Prüfungsübersicht) laden ohne Fehler und zeigen die Testdaten.
+
+**Befunde (alle P3):**
+- **C17-016 Navigation auf schmalen Fenstern:** Bei 390 px ist die Navigation ein 72 px breiter, waagerecht scrollbarer Streifen (Inhaltsbreite 1546 px, ohne Menüknopf); nur zwei von 13 Einträgen sind sichtbar, der Rest nur durch Wischen im Streifen erreichbar. Der Seitentitel wird vom Aktualisieren-Knopf überdeckt („Dateiverwaltun…“), und das Dateifeld im Formular „Material hochladen“ ragt über die Karte hinaus. Auf 820 px (Tablet) ist alles sichtbar.
+- **C17-017 Inline-Style gegen CSP:** `static/index.html` enthält ein `style="width:4rem"` an einem Eingabefeld (Parallelität der Agent-Updates). Die Content-Security-Policy (`style-src 'self'`) blockiert es, Chrome meldet bei jedem Laden einen Konsolenfehler und das Feld erhält nicht die vorgesehene Breite.
+- **C17-018 Favicon:** `/favicon.ico` liefert 404 (ein Konsolenfehler je Seitenaufruf).
+
+Nicht geprüft: Tastaturbedienung und Screenreader, Dunkelmodus, lange Listen, Fernsteuerung und Live-Ansicht in anderen Browsern (WebRTC), Dateiupload per Drag-and-drop.
+
 ### Gesamtbewertung
 
 Weiterhin **BLOCKIERT** (Mischbetrieb Grundfunktionen bestanden; offen C17-008 Eingabesperre und die Prüfungsfälle mit gemischten Agenten): C17-005 und der Konsistenzfehler von C17-007 sind praktisch behoben; offen sind das Paketieren des Latenz-Fixes (C17-007, Praxis bestanden, aber nur als Direkteinspielung auf Gerät 3) und die Pflichtprüfungen Zertifikatserneuerung/Widerruf (Grundablauf und sieben Abbruchfälle bestanden; Restfälle offen), Prozessabbruch, Netzunterbrechung, Mischbetrieb, Browserkompatibilität und Lasttest sind nicht ausgeführt.
