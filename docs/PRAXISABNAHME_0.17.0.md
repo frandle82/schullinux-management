@@ -406,11 +406,34 @@ Neue Ansichten (Dateiverwaltung mit Übertragungen/Bibliothek/Abgaben, Speicher 
 
 Nicht geprüft: Tastaturbedienung und Screenreader, Dunkelmodus, lange Listen, Fernsteuerung und Live-Ansicht in anderen Browsern (WebRTC), Dateiupload per Drag-and-drop.
 
+### C17-014 – Korrektur und Nachweis (20.12.2026)
+
+**Ursache:** Das Update ersetzt `schullinux-session-agent`, der Prozess in der Schülersitzung läuft aber weiter mit dem alten Code, bis sich die Sitzung neu anmeldet. Der Aufseher startet nur nach einem Absturz neu.
+
+**Korrektur** (Commit `d220978`, Agent 0.9.2 im Paket `745c762`): Der Sitzungsagent merkt sich Datei und SHA-256 seiner Programmdatei und prüft alle 30 s, ob dort anderer Inhalt liegt. Dann beendet er sich im Leerlauf (keine Vorschau, Ansicht, Fernsteuerung, Bildschirm- oder Eingabesperre) geordnet mit Endekennung 75; der Aufseher startet den neuen Stand (höchstens fünf Neustarts je zehn Minuten). Keine zusätzlichen Rechte, kein Eingriff durch den Updater. Einschränkung: Wirkt erst für Sitzungen, die mit 0.9.2 gestartet wurden; die erste Sitzung nach dem Update auf 0.9.2 braucht eine Neuanmeldung (im Test: manueller Neustart des Session-Agenten).
+
+**Tests:** 12 neue Tests (`SelfUpdateTest`), 11 schlagen ohne die Korrektur fehl; `tests.test_session_agent` 133 Tests OK, vollständige Suite `scripts/test.sh` 1236 Tests, Exit 0.
+
+**Praxisnachweis** (Paket 0.9.2 über den Server auf Gerät 3 und 4; Wegwerfpaket 0.9.3, nur durch eine Kommentarzeile im Session-Agenten verschieden, nicht im Repository):
+
+| Fall | Ergebnis |
+| --- | --- |
+| Update 0.9.1 → 0.9.2 (beide Geräte) | `success`, Fähigkeiten nach 12 s vollständig |
+| Update 0.9.2 → 0.9.3 auf Gerät 3 **bei aktiver Bildschirmsperre** (240 s) | Datei 23:05:24 ersetzt; 90 s später läuft noch derselbe Kindprozess (Sperre bleibt unangetastet) |
+| Sperre aufgehoben | Neustart 6 s später, neuer Kindprozess 23:07:10, Protokoll „Programmdatei wurde ersetzt, Sitzungsagent startet mit dem neuen Stand neu“ |
+| Update 0.9.2 → 0.9.3 auf Gerät 4 ohne Sperre | Datei 23:08:14, Neustart 23:08:30 (16 s), keine Anmeldung |
+| Wiederherstellung auf 0.9.2 (beide Geräte) | Datei 23:11:24, Neustart nach 9 s (Gerät 4) bzw. 18 s (Gerät 3), Testmarke entfernt |
+| Danach `eingaben_sperren`/`eingaben_entsperren` (beide Geräte), Nachricht (Gerät 3) | `success` |
+
+**Bewertung C17-014: BESTANDEN.** Nicht geprüft: Neuanmeldung der Schülersitzung nach dem Update (der erste Start mit 0.9.2 geschah manuell), Austausch während einer Fernsteuerung oder Vorschau (Leerlaufprüfung nur durch Tests belegt), mehrere gleichzeitige Sitzungen.
+
+Aufräumen: QA-Konto, Wegwerfpaket 0.9.3 (Ordner und Datenbankzeile) und Hilfsdateien entfernt. Endzustand: Server 0.17.0 mit Korrekturen, Gerät 3 und 4 Agent 0.9.2 (Gerät 3: 18, Gerät 4: 17 Fähigkeiten, ohne `exam-close/1`), Session-Agenten laufen als `qa-sess-*`-Dienste.
+
 ### Gesamtbewertung
 
 **Urteil (Stand 20.12.2026): BLOCKIERT.** Es ist kein P0 und kein P1 mehr offen, und keine Pflichtprüfung ist fehlgeschlagen. Die Freigabe wird trotzdem nicht erteilt, weil mehrere sicherheitsrelevante Pflichtprüfungen noch nicht oder nur teilweise ausgeführt sind und die Korrekturen noch nicht im Hauptzweig und nicht mit dem Release-Schlüssel signiert vorliegen. „Nicht ausgeführt“ zählt nicht als bestanden. Das Urteil wechselt auf **FREIGABEFÄHIG MIT AUFLAGEN**, sobald die Bedingungen unten erfüllt sind; ein Befund P2 oder höher bleibt dann nicht offen.
 
-Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrekturen aus `fix/c17-007-delivered-at`, Commits `9b37b52` bis `d354e05`, nicht gepusht und nicht gemergt), Agent 0.9.1 (Paket mit dem Entwicklungsschlüssel `5ea374e86d65911c` signiert, Testartefakt), Testserver Debian 13, zwei Ubuntu-26.04-Testclients, Netz zum Server 28 KiB/s.
+Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrekturen aus `fix/c17-007-delivered-at`, Commits `9b37b52` bis `745c762`, nicht gepusht und nicht gemergt), Agent 0.9.2 (Paket mit dem Entwicklungsschlüssel `5ea374e86d65911c` signiert, Testartefakt), Testserver Debian 13, zwei Ubuntu-26.04-Testclients, Netz zum Server 28 KiB/s.
 
 **Pflichtprüfungen**
 
@@ -444,7 +467,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-011 | P2 | Agent nimmt nach nach der Übergabe gescheitertem Update keine Aufträge an | **behoben**, Commit `f52c727`, Agent 0.9.1; Praxis mit Handpatch bestanden, im Rollout 0.9.1 nicht erneut ausgelöst |
 | C17-012 | P3 | Rückstufung nur einstufig | offen |
 | C17-013 | P3 | Fähigkeiten `/`-Block nach Serverwechsel bis zu 1 h | offen |
-| C17-014 | P3 | Update startet den laufenden Session-Agenten nicht neu | offen |
+| C17-014 | P3 | Update startet den laufenden Session-Agenten nicht neu | **behoben**, Commit `d220978`, Agent 0.9.2; Praxis (Update, Sperre, Wiederherstellung) bestanden; erste Sitzung nach 0.9.2 braucht noch eine Anmeldung |
 | C17-015 | P3 | Upload-Sitzung nach Verbindungsabbruch kurz gesperrt (bis 61 s) | offen |
 | C17-016 | P3 | Navigation auf 390 px kaum bedienbar, Titel/Dateifeld überlappen | offen |
 | C17-017 | P3 | Inline-Style von der CSP blockiert | offen |
@@ -458,6 +481,6 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 4. Safari (Mac und iPad) und Firefox sind geprüft; C17-016 ist für Tablets bewertet (820 px war ohne Befund).
 5. Der Upload ist mindestens einmal mit 100 MiB in 8-MiB-Teilen auf einem schnellen Netz geprüft (Hinweis: Auflage zum Zeitlimit der Oberfläche, C17-006).
 
-**Auflagen nach der Freigabe (P3, nicht blockierend):** C17-009 bis C17-018 und die genannten Kleinbefunde, davon zuerst C17-014 (Neustart des Session-Agenten nach dem Update, sonst wirken Korrekturen im Session-Agenten erst nach der nächsten Anmeldung) und C17-015 (Hinweis an Clients, 409 `state` zu wiederholen).
+**Auflagen nach der Freigabe (P3, nicht blockierend):** C17-009 bis C17-018 und die genannten Kleinbefunde, davon zuerst C17-015 (Hinweis an Clients, 409 `state` zu wiederholen).
 
-**Korrekturaufträge an Claude (Entwicklung):** (1) C17-014, (2) C17-009 und C17-010, (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
+**Korrekturaufträge an Claude (Entwicklung):** (1) C17-014 erledigt, (2) C17-009 und C17-010, (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
