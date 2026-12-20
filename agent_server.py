@@ -303,7 +303,9 @@ def migrate(c):
     c.execute("CREATE TABLE IF NOT EXISTS agent_jobs(id TEXT PRIMARY KEY,batch_id TEXT NOT NULL,device_id INTEGER NOT NULL,"
               "action TEXT NOT NULL,params TEXT NOT NULL DEFAULT '{}',requested_by TEXT NOT NULL,created_at INTEGER NOT NULL,"
               "expires_at INTEGER NOT NULL,status TEXT NOT NULL,result TEXT NOT NULL DEFAULT '{}',error_code TEXT NOT NULL DEFAULT '',"
-              "error TEXT NOT NULL DEFAULT '',delivered_at INTEGER,finished_at INTEGER,ack_at INTEGER)")
+              "error TEXT NOT NULL DEFAULT '',delivered_at INTEGER,finished_at INTEGER,ack_at INTEGER,dispatched_at INTEGER)")
+    if "dispatched_at" not in [r[1] for r in c.execute("PRAGMA table_info(agent_jobs)").fetchall()]:
+        c.execute("ALTER TABLE agent_jobs ADD COLUMN dispatched_at INTEGER")
     c.execute("CREATE INDEX IF NOT EXISTS agent_jobs_device ON agent_jobs(device_id,status)")
     c.execute("CREATE INDEX IF NOT EXISTS agent_jobs_batch ON agent_jobs(batch_id)")
     c.execute("CREATE INDEX IF NOT EXISTS agent_jobs_state ON agent_jobs(status,finished_at)")
@@ -618,7 +620,7 @@ def requeue_undelivered(connect, commands):
     if not ids:
         return 0
     with connect() as c:
-        return c.execute("UPDATE agent_jobs SET status='pending',delivered_at=NULL WHERE status='delivered' AND id IN (%s)" % ",".join("?" * len(ids)),
+        return c.execute("UPDATE agent_jobs SET status='pending',delivered_at=NULL,dispatched_at=NULL WHERE status='delivered' AND id IN (%s)" % ",".join("?" * len(ids)),
                          ids).rowcount
 
 
@@ -910,7 +912,11 @@ def job_view(row, now, names=None):
     return {"id": row["id"], "batch": row["batch_id"], "device_id": row["device_id"], "name": (names or {}).get(row["device_id"], ""),
             "action": row["action"], "status": row["status"], "error_code": row["error_code"], "error": row["error"],
             "data": result.get("data"), "executed": result.get("executed"), "requested_by": row["requested_by"],
-            "created_at": row["created_at"], "expires_at": row["expires_at"], "delivered_at": row["delivered_at"],
+            "created_at": row["created_at"], "expires_at": row["expires_at"],
+            # Über den persistenten Kanal gilt ein Auftrag erst mit der Empfangsbestätigung als zugestellt (C17-007): der Versand
+            # in einen noch offenen, aber toten Socket ist kein Empfang. Poll-Aufträge (v0.16) bleiben unverändert.
+            "dispatched_at": row["dispatched_at"],
+            "delivered_at": (row["ack_at"] or (row["finished_at"] if row["status"] != "delivered" else None)) if row["dispatched_at"] else row["delivered_at"],
             "finished_at": row["finished_at"], "ack_at": row["ack_at"], "completion": completion(row, result, now)}
 
 
@@ -970,7 +976,7 @@ def apply_event(c, device_id, event):
                   (json.dumps(result), row["id"]))
 
 
-def deliver_job(c, device_id, capabilities):
+def deliver_job(c, device_id, capabilities, channel=False):
     """Genau ein Auftrag je Meldung, jede ID höchstens einmal; Aufträge ohne gemeldete Fähigkeit bleiben liegen."""
     if not c.execute("SELECT 1 FROM agent_jobs WHERE device_id=? AND status='pending'", (device_id,)).fetchone():
         return []
@@ -983,8 +989,8 @@ def deliver_job(c, device_id, capabilities):
     for row in rows:
         if JOB_ACTIONS.get(row["action"], ("",))[0] not in capabilities:
             continue
-        if c.execute("UPDATE agent_jobs SET status='delivered',delivered_at=? WHERE id=? AND status='pending'",
-                     (now, row["id"])).rowcount:
+        if c.execute("UPDATE agent_jobs SET status='delivered',delivered_at=?,dispatched_at=? WHERE id=? AND status='pending'",
+                     (now, now if channel else None, row["id"])).rowcount:
             return [{"id": row["id"], "action": row["action"], "params": json.loads(row["params"]),
                      "ttl": max(1, row["expires_at"] - now)}]
     return []
@@ -1052,6 +1058,7 @@ def heartbeat_begin(connect, print_, data, peer=None, peer_not_after=None):
     """Erster Teil jeder Meldung: prüfen und speichern. (Antwort, Geräte-ID): Antwort ist bei abgelehnter Meldung gesetzt, sonst None."""
     if not isinstance(data, dict) or data.get("protocol") != PROTOCOL:
         return (400, {"error": "Protokollversion nicht unterstützt"}), None
+    data.pop("_channel", None)  # interner Schlüssel, nur der Kanal setzt ihn
     data.pop("_generation", None)  # interner Schlüssel: ein Client darf sich keine Generation vorgeben
     if not valid_report(data):
         return (400, {"error": "Meldung ungültig"}), None
@@ -1117,7 +1124,7 @@ def heartbeat_poll(connect, print_, data, device_id, first, deadline):
         live = live_active(c, device_id)
         c.commit()  # deliver_job beginnt eine eigene Schreibtransaktion
         if not commands:
-            commands = deliver_job(c, device_id, data["capabilities"])
+            commands = deliver_job(c, device_id, data["capabilities"], bool(data.get("_channel")))
     first = set(live) if first is None else first
     # Läuft beim Client ein Bild ohne gültige Sitzung, erfährt er das sofort.
     if commands or deadline - time.monotonic() <= 0 or (first | set(data.get("streams", []))) - set(live):

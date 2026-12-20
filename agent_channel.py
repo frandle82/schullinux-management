@@ -285,6 +285,7 @@ class Channel:
             return False
         if data.get("result"):
             core.notify([])
+        data["_channel"] = True  # Zustellung gilt erst mit der Empfangsbestätigung (C17-007)
         self.data, self.first = data, None
         self.last_beat = time.monotonic()
         self.wake.clear()  # der Weckruf der eigenen Meldung (Generation) braucht keine zweite Abfrage; die folgende Abfrage deckt alles Frühere ab

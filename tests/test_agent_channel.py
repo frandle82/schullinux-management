@@ -139,12 +139,16 @@ class ChannelTest(base.AgentTest):
         self.assertLess(time.monotonic() - started, 2, 'Push statt Abfrage im 25-Sekunden-Takt')
         self.assertEqual([c['id'] for c in pushed['body']['commands']], [job])
         self.assertEqual(self.job(job)['status'], 'delivered')
+        view = agent_server.job_view(self.job(job), int(time.time()))
+        self.assertIsNone(view['delivered_at'], 'C17-007: vor der Empfangsbestätigung keine Zustellzeit')
+        self.assertTrue(view['dispatched_at'])
         ws.send({'t': 'ack', 'ids': [job, 'fremd']})
         for _ in range(50):
             if self.job(job)['ack_at']:
                 break
             time.sleep(0.05)
         self.assertTrue(self.job(job)['ack_at'])
+        self.assertEqual(agent_server.job_view(self.job(job), int(time.time()))['delivered_at'], self.job(job)['ack_at'])
         ws.send({'t': 'beat', 'body': {**BODY, 'result': {'id': job, 'ok': True}}})
         again = ws.message()
         self.assertEqual(again['body']['commands'], [], 'nie ein zweites Mal')
