@@ -253,6 +253,10 @@ def apply_report(c, device_id, report, reported_version, now=None):
             return
         c.execute("UPDATE agent_update_jobs SET state='success',finished_at=?,updated_at=?,error='',error_code='' WHERE id=?", (now, now, row["id"]))
         return
+    if state == "restored" and row["kind"] == "restore":
+        # Wiederherstellungsauftrag: "restored" ist hier das Ziel, kein Rückfall nach einem Fehler (C17-005).
+        c.execute("UPDATE agent_update_jobs SET state='success',finished_at=?,updated_at=?,error='',error_code='' WHERE id=?", (now, now, row["id"]))
+        return
     if state in ("failed", "restored"):
         c.execute("UPDATE agent_update_jobs SET state=?,finished_at=?,updated_at=?,error=?,error_code=? WHERE id=?",
                   (state, now, now, report["error"] or "Fehlgeschlagen", report["code"] or "failed", row["id"]))

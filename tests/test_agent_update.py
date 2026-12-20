@@ -383,7 +383,12 @@ class RolloutTest(Case):
     def test_restore_is_a_job_and_is_delivered_as_restore(self):
         self.assertEqual(self.call('/api/agent-updates/restore', 'POST', {'device_ids': [1]}, self.admin)[0], '200 OK')
         self.tick()
-        self.assertEqual(self.beat(1)[1]['commands'][0]['action'], 'agent-restore')
+        command = self.beat(1)[1]['commands'][0]
+        self.assertEqual(command['action'], 'agent-restore')
+        # C17-005: "restored" ohne Fehlertext ist bei einem Wiederherstellungsauftrag der Erfolg, kein Fehlschlag.
+        self.beat(1, {'job': command['id'], 'state': 'restored', 'version': '0.7.2', 'error': '', 'code': ''})
+        row = self.jobs()[0]
+        self.assertEqual((row['state'], row['error'], row['error_code']), ('success', '', ''))
 
     def test_overview_reports_counts_and_versions_and_history_is_kept(self):
         with app.con() as c:
