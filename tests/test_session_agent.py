@@ -1186,6 +1186,12 @@ class InputLockTest(ClassroomCase):
         self.assertEqual((answer['ok'], answer['code'], answer['executed']), (False, 'failed', False))
         self.assertEqual((self.ui.notice, self.classroom.report()['input_lock']), (False, False))
 
+    def test_a_foreign_grab_is_named_in_the_error(self):
+        self.ui.grab_ok, self.ui.grab_reason = False, 'held'
+        answer = self.op('input-lock', seconds=60)
+        self.assertEqual((answer['ok'], answer['code']), (False, 'failed'))
+        self.assertIn('von einem anderen Programm gehalten', answer['error'])
+
     def test_invalid_duration_and_wayland(self):
         for seconds in (0, 9, True, '60', None, 1.5):
             self.assertEqual(self.op('input-lock', seconds=seconds)['code'], 'invalid', seconds)
@@ -1519,6 +1525,60 @@ class ClassroomUITest(unittest.TestCase):
         self.assertFalse(session.ClassroomUI(self.gtk, self.gdk).grab('lock'))  # kein Fenster
         with patch.object(session, 'log', lambda text: None):
             self.ui.ungrab()
+
+
+class ScreensaverGrabTest(unittest.TestCase):
+    """C17-008: Ein aktiver Bildschirmschoner hält Tastatur und Zeiger; der Grab beendet ihn einmal und versucht es erneut."""
+
+    def setUp(self):
+        self.gtk, self.gdk = MagicMock(), MagicMock()
+        self.windows = []
+        self.gtk.Window.side_effect = lambda **kw: self.windows.append(MagicMock()) or self.windows[-1]
+        self.gdk.GrabStatus.SUCCESS, self.gdk.GrabStatus.ALREADY_GRABBED = 'SUCCESS', 'ALREADY_GRABBED'
+        self.commands, self.slept = [], []
+        self.ui = session.ClassroomUI(self.gtk, self.gdk, run=lambda argv, **kw: self.commands.append((argv, kw)),
+                                      which=lambda name: '/usr/bin/' + name, sleep=self.slept.append)
+        self.ui.set_notice(True)
+        self.seat = self.gdk.Display.get_default.return_value.get_default_seat.return_value
+        self.windows[-1].get_window.return_value.get_display.return_value.get_default_seat.return_value = self.seat
+
+    def test_a_held_grab_is_retried_after_the_screensaver_was_ended(self):
+        self.seat.grab.side_effect = ['ALREADY_GRABBED', 'SUCCESS']
+        with patch.object(session, 'log', lambda text: None):
+            self.assertTrue(self.ui.grab('input'))
+        self.assertEqual(self.seat.grab.call_count, 2)
+        argv, kw = self.commands[0]
+        self.assertEqual(argv, ['/usr/bin/xfce4-screensaver-command', '--deactivate'])
+        self.assertIs(kw['shell'], False)
+        self.assertEqual(self.slept, [0.3])
+        self.assertIsNone(self.ui.grab_reason)
+
+    def test_a_grab_that_stays_held_is_reported_with_its_reason(self):
+        self.seat.grab.return_value = 'ALREADY_GRABBED'
+        with patch.object(session, 'log', lambda text: None):
+            self.assertFalse(self.ui.grab('input'))
+        self.assertEqual((self.seat.grab.call_count, self.ui.grab_reason), (2, 'held'))
+
+    def test_without_the_screensaver_tool_there_is_no_second_try(self):
+        self.ui.which = lambda name: None
+        self.seat.grab.return_value = 'ALREADY_GRABBED'
+        with patch.object(session, 'log', lambda text: None):
+            self.assertFalse(self.ui.grab('input'))
+        self.assertEqual((self.seat.grab.call_count, self.commands, self.ui.grab_reason), (1, [], 'held'))
+
+    def test_a_failing_tool_does_not_break_the_grab(self):
+        def broken(argv, **kw):
+            raise OSError('weg')
+        self.ui.run = broken
+        self.seat.grab.return_value = 'ALREADY_GRABBED'
+        with patch.object(session, 'log', lambda text: None):
+            self.assertFalse(self.ui.grab('input'))
+        self.assertEqual(self.seat.grab.call_count, 1)
+
+    def test_a_free_grab_does_not_touch_the_screensaver(self):
+        self.seat.grab.return_value = 'SUCCESS'
+        self.assertTrue(self.ui.grab('input'))
+        self.assertEqual((self.seat.grab.call_count, self.commands), (1, []))
 
 
 class SessionAgentPrivilegeTest(unittest.TestCase):
