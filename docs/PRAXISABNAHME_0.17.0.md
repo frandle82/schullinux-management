@@ -78,3 +78,32 @@ Quelle: PRAXISABNAHME_0.16.0.md. Der Thread-Server ist Standard; die Szenarien m
 | P17-PROFILE-RESTORE-IDEMPOTENT-01 | Bereits zurückgeholte Profilreset-Sicherung erneut mit `schulprofil zurueckholen` auslösen | Gleiche Sicherung erzeugt keine Duplikatdatei und meldet den bereits vorhandenen Inhalt eindeutig | Ubuntu-26.04.1/x86-64-Testclient Gerät 3, 19.12.2026 | `69033b41c5fc7e4f2e9777ecacb9ea0719c3aa53` | Für Sicherung `20261219T172756Z-EJE9x5` meldete der zweite Lauf `0 Dateien zurückgeholt, 1 waren bereits vorhanden`; im Austauschordner existierte weiterhin genau eine Datei mit dem eindeutigen Präfix. | BESTANDEN | Gleichzeitige Wiederherstellungsaufträge und serverseitiges Einsammeln bleiben offen. |
 
 Die beiden Ergebnisse belegen ausschließlich den ausgeführten Server-Update- und Rücksicherungsweg. Alle übrigen Szenarien in Abschnitt A und B bleiben **NICHT AUSGEFÜHRT** oder **BLOCKIERT**, bis sie mit den jeweils geforderten Geräten, Browsern und Datenfällen praktisch nachgewiesen sind.
+
+## Nachtrag 20.12.2026: C17-006 und C17-007
+
+Testserver `10.1.1.26` (Debian 13, Async-Engine, echtes Nginx HTTPS 8443), Gerät 3 (Agent 0.9.0). Die Nachprüfung von C17-006 wurde mit temporärem QA-Konto durchgeführt; Konto und Testuploads wurden danach entfernt.
+
+### C17-006 – HTTPS-Chunk-Upload ohne Antwort: kein Serverfehler, Ursache Messaufbau
+
+| Messung | Ergebnis |
+| --- | --- |
+| Erstmessung (30-s-Limit, 512-KiB-Abschnitt) | Antwort nach 30,788 s, `received=524288`; Limit knapp überschritten |
+| Zweitmessung (15-s-Limit) | `HTTP 000` nach 15,003 s (Client-Abbruch) |
+| Gegenprobe mit und ohne `Expect: 100-continue` | kein Unterschied |
+| Gegenprobe mit Nginx-Datenträgerpuffer (`proxy_request_buffering on`) | kein Unterschied; Konfiguration danach wieder auf Streaming zurückgesetzt |
+| Übertragungsrate des Testnetzes (auch `scp`) | rund 20 KiB/s (20.019 B/s beim Upload) |
+| Nachtest mit 90-s-Limit | `HTTP 200` nach 26,188 s, Offset 524288 bestätigt, Fehl-Offset 409, Abbruch bereinigt |
+
+**Bewertung C17-006:** BESTANDEN mit Auflage. Der Server speichert und bestätigt den Abschnitt korrekt; die Wartezeit entspricht der Datenmenge bei 20 KiB/s. Die früheren Zeitlimits (15 s, 30 s) waren für diese Strecke zu knapp, die Einstufung P1 entfällt. Offene Auflage (P3): Die Oberfläche sollte die Abschnittsgröße an die gemessene Übertragungsrate anpassen oder ein Zeitlimit von mindestens 90 s je Abschnitt verwenden. Wiederaufnahme nach Verbindungsabbruch, Mehr-Abschnitt-Upload und SHA-256-Abschluss bleiben **NICHT AUSGEFÜHRT**. Eine Messung auf einem schnelleren Netz (WLAN/LAN mit üblicher Rate) steht aus.
+
+### C17-007 – Zustellzeit vor Agentenstart
+
+Der Server setzte `delivered_at` beim Versand in einen eventuell toten Kanal. Korrektur im Commit `9b37b52` (Branch `fix/c17-007-delivered-at`): neue additive Spalte `agent_jobs.dispatched_at`; für Kanal-Aufträge gilt `delivered_at` in der Auftragsansicht erst ab Empfangsbestätigung. Poll-Aufträge (v0.16) bleiben unverändert.
+
+- Einspielung am 20.12.2026 auf `/opt/schullinux`: `agent_server.py` SHA-256 `50f05e03…990d`, `agent_channel.py` SHA-256 `b8475b1f…d982`; Sicherung der Vorgängerdateien unter `/var/backups/c17-007-fix-20261220`. Dienst nach Neustart `active`, Agent-Kanal von Gerät 3 verbindet sich wieder.
+- Eine frühere, bei einem Zwischenstand getestete Variante (Agent-Neustart auf Gerät 3, Zustellung 6,2 s nach Dienststart, `dispatched_at`/`delivered_at`/`ack_at` konsistent) ist **nicht** der jetzt eingespielte Code.
+- **Praxisnachtest des eingespielten Stands: NICHT AUSGEFÜHRT.** C17-007 bleibt bis zu einem erneuten Agentenneustart-Test (Dienst stoppen, Auftrag anlegen, starten, Zustellzeit gegen Dienststart messen) offen.
+
+### Gesamtbewertung
+
+Weiterhin **BLOCKIERT**: C17-005 und C17-007 sind nicht praktisch nachgewiesen, und die Pflichtprüfungen Zertifikatserneuerung/Widerruf, Prozessabbruch, Netzunterbrechung, Mischbetrieb, Browserkompatibilität und Lasttest sind nicht ausgeführt.
