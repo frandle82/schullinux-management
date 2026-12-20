@@ -114,7 +114,17 @@ Der Server setzte `delivered_at` beim Versand in einen eventuell toten Kanal. Ko
   | 5 | 1797767290,77 | 1797767316 | 25,2 s |
 
   Mittel 25,1 s, Streuung 0,3 s; jeder Auftrag genau einmal, nie vor dem Dienststart, `delivered_at` konsistent. Der Kanal öffnete sich jeweils ca. 0,35 s nach dem Start (Server-Journal Lauf 1: `1797766891,32`); der Auftrag lag aber schon bereit. Die konstante Wartezeit ist deshalb **keine Zufallsstreuung und kein Serverfehler**, sondern liegt im Agenten nach dem Start. **Hypothese (nicht belegt):** `user-info` setzt die Sitzungsverbindung des Agenten voraus (`base_capabilities` meldet ohne `LINK` nur `heartbeat` und Leistungsaktionen); bis diese steht und die geänderten Fähigkeiten gemeldet sind, bleibt der Auftrag liegen. Methodische Einschränkung: Die Aufträge wurden direkt in der Datenbank angelegt, nicht über die API; ein Weckruf (`notify`) entfällt dabei, spielt hier aber keine Rolle, weil der Auftrag vor dem Start bereitlag. Aufträge ohne Sitzungsbezug (Leistungsaktionen) wurden nicht gemessen.
-  Einstufung **P2**: Wartezeit von 25 s nach einem Agenten-Dienstneustart für sitzungsbezogene Aufträge, über dem Richtwert von rund 10 s. Offene Auflage: Hypothese mit Journal des Agenten (Zeitpunkt der Sitzungsverbindung) und mit einem Auftrag ohne Sitzungsbezug prüfen; falls bestätigt, Fähigkeitsmeldung nach Aufbau der Sitzungsverbindung sofort senden oder den Richtwert für diesen Fall dokumentieren.
+  **Hypothesenprüfung (20.12.2026, Gerät 3, ein Neustartzyklus, Fähigkeiten serverseitig im 0,25-s-Takt aus `agents.capabilities`, Client-Sockets und `/run/user` im 1-s-Takt):** Dienst gestoppt `1797767584,32`, gestartet `1797767594,36`.
+
+  | Zeit nach Dienststart | Beobachtung |
+  | --- | --- |
+  | +0,6 s | Server sieht 9 Fähigkeiten ohne Sitzungsbezug (`heartbeat`, `internet-lock`, `logout`, `reboot`, `shutdown`, `agent-*`, `exam-close`, `cert-renew`); `user-info`, `message`, `screen-lock`, `input-lock`, `launch`, `open-url`, `screenshot` fehlen |
+  | +2 s | Schülersitzung vorhanden (`/run/user/1001`), Sitzungs-Socket noch ohne Verbindung |
+  | +7 s | Verbindung zum Sitzungs-Agenten steht (`session.sock`, 1 Verbindung) |
+  | +25,7 s | Server erhält erst `live` (10 Fähigkeiten), 0,26 s später die vollständigen 18 mit `user-info` |
+
+  Damit ist die Hypothese **bestätigt**: Sitzungsbezogene Aufträge werden erst zugestellt, wenn der Server die Sitzungsfähigkeiten kennt, und die Meldung erfolgt rund 25 s nach dem Start, obwohl die Verbindung zum Sitzungs-Agenten schon nach etwa 7 s steht. Aufträge ohne Sitzungsbezug (Leistungsaktionen) sind ab dem ersten Takt zustellbar; eine eigene Latenzmessung dafür steht aus. Die Zeile im Agenten, die die Meldung auf 25 s verzögert (Verdacht: `step`/`quick_pause`, die Meldung der geänderten Fähigkeiten ohne Verkürzung der 25-s-Pause), ist **nicht** belegt; der Agent schreibt dazu kein Journal (nur Start/Stopp von systemd).
+  Einstufung **P2**. Auftrag für Claude: Nach Aufbau der Sitzungsverbindung die geänderten Fähigkeiten innerhalb weniger Sekunden melden (Pause verkürzen, wenn `capabilities()` sich gegenüber der letzten Meldung ändert), mit Regressionstest und erneuter Fünffachmessung auf Gerät 3 (Ziel: unter 10 s).
 - Die Testaufträge (Anforderer `qa-retest`) und Hilfsdateien wurden vom Server entfernt.
 
 ### C17-005 – Wiederherstellungsauftrag mit widersprüchlichem Zustand
