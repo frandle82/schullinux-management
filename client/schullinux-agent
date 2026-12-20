@@ -1364,11 +1364,13 @@ def beat(result=None, wait=0):
 
 
 def student_session():
-    """Läuft eine Schülersitzung? (Das Laufzeitverzeichnis des Kontos gibt es nur während der Anmeldung.)"""
+    """Läuft eine Schülersitzung? Der Dienst läuft mit ProtectHome=true: dort ist /run/user unsichtbar (C17-007, Latenz nach dem Start).
+    Deshalb zusätzlich der logind-Zustand des Kontos, der nur während der Anmeldung besteht und in der Sandbox lesbar bleibt."""
     try:
-        return os.path.isdir(f"/run/user/{pwd.getpwnam(STUDENT).pw_uid}")
+        uid = pwd.getpwnam(STUDENT).pw_uid
     except KeyError:
         return False
+    return os.path.isdir(f"/run/user/{uid}") or os.path.exists(f"/run/systemd/users/{uid}")
 
 
 def session_pending():

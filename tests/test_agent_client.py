@@ -550,6 +550,33 @@ class StartLink(Link):
         return []
 
 
+class StudentSessionDetectionTest(unittest.TestCase):
+    """C17-007 (Latenz): Der Dienst läuft mit ProtectHome=true, /run/user ist dort unsichtbar. Ohne den logind-Zustand sah der Agent die
+    Schülersitzung nie und nutzte den schnellen Startpfad nicht (25 s bis zur Meldung der Sitzungsfähigkeiten)."""
+
+    def detect(self, run_user, logind):
+        paths = {'/run/user/1001': run_user, '/run/systemd/users/1001': logind}
+        with patch.object(agent.pwd, 'getpwnam', lambda name: type('P', (), {'pw_uid': 1001})()), \
+                patch.object(agent.os.path, 'isdir', lambda p: paths.get(p, False) and p.startswith('/run/user')), \
+                patch.object(agent.os.path, 'exists', lambda p: paths.get(p, False)):
+            return agent.student_session()
+
+    def test_session_is_seen_through_logind_when_run_user_is_hidden(self):
+        self.assertTrue(self.detect(run_user=False, logind=True))
+
+    def test_session_is_seen_through_run_user(self):
+        self.assertTrue(self.detect(run_user=True, logind=False))
+
+    def test_no_session_without_either(self):
+        self.assertFalse(self.detect(run_user=False, logind=False))
+
+    def test_unknown_student_account_is_no_session(self):
+        def missing(name):
+            raise KeyError(name)
+        with patch.object(agent.pwd, 'getpwnam', missing):
+            self.assertFalse(agent.student_session())
+
+
 class StartupDeliveryTest(BeatCase):
     """P0 (Praxisabnahme 0.16.0, Szenario 7): Fähigkeiten stehen nach Neustart des Agenten ohne mehrere Pausen beim Server.
     Ohne echtes Warten: gefälschte Uhr, gefälschter Sitzungs-Agent, der sich nach 3 s anmeldet."""
