@@ -231,6 +231,20 @@ Aufräumen: temporäres Administratorkonto, Hilfsverzeichnis `/root/qa` und die 
 
 Weiterhin **NICHT AUSGEFÜHRT** im Mischbetrieb: Live-Ansicht und Fernsteuerung gegen Agent 0.7.2, Update von Gerät 4 auf 0.9.0 mit Rückstufung, Agent 0.8.0 gegen Server 0.17.0, Agent 0.9.0 gegen Server 0.16.0; Prüfungsende mit Verteilung von Dateien (`file_ids`), automatisches Ende (`auto_end`), Prüfung bei Serverneustart während des Einsammelns.
 
+## Nachtrag 20.12.2026: Agentenupdate und Rückstufung auf Gerät 4 (0.7.2 → 0.9.0 → 0.7.2)
+
+Gerät 4 (10.1.1.195, Agent 0.7.2, Abfragepfad) über die zentrale Update-Logik des Servers (`agent_update.create_run`, Art `update` Zielversion `0.9.0`, danach Art `restore`), signiertes Paket des Servers, keine Handinstallation auf dem Client.
+
+| ID | Prüfung | Beobachtung | Ergebnis |
+| --- | --- | --- | --- |
+| P17-UPD-4-01 | Update 0.7.2 → 0.9.0 | Zustände `waiting` → `downloading` (nach 3 s) → `checking` (Agent meldet bereits 0.9.0) → `success` nach 30 s, `error=''`, `error_code=''`; Dienst `schullinux-agent` nach Neustart `active`, Agent in der Datenbank `0.9.0`/`active`. Der Dienst wurde kontrolliert neu gestartet (journald: Stopping/Started). | BESTANDEN |
+| P17-UPD-4-02 | Rückstufung (Art `restore`) | `waiting` → `rollback` (Agent meldet nach 6 s `0.7.2`) → `success` nach 33 s, ohne Fehlertext (bestätigt die Korrektur C17-005 auch für ein Gerät, das nie ein Update über den Kanal hatte); Client-Datei `VERSION = "0.7.2"`, Dienst `active`, Agent `0.7.2`/`active`. | BESTANDEN |
+| P17-UPD-4-03 | Zertifikat und Konfiguration bleiben erhalten | Nach beiden Schritten unverändert vorhanden: `agent.json`, `ca.crt`, `client.crt`, `client.key`, `enrollment.json`; Gerät blieb ohne neue Registrierung online. | BESTANDEN |
+
+Nicht geprüft: Fehlerpfad (fehlgeschlagene Gesundheitsprüfung nach dem Update mit automatischem Rückfall, manipuliertes Paket, Abbruch des Downloads, Netzausfall während des Updates), Update von Gerät 4 über Kanal-Fähigkeit `agent-update` (0.7.2 nutzt den Abfragepfad), Funktion der 0.9.0-Teilfunktionen auf Gerät 4 nach dem Update (z. B. Zertifikatserneuerung, Prüfungsabschluss mit Manifest), Paket-SHA-256 des wiederhergestellten 0.7.2 gegen das Original.
+
+Aufräumen: beide Läufe samt Aufträgen aus der Datenbank entfernt, Hilfsverzeichnis auf dem Server entfernt. Endzustand: Gerät 3 Agent 0.9.0 (mit handinstalliertem C17-007-Patch), Gerät 4 Agent 0.7.2.
+
 ### Gesamtbewertung
 
 Weiterhin **BLOCKIERT** (Mischbetrieb Grundfunktionen bestanden; offen C17-008 Eingabesperre und die Prüfungsfälle mit gemischten Agenten): C17-005 und der Konsistenzfehler von C17-007 sind praktisch behoben; offen sind das Paketieren des Latenz-Fixes (C17-007, Praxis bestanden, aber nur als Direkteinspielung auf Gerät 3) und die Pflichtprüfungen Zertifikatserneuerung/Widerruf (Grundablauf und sieben Abbruchfälle bestanden; Restfälle offen), Prozessabbruch, Netzunterbrechung, Mischbetrieb, Browserkompatibilität und Lasttest sind nicht ausgeführt.
