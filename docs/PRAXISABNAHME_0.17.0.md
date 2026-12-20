@@ -123,8 +123,19 @@ Der Server setzte `delivered_at` beim Versand in einen eventuell toten Kanal. Ko
   | +7 s | Verbindung zum Sitzungs-Agenten steht (`session.sock`, 1 Verbindung) |
   | +25,7 s | Server erhält erst `live` (10 Fähigkeiten), 0,26 s später die vollständigen 18 mit `user-info` |
 
-  Damit ist die Hypothese **bestätigt**: Sitzungsbezogene Aufträge werden erst zugestellt, wenn der Server die Sitzungsfähigkeiten kennt, und die Meldung erfolgt rund 25 s nach dem Start, obwohl die Verbindung zum Sitzungs-Agenten schon nach etwa 7 s steht. Aufträge ohne Sitzungsbezug (Leistungsaktionen) sind ab dem ersten Takt zustellbar; eine eigene Latenzmessung dafür steht aus. Die Zeile im Agenten, die die Meldung auf 25 s verzögert (Verdacht: `step`/`quick_pause`, die Meldung der geänderten Fähigkeiten ohne Verkürzung der 25-s-Pause), ist **nicht** belegt; der Agent schreibt dazu kein Journal (nur Start/Stopp von systemd).
-  Einstufung **P2**. Auftrag für Claude: Nach Aufbau der Sitzungsverbindung die geänderten Fähigkeiten innerhalb weniger Sekunden melden (Pause verkürzen, wenn `capabilities()` sich gegenüber der letzten Meldung ändert), mit Regressionstest und erneuter Fünffachmessung auf Gerät 3 (Ziel: unter 10 s).
+  Die Hypothese stimmte nur zum Teil, die Ursache liegt woanders: Eine zweite, feinere Messung (Fähigkeiten und `last_seen_at` im 0,2-s-Takt, Agent mit Zeitstempeln unter `systemd-run`) zeigte, dass der Sitzungs-Agent sich schon nach rund 2 bis 5 s verbindet, der Agent im Dienst nach dem ersten Takt (`+0,6 s`) aber 25 s lang nicht mehr meldet. Im nachgebauten Lauf ohne Sandbox meldete er die Sitzungsfähigkeiten dagegen nach 5,3 s (`session_pending=True`, Pausen 1,7/2,8 s, dann sofortige Folgemeldung). **Ursache:** Die Unit `schullinux-agent.service` läuft mit `ProtectHome=true`; dort ist `/run/user` unsichtbar (im Sandbox-Test bestätigt: `/run/user/1001` nicht vorhanden, `/run/systemd/users/1001` vorhanden). `student_session()` lieferte im Dienst deshalb immer `False`, der schnelle Startpfad aus dem 0.16.0-P0-Fix (`session_pending`, `quick_pause`) griff nie, und die Sitzungsfähigkeiten kamen erst mit der regulären 25-s-Meldung. Die Regressionstests des 0.16.0-Fixes ersetzten `student_session` durch eine Attrappe und konnten das nicht finden.
+  Korrektur im Commit `b05446b` (Branch `fix/c17-007-delivered-at`, `client/schullinux-agent`): `student_session()` prüft zusätzlich `/run/systemd/users/<uid>` (logind-Zustand, nur während der Anmeldung vorhanden, in der Sandbox lesbar). Neue Tests `StudentSessionDetectionTest` (ohne die Korrektur schlägt der Logind-Fall fehl); `tests.test_agent_client` 60 Tests grün.
+  **Praxisnachtest (20.12.2026, Gerät 3):** Korrigierte Agentendatei (SHA-256 `98fcfc31…adda5`, Version unverändert 0.9.0) direkt nach `/usr/local/libexec/schullinux-agent` eingespielt (Sicherung der Vorgängerdatei unter `/var/backups/agent-c17-007-20261220` auf dem Client; kein signiertes Update-Paket). Fünf Zyklen wie zuvor (Dienst stoppen, Auftrag `user-info` anlegen, Dienst starten):
+
+  | Lauf | Dienststart | Zustellung | Latenz |
+  | --- | --- | --- | --- |
+  | 1 | 1797768961,37 | 1797768964 | ≈ 2,6 s |
+  | 2 | 1797769061,47 | 1797769065 | ≈ 3,5 s |
+  | 3 | 1797769161,56 | 1797769162 | ≈ 0,4 s |
+  | 4 | 1797769261,70 | 1797769267 | ≈ 5,3 s |
+  | 5 | 1797769361,04 | 1797769364 | ≈ 3,0 s |
+
+  Alle fünf Aufträge genau einmal, `dispatched_at = delivered_at = ack_at`, nie vor dem Dienststart; größte Latenz 5,3 s (Auflösung von `delivered_at`: 1 s). Vorher 25,0 bis 25,3 s. **C17-007 Latenz: BESTANDEN (unter 10 s).** Auflage: Der Fix muss in ein signiertes Agentenpaket (Version-Anhebung nach Releaseprozess) übernommen und per zentralem Update auf die Geräte gebracht werden; Gerät 4 (0.7.2) wurde nicht verändert.
 - Die Testaufträge (Anforderer `qa-retest`) und Hilfsdateien wurden vom Server entfernt.
 
 ### C17-005 – Wiederherstellungsauftrag mit widersprüchlichem Zustand
@@ -138,4 +149,4 @@ Ursache: Der Client meldet am Ende einer Wiederherstellung `state=restored` ohne
 
 ### Gesamtbewertung
 
-Weiterhin **BLOCKIERT**: C17-005 und der Konsistenzfehler von C17-007 sind praktisch behoben; offen sind die Zustelllatenz von C17-007 (25,1 s im Mittel über fünf Läufe, P2, Ursache im Agenten nach dem Start) und die Pflichtprüfungen Zertifikatserneuerung/Widerruf, Prozessabbruch, Netzunterbrechung, Mischbetrieb, Browserkompatibilität und Lasttest sind nicht ausgeführt.
+Weiterhin **BLOCKIERT**: C17-005 und der Konsistenzfehler von C17-007 sind praktisch behoben; offen sind das Paketieren des Latenz-Fixes (C17-007, Praxis bestanden, aber nur als Direkteinspielung auf Gerät 3) und die Pflichtprüfungen Zertifikatserneuerung/Widerruf, Prozessabbruch, Netzunterbrechung, Mischbetrieb, Browserkompatibilität und Lasttest sind nicht ausgeführt.
