@@ -365,6 +365,24 @@ Paket `agent-packages/0.9.1` (Commit `d354e05` auf `fix/c17-007-delivered-at`, m
 
 Nicht geprüft: Eingabesperre mit echten Tastendrücken und mit Sperr-/Anmeldebildschirm, Paket auf einem frisch installierten Client, mehrere Messungen der Fähigkeitsmeldung.
 
+### Abbruchfälle beim Upload (HTTPS 8443, Praxistest)
+
+Datei von 1,5 MiB in Teilen zu 512 KiB (wegen 28 KiB/s ins Netz), Prüfung von einem Mac aus, Neustart und `kill -9` auf dem Server über die Konsole. Temporäres Administratorkonto, danach gelöscht.
+
+| Fall | Ergebnis |
+| --- | --- |
+| Verbindung mitten im Teil getrennt (150 KiB von 512 KiB gesendet) | bestätigter Stand bleibt 512 KiB, Sitzung `open`, kein halber Teil |
+| Gleicher Teil nochmals gesendet | HTTP 409 `offset` mit bestätigtem Stand (in einem Lauf zunächst 409 `state`, siehe C17-015) |
+| `systemctl restart schullinux` zwischen zwei Teilen | Sitzung bleibt offen, Stand unverändert, Anmeldung des Clients bleibt gültig |
+| `kill -9` des Dienstes während eines Teils | nginx antwortet 502, systemd startet den Dienst neu (`Restart=on-failure`), Stand bleibt 512 KiB, Reservierung = Rest der Datei (1 MiB) |
+| Wiederaufnahme nach Abbruch und Neustart, Abschluss | `resumed=true`, `complete`, Bibliothekseintrag, Download-SHA-256 stimmt |
+| Sitzung abgelaufen (`expires_at` zurückgesetzt, `uploads.cleanup`) | `expired`, Teildatei gelöscht, Reservierung 0, weiterer Teil: HTTP 409 `state` |
+| Nach allen Fällen | Reservierung unverändert gegenüber dem Start, `.sessions` und `library/` leer, Datenbank `ok` |
+
+**C17-015 (P3):** Nach einem Verbindungsabbruch mitten im Teil bleibt die Sitzung mitunter kurz gesperrt, der Server antwortet dann HTTP 409 `state` („Für diesen Upload läuft bereits ein Abschnitt“). Gemessen: in 4 von 5 Wiederholungen sofort frei, einmal 61 s, im ersten Lauf mindestens 6 s. Danach klappt der Neuversuch ohne Datenverlust. Ein Client sollte 409 `state` daher als „später wiederholen“ behandeln. Die Ursache (vermutlich der blockierende Lesevorgang bis zur Zeitgrenze zwischen nginx und WSGI) habe ich nicht untersucht.
+
+Nicht geprüft: Neustart oder Abbruch während der Prüfsummenbildung (`verifying`), Datenträger voll, gleichzeitige Uploads, Abbruch im Browser (nur das Protokoll, kein Browser-Client).
+
 ### Gesamtbewertung
 
 Weiterhin **BLOCKIERT** (Mischbetrieb Grundfunktionen bestanden; offen C17-008 Eingabesperre und die Prüfungsfälle mit gemischten Agenten): C17-005 und der Konsistenzfehler von C17-007 sind praktisch behoben; offen sind das Paketieren des Latenz-Fixes (C17-007, Praxis bestanden, aber nur als Direkteinspielung auf Gerät 3) und die Pflichtprüfungen Zertifikatserneuerung/Widerruf (Grundablauf und sieben Abbruchfälle bestanden; Restfälle offen), Prozessabbruch, Netzunterbrechung, Mischbetrieb, Browserkompatibilität und Lasttest sind nicht ausgeführt.
