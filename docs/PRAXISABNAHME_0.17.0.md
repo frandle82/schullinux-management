@@ -106,6 +106,15 @@ Der Server setzte `delivered_at` beim Versand in einen eventuell toten Kanal. Ko
 - **Zustelllatenz:** 25,2 s zwischen Dienststart und bestätigter Zustellung, über dem Richtwert von rund 10 s (Zwischenstand 6,2 s, ein Vorlauf am selben Tag). Eine Einzelmessung; die Ursache ist nicht isoliert. Auffällig ist die Startpause des Agenten (`STARTUP_PAUSE`, zufällig 1–5 s je Meldung, solange der Sitzungs-Agent nicht bestätigt hat). Einstufung **P2**, offene Auflage: Messung wiederholen (mindestens 5 Läufe) und Verbindungsaufbau/Startpause im Agentenjournal belegen.
 - Die Testaufträge (Anforderer `qa-retest`) und Hilfsdateien wurden vom Server entfernt.
 
+### C17-005 – Wiederherstellungsauftrag mit widersprüchlichem Zustand
+
+Ursache: Der Client meldet am Ende einer Wiederherstellung `state=restored` ohne Fehlertext; der Server wertete `restored` immer als Rückfall nach einem Fehler und trug `Fehlgeschlagen`/`failed` ein. Korrektur im Commit `99f51e2` (Branch `fix/c17-007-delivered-at`, `agent_update.py::apply_report`): Bei `kind='restore'` gilt `restored` als `success` mit leerem Fehlertext. Update-Aufträge bleiben unverändert (dort ist `restored` weiterhin ein Rückfall und zählt als Fehler).
+
+- Einspielung am 20.12.2026 auf `/opt/schullinux/agent_update.py`, SHA-256 `1e9b54e7…3443`; Sicherung unter `/var/backups/c17-005-fix-20261220`; Dienst nach Neustart `active`.
+- **Praxistest Gerät 3 (Agent 0.9.0, Sicherung `001797698161-0.7.2` auf dem Client):** Wiederherstellungslauf `77bd8a78…` für Gerät 3 angelegt (`1797766523`). Auftragszustand `waiting` → `rollback` (Zwischenzustand, Agent meldet bereits `0.7.2`) → nach rund 31 s `success` mit `error=''`, `error_code=''`; der Lauf endete `running`→erledigt ohne Fehlerzähler. Gerät 3 meldete danach `0.7.2`/`active`; Gerät 4 unverändert `0.7.2`/`active`.
+- Vorher (Lauf `4dd16a09…`): `state=restored`, `error_code=failed`, `error=Fehlgeschlagen`. Nachher: `success` ohne Fehler. **BESTANDEN.**
+- Gerät 3 läuft nach dem Test bewusst auf der wiederhergestellten Version `0.7.2` (Rückstufung ist der Zweck des Tests); beide Geräte sind damit wieder im Mischbetrieb mit Server 0.17.0. Testlauf und -auftrag (Anforderer `qa-retest`) wurden aus der Datenbank entfernt.
+
 ### Gesamtbewertung
 
-Weiterhin **BLOCKIERT**: C17-005 ist nicht praktisch nachgewiesen, die Zustelllatenz von C17-007 liegt über dem Richtwert (P2), und die Pflichtprüfungen Zertifikatserneuerung/Widerruf, Prozessabbruch, Netzunterbrechung, Mischbetrieb, Browserkompatibilität und Lasttest sind nicht ausgeführt.
+Weiterhin **BLOCKIERT**: C17-005 und der Konsistenzfehler von C17-007 sind praktisch behoben; offen sind die Zustelllatenz von C17-007 (25,2 s, P2, Wiederholungsmessung nötig) und die Pflichtprüfungen Zertifikatserneuerung/Widerruf, Prozessabbruch, Netzunterbrechung, Mischbetrieb, Browserkompatibilität und Lasttest sind nicht ausgeführt.
