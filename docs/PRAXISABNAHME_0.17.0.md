@@ -537,6 +537,20 @@ Die verspätete Meldung und die nur zufällige Warnung nach einem einzelnen Eing
 
 BESTANDEN: alle sechs Eingriffe führten zur Warnung, die nach dem Entsperren verschwand. Die Serveruhr ist nicht per NTP synchronisiert; die Protokollzeiten sind auf etwa ±3 s genau. Der Rest bis zur Anzeige ist der Abfrageabstand des Dashboards (etwa 20 s).
 
+## Nachtrag 21.12.2026: Abgelaufenes Zertifikat
+
+Gerät 3, Agent 0.9.6. Für den vorhandenen Geräteschlüssel wurde mit der Test-CA ein Zertifikat mit Gültigkeit bis 01.12.2026 ausgestellt und in der Datenbank als aktives Zertifikat eingetragen (Gerät über den Ablauf hinweg ausgeschaltet). Der Ablauf während einer offenen Verbindung wurde nicht nachgestellt.
+
+| Fall | Ergebnis |
+| --- | --- |
+| Verbindung mit abgelaufenem Zertifikat | BESTANDEN, Server bricht im TLS-Handschlag ab (`SSLCertVerificationError`), Agent bleibt aktiv ohne Neustartschleife, wiederholt mit wachsendem Abstand |
+| Keine Selbsterneuerung, verständlicher Grund | BESTANDEN, Journal nennt Ablauf und Registrierungscode; kein neuer Antrag |
+| Anzeige | BESTANDEN mit Einschränkung C17-023: „Abgelaufen, gültig bis 1.12.2026“, `abgelaufen: 1`; Aktion wird mit `agent-unsupported` abgewiesen |
+| Neuanmeldung mit Registrierungscode | BESTANDEN, Gerät 3 behält ID und Raum, altes Zertifikat widerrufen (`reenroll`), neues gültig bis 2029, Sperren erfolgreich |
+| Derselbe Code ein zweites Mal | BESTANDEN, abgewiesen |
+
+- **C17-023 (P3):** Neben „Abgelaufen“ stand „Fehler: Antrag widerrufen“ aus einem früheren Test (`certlife.py`, Anzeige). Korrekturauftrag: Fehler nur zeigen, wenn er jünger ist als das aktive Zertifikat.
+
 ## Nachtrag 21.12.2026: Nachprüfung C17-019 und C17-020
 
 Stand `406564d`. Server: `app.py` als Patch eingespielt (Sicherung `/var/backups/c17-019-fix-20261221`). Agent 0.9.3 (Entwicklungsschlüssel) über den Server an Gerät 3 und 4 verteilt, beide `success`, Fähigkeiten vollständig nach 15 s.
@@ -567,7 +581,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | --- | --- | --- |
 | HTTPS-Upload, Wiederaufnahme, SHA-256 | **bestanden, eingeschränkt** | Mit 3 MiB in 1-MiB-Teilen statt 100 MiB in 8-MiB-Teilen (Netz zu langsam, C17-006). Falsche SHA-256, falscher Offset und Fremdzugriff abgewiesen. |
 | Dateiübertragung, Bibliothek, Kontingente | **teilweise** | Bibliothek (Version, Suche, Besitzerrechte, Download-SHA-256), Quote 507, Einzelgrenze 413, Reservierungen bestanden. Verteilung an viele Geräte, Abbruch/Wiederholen laufender Aufträge und Gesamtgrenze nicht geprüft. |
-| Zertifikatserneuerung, Widerruf, Wiederanmeldung | **teilweise** | Grundablauf und sieben Abbruchfälle bestanden. Offen: Serverabsturz mitten in der Bestätigung, vollständiger Neustart des Clients, abgelaufenes Zertifikat mit Registrierungscode. |
+| Zertifikatserneuerung, Widerruf, Wiederanmeldung | **teilweise** | Grundablauf und sieben Abbruchfälle bestanden. Abgelaufenes Zertifikat mit Registrierungscode bestanden (21.12.2026). Offen: Serverabsturz mitten in der Bestätigung, vollständiger Neustart des Clients. |
 | Prüfungsabschluss, Archiv, Datensicherheit | **teilweise** | Mischbetrieb (Gerät mit und ohne `exam-close/1`), Archiv, Nachsammeln, Archivbestätigung bestanden; kein falsches „ok“. Automatisches Ende im Normalbetrieb und bei Einsammelfehler bestanden, nach Serverausfall über das Ende nach der Korrektur bestanden (C17-020). Offen: Ende mit Dateiverteilung, Neustart während des Einsammelns, viele Geräte. |
 | Agent-Update, Rückstufung, Mischbetrieb | **teilweise** | Update und Rückstufung, Fehlerpfade (Manipulation, Signatur, Gesundheitsprüfung, Abbruch), Rollout 0.9.1 über den Server bestanden. Rückstufungsschutz bestanden (21.12.2026). Offen: Kompatibilitätsverstoß, voller Datenträger, Stromverlust, widerrufener Signaturschlüssel. |
 | Serverneustart, Netzunterbrechung, Prozessabbruch | **teilweise** | Upload: Verbindungsabbruch, Serverneustart, `kill -9`, Sitzungsablauf bestanden. Abbruch des Agenten (`kill -9`) geprüft: Root-Agent bestanden, Sitzungsagent bei aktiver Sperre nach der Korrektur bestanden (C17-019). Offen: Abbruch während eines laufenden Auftrags, Stromunterbrechung des Servers, WLAN-Wechsel. |
@@ -602,11 +616,12 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-020 | P2 | Nachgeholtes automatisches Ende ohne Nachricht und Sperre (Agenten noch nicht verbunden) | behoben, praktisch nachgewiesen |
 | C17-021 | P3 | Falsche Warnung „Beim Start nicht erreicht“ | offen |
 | C17-022 | P2 | Ausgeblendetes Sperrfenster bleibt weg, Server meldet weiter gesperrt | behoben (Agent 0.9.4), nach Rollout auf Gerät 3 und 4 praktisch nachgewiesen |
+| C17-023 | P3 | Geräteverwaltung zeigt beim Zertifikat den Fehler eines früheren, verworfenen Erneuerungsantrags weiter an | offen |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
 1. Die Korrekturen (`fix/c17-007-delivered-at`) sind geprüft im Hauptzweig; Server und Agent 0.9.1 (oder höher) mit dem **Release-Schlüssel** gebaut und signiert (`check --release` und `debcheck --release` fehlerfrei; heute meldet `check --release` das Paket 0.9.1 erwartungsgemäß als mit dem Entwicklungsschlüssel signiert).
-2. Die offenen Sicherheits- und Datenpflichtprüfungen sind ausgeführt: Zertifikat (Serverabsturz in der Bestätigung, Client-Neustart, abgelaufenes Zertifikat), Prüfungsabschluss (Neustart beim Einsammeln, Dateiverteilung), Agent-Update (Kompatibilitätsverstoß, voller Datenträger, widerrufener Schlüssel), Prozessabbruch während eines laufenden Auftrags, Stromunterbrechung des Servers. Die fehlende Meldung an die Lehrkraft bei abgebrochenem Sitzungsagenten (C17-019) ist ergänzt oder ausdrücklich als Auflage angenommen.
+2. Die offenen Sicherheits- und Datenpflichtprüfungen sind ausgeführt: Zertifikat (Serverabsturz in der Bestätigung, Client-Neustart), Prüfungsabschluss (Neustart beim Einsammeln, Dateiverteilung), Agent-Update (Kompatibilitätsverstoß, voller Datenträger, widerrufener Schlüssel), Prozessabbruch während eines laufenden Auftrags, Stromunterbrechung des Servers. Die fehlende Meldung an die Lehrkraft bei abgebrochenem Sitzungsagenten (C17-019) ist ergänzt oder ausdrücklich als Auflage angenommen.
 3. C17-003 am echten Server mit belegten Übertragungsplätzen bestätigt und mindestens ein Lasttest mit 25 Geräten (oder dem tatsächlichen Schulbetrieb) bestanden.
 4. Safari (Mac und iPad) und Firefox sind geprüft; C17-016 ist für Tablets bewertet (820 px war ohne Befund).
 5. Der Upload ist mindestens einmal mit 100 MiB in 8-MiB-Teilen auf einem schnellen Netz geprüft (Hinweis: Auflage zum Zeitlimit der Oberfläche, C17-006).
