@@ -296,9 +296,10 @@ try {
   const warn=(state,flag)=>{agents.set(id,{state,capabilities:[],report:{lock_interrupted:flag}});render();return [...document.querySelectorAll('.device-card .lock-warning')].map(x=>x.textContent).join();};
   const warning=warn('verbunden',true)==='Sperre wurde unterbrochen. Bitte am Gerät nachsehen.'&&warn('verbunden',false)===''&&warn('getrennt',true)==='';
   const real=window.api;agents.clear();window.api=async path=>path==='/api/agents'?{enabled:true,agents:[{device_id:id,state:'verbunden',capabilities:[],report:{lock_interrupted:true}}]}:{states:[]};
-  message('');await loadAgents();const announced=q('#status').textContent.startsWith('Sperre unterbrochen: '+devices[0].name);message('');await loadAgents();const once=q('#status').textContent==='';window.api=real;
+  if(await loadAgents())render();const announced=q('#status').textContent.startsWith('Sperre unterbrochen: '+devices[0].name);render();q('#room-filter').value='none';render();
+  const stays=q('#status').textContent.startsWith('Sperre unterbrochen: ');q('#room-filter').value='';window.api=real;agents.clear();render();const cleared=q('#status').textContent.includes('Geräte angezeigt');
   agents.clear();internetStates.clear();agentsEnabled=false;previewCache.delete(id);render();
-  return {warning,announced,once,labels,unknown,known,detached,allowed,reports,users,marked,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
+  return {warning,announced,stays,cleared,labels,unknown,known,detached,allowed,reports,users,marked,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
  const fv=facts.result?.result?.value;if(!fv||Object.values(fv).some(v=>v!==true))throw Error("Geräteinformationen fehlgeschlagen: "+JSON.stringify(fv??facts));
  // 0.12: Agent-Aufträge im Dashboard. Server und Zeit sind nachgestellt (api, JOBS), die Statusabfrage wird von Hand beantwortet,
  // damit jeder Zwischenzustand sichtbar geprüft werden kann. Die Standardwerte (1,5 s und 60 s) werden vor dem Verkürzen geprüft.
