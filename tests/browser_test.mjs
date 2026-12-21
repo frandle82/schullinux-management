@@ -124,7 +124,10 @@ try {
   api=async p=>p==='/api/exams'?{now:nowSec(),exams:[{...pending,results:{start:{message_results:[{id:1,ok:true}]}}}]}:realApi(p);
   await new Promise(r=>setTimeout(r,3500));
   const followed=!q('#exam-running').textContent.includes('steht noch aus')&&document.activeElement===button;api=realApi;exams=realExams;renderExams();
-  return {fields,announced,failed,uncleared,cleared,waiting,unreached,reached,followed,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
+  const realMessage=message;let said=[];message=(t,bad)=>said=[t,bad];
+  api=async()=>({results:[{id:1,ok:null},{id:2,ok:true}]});openNote({device_ids:[1,2]});q('#exam-note-text').value='x';q('#exam-note-submit').click();
+  await new Promise(r=>setTimeout(r,200));const noteSent=said[0]==='Hinweis an 2 von 2 Geräten übergeben'&&said[1]===false&&!q('#exam-note-dialog').open;message=realMessage;api=realApi;
+  return {fields,announced,failed,uncleared,cleared,waiting,unreached,reached,followed,noteSent,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
  const ev=exam.result?.result?.value;if(!ev||Object.values(ev).some(v=>v!==true))throw Error("Prüfungsende-Anzeige fehlgeschlagen: "+JSON.stringify(ev??exam));
  const net=await evaluate(`(async()=>{const q=s=>document.querySelector(s),pause=ms=>new Promise(r=>setTimeout(r,ms));q('[data-view=internet]').click();await pause(400);
   q('#internet-domains').value='https://Wikipedia.org/wiki';q('#internet-form').requestSubmit();await pause(500);const saved=q('#internet-domains').value==='wikipedia.org';
