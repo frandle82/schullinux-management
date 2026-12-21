@@ -64,7 +64,7 @@ LightDM-Autologin bei Bedarf separat in /etc/lightdm/lightdm.conf.d/50-schule.co
 
 **Was der Reset vorher beendet:** Er entfernt crontab, at-Aufträge und linger des Kontos `schueler`, trägt es dauerhaft in `/etc/cron.deny` (und eine vorhandene `/etc/at.deny`) ein, stoppt den Benutzerdienst und beendet übrige Schülerprozesse. Lässt sich das nicht vollständig durchführen, wird nichts zurückgesetzt und LightDM startet nicht (`journalctl -u schulprofil`). Ein manueller `schulprofil reset` wird bei angemeldetem Schüler verweigert.
 
-**Gesicherte Abgaben:** Vor dem Löschen werden `~/Abgabe` und der Inhalt des Austauschordners `abgabe/` nach `/var/lib/schulprofil/abgaben/<UTC-Zeit>-<Kennung>/` verschoben (nur root). Gelingt das nicht, bleibt alles unverändert. Voraussetzung: `/home`, `/srv` und `/var/lib` auf demselben Dateisystem; `setup.sh profil` bricht sonst ab.
+**Gesicherte Abgaben:** Vor dem Löschen werden `~/Abgabe` und der Inhalt des Austauschordners `abgabe/` nach `/var/lib/schulprofil/abgaben/<UTC-Zeit>-<Kennung>/` verschoben (nur root). Gelingt das nicht, bleibt alles unverändert. Voraussetzung: `/home`, `/srv` und `/var/lib` auf demselben Dateisystem; `setup.sh profil` bricht sonst ab. Jeder Reset, der Abgaben wegsichert, wird in `/var/lib/schulprofil/abgaben-reset` vermerkt; eine Prüfung, während der das geschah, gilt für das Gerät nie als vollständig. Dafür müssen Profilreset (`setup.sh profil`) und danach der Transfer-Installer auf dem Client aktualisiert sein, sonst meldet der Server höchstens „unverifiziert“.
 ```bash
 sudo schulprofil abgaben                 # Sicherungen auflisten
 sudo schulprofil zurueckholen ORDNER     # in den Austauschordner legen, dann im Dashboard einsammeln

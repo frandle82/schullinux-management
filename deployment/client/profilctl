@@ -8,6 +8,8 @@ m=/opt/schule/musterprofil
 backups=/var/lib/schulprofil/abgaben
 # Zustand des Dateiabgleichs (verteilte Originale, Prüfsummen); gehört zu den Schülerdaten des Profils.
 abgleich_zustand=/var/lib/schullinux-transfer/state.json
+# Zeitpunkt des letzten Resets, der Abgaben weggesichert hat (C17-024): Der Abgleich nennt ihn im Manifest.
+reset_marke=/var/lib/schulprofil/abgaben-reset
 name_re='^[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9]{6}$'
 aufbewahrung=$((14*86400))
 # Grenzen der Sicherung: Schüler dürfen die Platte nicht über "Abgaben" füllen.
@@ -147,6 +149,10 @@ abgaben_sichern() {
  fi
  [[ -n $eigene$geholt$arbeit ]] || return 0
  install -d -m 700 /var/lib/schulprofil "$backups" || die "$fehler"
+ # Vor dem Verschieben vermerken: ein abgebrochener Reset darf nie als „nichts abgegeben“ erscheinen.
+ if [[ -n $eigene$geholt ]]; then
+  date +%s >"$reset_marke.neu" && mv -f "$reset_marke.neu" "$reset_marke" || die "$fehler"
+ fi
  ziel=$(mktemp -d "$backups/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX") || die "$fehler"
  date +%s >"$ziel/gesehen" || die "$fehler"
  python3 -I - "$eigene" "$geholt" "$arbeit" "$ziel" "$max_sicherung" "$max_dateien" <<'PY' || die "$fehler"

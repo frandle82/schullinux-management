@@ -318,11 +318,22 @@ class ManifestTest(Base):
   (self.a/'Lösung (1).odt').write_text('eins');(self.a/'b.txt').write_text('zwei');(self.a/'.versteckt').write_text('x')
   with mock.patch.object(ts,'time',types.SimpleNamespace(time=lambda:1800000000.9)):self.assertTrue(self.run_sync()[0])
   m=self.manifest()
-  self.assertEqual(sorted(m),['complete','files','version','written_at']);self.assertEqual(m['version'],1)
+  self.assertEqual(sorted(m),['complete','files','reset_at','version','written_at']);self.assertEqual(m['version'],1)
   self.assertIs(m['complete'],True);self.assertEqual(m['written_at'],1800000000);self.assertIsInstance(m['written_at'],int)
   self.assertEqual(m['files'],[{'name':'Lösung (1).odt','size':4,'sha256':self.sha('eins')},{'name':'b.txt','size':4,'sha256':self.sha('zwei')}])
   self.assertEqual(self.mode(self.dst/'.manifest.json'),0o640);self.assertEqual([p.name for p in self.dst.iterdir() if p.name.startswith('.manifest-')],[])
   for entry in m['files']:self.assertEqual((self.dst/entry['name']).read_bytes(),(self.a/entry['name']).read_bytes())
+ def test_manifest_names_the_last_profile_reset(self):
+  base=self.dst.parent;tool,mark=base/'schulprofil',base/'abgaben-reset'
+  with mock.patch.object(ts,'PROFILE_TOOL',str(tool)),mock.patch.object(ts,'RESET_MARK',str(mark)),mock.patch.object(ts,'CLOSURE_OWNER',os.geteuid()):
+   def reset():
+    self.run_sync();return self.manifest().get('reset_at','fehlt')
+   self.assertEqual(reset(),0)  # kein Profilreset eingerichtet
+   tool.write_text('alt');self.assertEqual(reset(),'fehlt')  # altes Werkzeug vermerkt nichts
+   tool.write_text('reset_marke=abgaben-reset');self.assertEqual(reset(),0)
+   mark.write_text('1797861104\n');mark.chmod(0o644);self.assertEqual(reset(),1797861104)
+   mark.chmod(0o666);self.assertEqual(reset(),'fehlt')
+   mark.unlink();mark.symlink_to(tool);self.assertEqual(reset(),'fehlt')
  def test_empty_submission_is_complete(self):
   self.assertTrue(self.run_sync()[0]);m=self.manifest();self.assertIs(m['complete'],True);self.assertEqual(m['files'],[])
  def test_manifest_follows_changes_and_files_are_not_rewritten_needlessly(self):
@@ -433,7 +444,7 @@ class InstallerTest(unittest.TestCase):
   s=(ROOT/'client/install-transfer-client.sh').read_text();reset=(ROOT/'deployment/client/profilctl').read_text()
   for needle in ('schullinux-transfer-sync.path','PathChanged=/home/schueler/Abgabe','Unit=schullinux-transfer-sync.service','StartLimitIntervalSec=0',
                  'enable --now schullinux-transfer-sync.timer schullinux-transfer-sync.path','install -d -m 700 /home/schueler/Arbeitsdateien',
-                 'install -d -m 700 -o root -g root /var/lib/schullinux-transfer',"grep -q 'Arbeitsdateien' /usr/local/sbin/schulprofil"):self.assertIn(needle,s)
+                 'install -d -m 700 -o root -g root /var/lib/schullinux-transfer',"grep -q 'Arbeitsdateien' /usr/local/sbin/schulprofil","grep -q 'abgaben-reset' /usr/local/sbin/schulprofil"):self.assertIn(needle,s)
   self.assertIn('/var/lib/schullinux-transfer/state.json',reset);self.assertIn('.manifest',reset);self.assertIn("--exclude='/Arbeitsdateien/'",reset)
   self.assertIn('Arbeitsdateien',reset)
 if __name__=='__main__':unittest.main()

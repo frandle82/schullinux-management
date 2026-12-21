@@ -585,7 +585,7 @@ def diagnose():
     internet = Path("/etc/schullinux-internet.conf").is_file() and Path("/usr/local/libexec/schullinux-internet").is_file() and shutil.which("nft") is not None
     checks.append(check("internet_lock", "admin", "ok" if internet else "error", "configured" if internet else "installed", "Filter und Schulnetz hinterlegt (nicht aktiviert)" if internet else "Filter, Schulnetz oder nftables fehlen"))
     profile = Path("/usr/local/sbin/schulprofil")
-    compat = profile.is_file() and "/run/schullinux-transfer/lock" in profile.read_text(errors="replace")
+    compat = profile.is_file() and all(mark in profile.read_text(errors="replace") for mark in ("/run/schullinux-transfer/lock", "abgaben-reset"))
     checks.append(check("profile_reset", "admin", "ok" if compat else "needs", "configured" if compat else "untested",
                         "Profilreset verwendet dieselbe Sperre wie die Synchronisation" if compat else "Profilreset nicht eingerichtet oder veraltet (deployment/client/setup.sh profil)"))
     return checks

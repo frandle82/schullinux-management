@@ -257,7 +257,7 @@ class SyncClosureTest(SyncCase):
     def test_without_an_id_the_manifest_is_as_before(self):
         (self.home / 'Abgabe' / 'a.txt').write_text('1')
         self.assertTrue(self.go()[0])
-        self.assertEqual(sorted(self.manifest()), ['complete', 'files', 'version', 'written_at'])
+        self.assertEqual(sorted(self.manifest()), ['complete', 'files', 'reset_at', 'version', 'written_at'])
         self.assertFalse((self.run_dir / 'closure.result').exists())
 
     def test_the_manifest_carries_the_hash_of_the_id_not_the_id(self):

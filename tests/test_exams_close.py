@@ -20,7 +20,7 @@ class ClosureCase(ApiCase):
     def setUp(self):
         super().setUp()
         self.calls, self.nonces, self.files, self.mode, self.report_override = [], {}, {}, {}, {}
-        self.supported = set()
+        self.supported, self.reset = set(), {}
         self.devs = [self.device(7001), self.device(7002)]
         for d in self.devs:
             self.files[d['id']] = {'a.txt': b'hello ' + str(d['id']).encode()}
@@ -48,6 +48,8 @@ class ClosureCase(ApiCase):
     def raw(self, did):
         mode, files = self.mode[did], self.files[did]
         m = {'version': 1, 'written_at': int(time.time()), 'complete': mode != 'incomplete', 'files': [{'name': n, 'size': len(b), 'sha256': sha(b)} for n, b in files.items()]}
+        if self.reset.get(did, 0) is not None:
+            m['reset_at'] = self.reset.get(did, 0)
         if mode in ('good', 'incomplete', 'tamper'):
             m['closure'] = sha(self.nonces[did].encode('ascii'))
         elif mode == 'wrong':
@@ -69,7 +71,7 @@ class ClosureCase(ApiCase):
 
     def raw_legacy(self, did):
         files = self.files[did]
-        return json.dumps({'version': 1, 'written_at': int(time.time()), 'complete': True, 'files': [{'name': n, 'size': len(b), 'sha256': sha(b)} for n, b in files.items()]}).encode()
+        return json.dumps({'version': 1, 'reset_at': 0, 'written_at': int(time.time()), 'complete': True, 'files': [{'name': n, 'size': len(b), 'sha256': sha(b)} for n, b in files.items()]}).encode()
 
     def collect(self, device, target):
         received = []
@@ -136,6 +138,27 @@ class ClosureFlowTest(ClosureCase):
         self.mode[7001], self.supported = 'none', {7001}
         self.end(self.exam())
         self.assertEqual(self.states()[7001], 'unvollstaendig', 'Manifest ohne Abschluss-ID gilt als nicht erneuert')
+
+    def test_profile_reset_during_exam_never_counts_as_complete(self):
+        # C17-024: frisches Profil nach Neustart, leerer Abgabeordner, gültige Abschluss-ID
+        self.supported, self.files[7001] = {7001, 7002}, {}
+        self.reset[7001] = int(time.time())
+        self.end(self.exam())
+        self.assertEqual(self.states(), {7001: 'unvollstaendig', 7002: 'ok'})
+        with app.con() as c:
+            self.assertFalse(exams_close.exam_secured(c, '0000000000000000000000000000ee01'))
+            error = exams_close.view_c(c, '0000000000000000000000000000ee01')['devices'][0]['error']
+        self.assertIn('schulprofil abgaben', error)
+
+    def test_profile_reset_before_exam_and_unknown_state(self):
+        self.supported = {7001, 7002}
+        self.reset = {7001: int(time.time()) - 86400, 7002: None}
+        eid = self.exam()['id']
+        with app.con() as c:
+            c.execute("UPDATE exams SET started_at=? WHERE id=?", (int(time.time()) - 60, eid))
+            row = c.execute("SELECT * FROM exams WHERE id=?", (eid,)).fetchone()
+        self.end(row)
+        self.assertEqual(self.states(), {7001: 'ok', 7002: 'unverifiziert'})
 
     def test_file_checksum_mismatch_is_error(self):
         self.supported = {7001, 7002}

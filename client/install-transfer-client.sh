@@ -9,7 +9,7 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 [[ -z $(find "$here" "$here/schullinux-transfer-sync" -maxdepth 0 \( -user schueler -o -perm -002 -o -type l \)) ]] || { echo "Unsicherer Ablageort: $here (nicht /tmp oder Schülerverzeichnisse verwenden)" >&2; exit 1; }
 # Reset und Synchronisation müssen dieselbe Sperre benutzen; ältere Profilwerkzeuge löschen außerdem Abgaben
 # ohne Sicherung bzw. ~/Arbeitsdateien und das Manifest ohne Rücksicht.
-if [[ -e /usr/local/sbin/schulprofil ]] && ! { grep -q '/run/schullinux-transfer/lock' /usr/local/sbin/schulprofil && grep -q 'zurueckholen' /usr/local/sbin/schulprofil && grep -q 'Arbeitsdateien' /usr/local/sbin/schulprofil; }; then
+if [[ -e /usr/local/sbin/schulprofil ]] && ! { grep -q '/run/schullinux-transfer/lock' /usr/local/sbin/schulprofil && grep -q 'zurueckholen' /usr/local/sbin/schulprofil && grep -q 'Arbeitsdateien' /usr/local/sbin/schulprofil && grep -q 'abgaben-reset' /usr/local/sbin/schulprofil; }; then
  echo 'Zuerst das Profilwerkzeug aktualisieren: cd deployment/client && sudo bash setup.sh profil' >&2
  exit 1
 fi

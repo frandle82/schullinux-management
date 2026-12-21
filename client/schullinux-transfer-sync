@@ -48,6 +48,9 @@ CLOSURE_PROTOCOL = 1
 CLOSURE_FILE, CLOSURE_RESULT = "closure", "closure.result"
 CLOSURE_RE = re.compile(r"[0-9a-f]{32}")
 CLOSURE_OWNER = 0  # Eigentümer von Verzeichnis und Datei (root)
+# Profilreset (C17-024): schreibt den Zeitpunkt, an dem er zuletzt Abgaben weggesichert hat.
+PROFILE_TOOL = "/usr/local/sbin/schulprofil"
+RESET_MARK = "/var/lib/schulprofil/abgaben-reset"
 
 
 def warn(message):
@@ -608,11 +611,37 @@ def existing_manifest(b):
     return data if len(data) <= 1024 * 1024 else None
 
 
+def reset_time():
+    """Letzter Reset, der Abgaben weggesichert hat (0 = keiner), oder None, wenn das nicht feststellbar ist (altes Profilwerkzeug,
+    unlesbare oder fremde Marke). Mit None wertet der Server die Abgabe höchstens als unverifiziert."""
+    try:
+        with open(PROFILE_TOOL, "rb") as tool:
+            if b"abgaben-reset" not in tool.read(1024 * 1024):
+                return None
+    except FileNotFoundError:
+        return 0  # kein Profilreset eingerichtet
+    except OSError:
+        return None
+    try:
+        handle = os.open(RESET_MARK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return 0
+    except OSError:
+        return None
+    with os.fdopen(handle, "rb") as stream:
+        info = os.fstat(stream.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != CLOSURE_OWNER or info.st_mode & 0o022:
+            return None
+        text = stream.read(33).decode("ascii", "replace").strip()
+    return int(text) if re.fullmatch(r"[0-9]{1,12}", text) else None
+
+
 def write_manifest(b, writer, state, complete, closure=None):
     """Dateien im Abholordner mit Größe und SHA-256 als abgabe/.manifest.json (Temp-Datei, dann rename).
     Mit Abschluss-ID steht "closure" (SHA-256 der ID) im Manifest; Version bleibt 1. Gibt den SHA-256 der Manifest-Bytes zurück."""
     cache = state.setdefault("abgabe", {})
     files = []
+    reset = reset_time()  # noch als root: die Marke ist für das Transferkonto nicht lesbar
     with as_user(writer):
         seen = {}
         for name in sorted(os.listdir(b)):
@@ -639,6 +668,8 @@ def write_manifest(b, writer, state, complete, closure=None):
         cache.clear()
         cache.update(seen)
         document = {"version": MANIFEST_VERSION, "written_at": int(time.time()), "complete": bool(complete), "files": files}
+        if reset is not None:
+            document["reset_at"] = reset
         if closure:
             document["closure"] = hashlib.sha256(closure.encode()).hexdigest()
             # Mit Abschluss-ID bleibt ein inhaltlich gleiches Manifest unverändert: der dem Server gemeldete Hash gilt weiter, auch wenn

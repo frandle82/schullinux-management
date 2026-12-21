@@ -4,7 +4,8 @@ Nur Felder werden hinzugefügt; bestehende Felder bleiben unverändert.
 
 ## Client-Manifest
 Der Client schreibt im abholbaren Abgabeverzeichnis `.manifest.json`:
-`{"version":1,"written_at":<epoch>,"complete":true|false,"files":[{"name","size","sha256"}]}`.
+`{"version":1,"written_at":<epoch>,"complete":true|false,"files":[{"name","size","sha256"}],"reset_at":<epoch>}`.
+`reset_at` nennt den letzten Profilreset, der Abgaben weggesichert hat (0: keiner). Liegt er seit Prüfungsbeginn (verglichen werden `written_at - reset_at` auf der Client-Uhr mit `jetzt - started_at` auf der Server-Uhr), ist das Gerät höchstens `unvollstaendig`. Fehlt das Feld (älterer Abgleich oder Profilreset), ist es höchstens `unverifiziert`.
 Punktdateien sind keine Abgaben und werden nicht eingesammelt.
 
 ## Prüfungsende (`POST /api/exams/<id>/end`, automatisches Ende)

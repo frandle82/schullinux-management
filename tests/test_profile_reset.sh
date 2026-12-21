@@ -118,9 +118,12 @@ h=$T/home/schueler; b=$(ordner)
 [[ $(head -1 "$T/log") == flock ]] || fail 'Sperre nicht vor den Prüfungen'
 grep -q "systemctl stop user@$MYUID.service user-$MYUID.slice" "$T/log" || fail 'Benutzerdienst nicht gestoppt'
 grep -q 'Abgaben gesichert: .* (3 Dateien)' "$T/out" || fail 'Meldung zur Sicherung'
+marke=$T/var/lib/schulprofil/abgaben-reset
+[[ $(cat "$marke") =~ ^[0-9]+$ ]] || fail 'Reset mit Abgaben nicht vermerkt'
 ! grep -q 'Lösung' "$T/out" || fail 'Dateinamen im Protokoll'
-# Wiederholung: nichts Neues, alte Sicherung bleibt, keine doppelten Einträge
-ok reset
+# Wiederholung: nichts Neues, alte Sicherung bleibt, keine doppelten Einträge; ein leerer Reset ändert die Marke nicht
+echo 1 >"$marke"; ok reset
+[[ $(cat "$marke") == 1 ]] || fail 'Leerer Reset überschreibt die Marke'
 [[ $(ordner) == "$b" && -f "$b/home/Lösung (1).txt" && $(grep -c "^$ME\$" "$T/etc/cron.deny") == 1 ]] || fail 'Wiederholter Reset'
 # Neue Abgabe mit gleichem Zeitstempel überschreibt nichts
 echo neu >"$h/Abgabe/Lösung (1).txt"; ok reset

@@ -630,7 +630,9 @@ def parse_manifest(raw):
   key=unicodedata.normalize("NFC",f["name"])
   if key in seen:raise ManifestError("Manifest enthält einen Namen doppelt")
   seen[key]=(f["size"],f["sha256"].lower())
- return {"written_at":m["written_at"],"complete":m["complete"],"files":seen}
+ reset=m.get("reset_at") # fehlt bei älteren Clients; dann ist ein Profilreset nicht ausschließbar (C17-024)
+ if reset is not None and (type(reset) is not int or reset<0):raise ManifestError("Manifest hat ein unbekanntes Format")
+ return {"written_at":m["written_at"],"complete":m["complete"],"files":seen,"reset_at":reset}
 def fetch_manifest(host,work,device_id):
  """Manifest laden: None, wenn es nicht existiert (alter Client); andere Fehler werden weitergereicht."""
  local=work/f"{device_id}-manifest"

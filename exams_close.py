@@ -236,6 +236,9 @@ def prepare(cid, devices, since, username, work, wait=None):
             prep[x["id"]] = {"method": "zeit", "manifest": m, "mstate": state, "problems": list(problems) + ["Ohne Abschluss-ID nur zeitlich geprüft"], "cap": "unverifiziert", "sha": ""}
     c = _con()
     try:
+        exam = c.execute("SELECT e.started_at FROM exam_closures c JOIN exams e ON e.id=c.exam_id WHERE c.id=?", (cid,)).fetchone()
+        for info in prep.values():
+            check_reset(info, exam[0] if exam else None, _now())
         for did, info in prep.items():
             c.execute("UPDATE exam_closure_devices SET state='fetched',manifest_sha256=? WHERE closure_id=? AND device_id=? AND state IN ('pending','sent','reported')", (info.get("sha", ""), cid, did))
         c.commit()
@@ -243,6 +246,23 @@ def prepare(cid, devices, since, username, work, wait=None):
         c.close()
     _PREP.setdefault(cid, {}).update(prep)
     return prep
+
+
+def check_reset(info, started, now):
+    """C17-024: Nach einem Profilreset seit Prüfungsbeginn ist ein leerer oder unvollständiger Abgabeordner kein Nachweis. reset_at und
+    written_at stammen beide von der Client-Uhr, Beginn und jetzt von der Server-Uhr; verglichen werden nur die Abstände."""
+    m = info.get("manifest")
+    if not m:
+        return
+    reset = m.get("reset_at")
+    if reset is None:
+        cap, text = "unverifiziert", "Client meldet keinen Profilreset-Stand (Abgleich oder Profilreset veraltet)"
+    elif reset and started is not None and m["written_at"] - reset <= now - started:
+        cap, text = "unvollstaendig", "Profil seit Prüfungsbeginn zurückgesetzt; Abgaben liegen gesichert auf dem Gerät (sudo schulprofil abgaben)"
+    else:
+        return
+    info["cap"] = worse(info["cap"], cap)
+    info["problems"] = [text] + list(info["problems"])
 
 
 def hmac_eq(a, b):
