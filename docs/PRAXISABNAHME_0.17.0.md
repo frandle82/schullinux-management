@@ -506,6 +506,16 @@ Der erste Lauf am Gerät scheiterte (falsche Bibliothek für `XShapeQueryExtents
 
 Offen: skalierte Bildschirme und mehrere Monitore am Gerät, dauerhaft darübergelegtes fremdes Fenster.
 
+## Nachtrag 21.12.2026: Neustart bei beendetem Aufseher und Warnung (Rest von C17-019)
+
+Stand bis `8cc9592` (Agent 0.9.5, Server, Dashboard). Gerät 3, Root-Agent und Root-Helfer vorübergehend eingesetzt, danach wieder 0.9.4.
+
+| Fall | Ergebnis |
+| --- | --- |
+| Aufseher und Kindprozess bei Bildschirmsperre beendet (zweimal) | BESTANDEN, Sperre nach 17 s und 14 s wieder aktiv; Einheit läuft als Benutzer 1001, `BindsTo=session-1.scope` |
+| Warnung an die Lehrkraft (Gerätekarte, Meldung, Protokoll) | NICHT AUSGEFÜHRT am Testserver; nur automatisierte Tests und Browsertest |
+| Abmelden beendet den neu gestarteten Agenten | NICHT AUSGEFÜHRT |
+
 ## Nachtrag 21.12.2026: Nachprüfung C17-019 und C17-020
 
 Stand `406564d`. Server: `app.py` als Patch eingespielt (Sicherung `/var/backups/c17-019-fix-20261221`). Agent 0.9.3 (Entwicklungsschlüssel) über den Server an Gerät 3 und 4 verteilt, beide `success`, Fähigkeiten vollständig nach 15 s.
