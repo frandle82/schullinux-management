@@ -9,6 +9,8 @@ C17-026 (21.12.2026, lokal): Prüfungsstart sichert alte Abgaben weg (Agent 0.9.
 
 C17-033 (21.12.2026, lokal behoben, P2): Nach dem Beginn einer neueren Prüfung auf einem Gerät lehnt „erneut einsammeln“ das Gerät für die ältere ab; ein während des Abholens begonnener Start verwirft die geholten Dateien. Merker `exam_device_starts` entsteht vor dem Wegsichern, gilt also auch bei abgebrochenem oder das Gerät nicht erreichendem Start (bewusst vorsichtig). 1309 Tests (236 übersprungen) und Browsertest grün, auf dem Testserver mit Gerät 3/4 nachgeprüft (erneutes Einsammeln während und nach der neuen Prüfung, Start während des Abholens).
 
+Netzverlust/Adresswechsel (21.12.2026, VM ohne WLAN): 20 s und 120 s Ausfall ohne falsches `ok`. Offen P3: C17-034 (nach Adresswechsel rund 1 min scheinbar „verbunden“, Aufträge `unknown`), C17-035 (Einsammeln/Verteilen an die eingetragene Adresse; feste Adresse oder Name als Voraussetzung dokumentieren). Einzelheiten im Prüfbericht.
+
 C17-029 (21.12.2026, offen, P3): Stirbt der Root-Agent während einer Sperre, wird sie nicht in `held.json` festgehalten; siehe Audit-Bericht. C17-028 = C17-021 (Prüfungskarte zeigt offene Nachrichtenaufträge als „nicht erreicht“) ist im Code behoben, automatisierte Tests grün, auf dem Testserver nachgeprüft. Rollout: Server, Agentenupdate 0.9.7 und je Client der Transfer-Installer.
 
 C17-024 (21.12.2026, Branch `fix/c17-007-delivered-at`, lokal): leere Abgabe nach Profilreset gilt nicht mehr als vollständig (`reset_at` im Manifest). Automatisierte Tests grün, auf dem Testserver und Gerät 3 nachgeprüft (Gerät 4 nicht aktualisiert). Rollout braucht je Client `setup.sh profil` und danach den Transfer-Installer bzw. das neue Client-Paket.
