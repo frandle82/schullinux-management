@@ -800,6 +800,23 @@ Aufbau: 23 simulierte Geräte (echter Agentenkanal mit mTLS, eigener SFTP-Endpun
 
 Zurückgebaut (21.12.2026): simulierte Geräte, Testkonten, Testadmin, Hosteinträge, SSH-Konfiguration, `known_hosts`-Einträge, `per_address`, Testuploads, `/root/qa`, Lastgenerator auf Gerät 3. Datenbank `integrity_check` ok. Testprüfungen „LAST *“ samt Archiven bleiben auf dem Server. `app.py` auf dem Server entspricht jetzt dem Branch; Sicherung unter `/var/backups/last-20261221`.
 
+## Nachtrag: C17-037 untersucht (21.12.2026)
+
+Änderung im Entwicklungszweig (`fix(db)`): Lesepfade (`GET /api/jobs`, Statusabfrage) führen `sweep()` nur noch aus, wenn etwas fällig ist; Schreibvorgänge, die länger als 1 s auf die Datenbanksperre warten oder daran scheitern, und Sperren, die länger als 1 s gehalten werden, stehen mit Aufrufstelle im Journal (ohne Parameter). Auf dem Testserver (Laptop-VM, 2 Kerne) wurde der 8-Minuten-Stoßtest dreimal wiederholt:
+
+| Lauf | Stand | Tracebacks `database is locked` | HTTP 500 | Kanäle wegen Datenbankfehler geschlossen |
+|---|---|---|---|---|
+| vorher | ohne Änderung | 10 | 7 | 9 |
+| 1 | `sweep` aus dem Lesepfad, Wartezeiten protokolliert | 14 | 11 | 37 |
+| 2 | zusätzlich Haltezeit protokolliert | 14 | 11 | 35 |
+| 3 | zusätzlich Commit-Zeit getrennt | 9 | 6 | 18 |
+
+Die Entlastung von `sweep` hat die Fehlerzahl nicht verringert (Schwankung zwischen den Läufen größer als jede Wirkung). **Ursache aus Lauf 3:** Alle 15 gemessenen Sperren über 1 s bestanden fast vollständig aus dem Commit (bis 13,4 s) bei 0,00 s Rechenzeit des Threads. Eine Transaktion hält also die Sperre, während sie auf den Datenträger wartet (`synchronous=FULL`, `fsync`). Im Leerlauf dauert `fsync` auf dem Server 2–3 ms. Die Wartezeiten treten nur auf, solange gleichzeitig große Uploads laufen (jeder 8-MiB-Abschnitt wird mit `fsync` gesichert, `uploads.py`) und die VM-Platte gesättigt ist; die übrigen Schreiber (Heartbeats, Aufträge, Anmeldung) stauen sich dahinter bis zur Wartegrenze von 15 s. CPU lag im Mittel bei 5–6 %, RAM bei 24 %.
+
+**Bewertung:** Der Mechanismus (gemeinsamer `fsync`-Stau) ist belegt, das Ausmaß hängt vom Datenträger ab; ob er auf der Zielhardware auftritt, ist offen. Folgen auf der VM: einzelne HTTP 500 bei Aktionen, Anmeldung und Upload-Beginn, getrennte Kanäle (Geräte verbinden sich neu), einzelne Aufträge `unknown`; nie doppelt ausgeführt. Vorläufig P2, solange die Zielhardware nicht gemessen ist. Mögliche Abhilfen, noch nicht umgesetzt: `SCHULLINUX_SQLITE_SYNCHRONOUS=NORMAL` (im WAL-Betrieb gegen Beschädigung sicher, kann die zuletzt bestätigten Transaktionen kosten, siehe Kommentar in `enable_wal`), Uploads mit geringerer gleichzeitiger `fsync`-Last, Datenbank auf eigenem Datenträger.
+
+Der Testserver läuft nach dem Test mit dem Entwicklungsstand von `app.py` und `agent_server.py` (Sicherung: `/var/backups/last2-20261221`); Lasttestgeräte, Konten, Hosts, `qamon`, `/root/qa` und `~/qalast` auf Gerät 3 sind zurückgebaut. Sechs offene Upload-Sitzungen aus abgebrochenen Testuploads bleiben bis zur 24-h-Bereinigung.
+
 ## Nachtrag: C17-036 behoben (21.12.2026)
 
 Korrektur im Entwicklungszweig (`fix(files): verteilte Uploads ohne Speichercode im Dateinamen`): `exec_distribute` (Dateiverteilung) und `_distribute_files` (Dateien beim Prüfungsbeginn) übergeben dem Gerät den Dateinamen ohne den 32-stelligen Speichercode. Zwei Tests (Verteilung und Prüfungsablauf) schlagen ohne die Korrektur fehl und bestehen mit ihr; der alte Prüfungstest erwartete den Namen mit Code. Vollständiger Lauf: 1310 Tests (236 übersprungen) und Browsertest erfolgreich. Bereits verteilte Dateien behalten ihren Namen.
@@ -893,7 +910,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-034 | P3 | Nach einem Adresswechsel zeigt der Server den Agenten rund eine Minute weiter als „verbunden“; Aufträge in dieser Zeit enden `unknown` und werden nicht wiederholt, ein Prüfungsabschluss dauert dann 3 min und wird `unvollstaendig` | offen |
 | C17-035 | P3 | Einsammeln und Verteilen nutzen die eingetragene Geräteadresse; bekommt das Gerät eine neue, scheitern sie, während Liveaktionen weiter funktionieren. Voraussetzung (feste Adresse oder Name) ist nicht dokumentiert, die Oberfläche weist nicht darauf hin | offen |
 | C17-036 | P2 | Über Hochladen verteilte Dateien heißen auf dem Gerät `<32 Zeichen>-Name` (Schülerordner `~/Unterricht`); gleiches Verhalten auf `main`, Bibliotheksverteilung nicht betroffen | behoben und am Testserver nachgeprüft (siehe Nachtrag) |
-| C17-037 | offen | Unter Last (25 Geräte, 3 Lehrkräfte) `database is locked`: HTTP 500 bei Aktionen und Auftragsabfragen, Agentenkanäle werden getrennt, Aufträge `unknown`; in beiden Läufen auf der Laptop-VM reproduziert, Ursache offen | offen |
+| C17-037 | P2 (vorläufig) | Unter Last (25 Geräte, 3 Lehrkräfte) `database is locked`: HTTP 500 bei Aktionen und Auftragsabfragen, Agentenkanäle werden getrennt, Aufträge `unknown`; in beiden Läufen auf der Laptop-VM reproduziert, Ursache offen | Ursache eingegrenzt (Commit-`fsync` unter gleichzeitigen Uploads, siehe Nachtrag), nicht behoben; Zielhardware offen |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
