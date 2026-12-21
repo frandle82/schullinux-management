@@ -439,12 +439,49 @@ class ManifestTest(Base):
   if run.returncode:self.skipTest('app.py nicht importierbar: '+run.stderr[-200:])
   self.assertEqual([ts.acceptable_name(n) for n in names],json.loads(run.stdout.strip().splitlines()[-1]))
 
+class ExamStartTest(unittest.TestCase):
+ """C17-026: vor einer Prüfung werden alte Abgaben in eine Sicherung verschoben."""
+ def setUp(self):
+  tmp=tempfile.TemporaryDirectory();self.addCleanup(tmp.cleanup)
+  self.base=pathlib.Path(os.path.realpath(tmp.name))
+  self.home=self.base/'home';self.dst=self.base/'abgabe';self.backups=self.base/'var'/'abgaben';self.secret=self.base/'secret'
+  for d in (self.home/'Abgabe'/'ordner',self.home/'Arbeitsdateien',self.dst,self.base/'var'):d.mkdir(parents=True)
+  self.secret.write_text('geheim')
+ def begin(self):
+  with contextlib.redirect_stderr(io.StringIO()):return ts.exam_start(str(self.home),str(self.dst),str(self.backups))
+ def saved(self):
+  folders=list(self.backups.iterdir());self.assertEqual(len(folders),1);self.assertRegex(folders[0].name,ts.BACKUP_NAME);return folders[0]
+ def test_moves_submissions_and_leaves_everything_else(self):
+  (self.home/'Abgabe'/'a.txt').write_text('alt');(self.home/'Abgabe'/'ordner'/'b').write_text('b');(self.home/'Abgabe'/'.hidden').write_text('h')
+  (self.home/'Abgabe'/'link').symlink_to(self.secret);(self.home/'Arbeitsdateien'/'w').write_text('arbeit')
+  (self.dst/'a.txt').write_text('alt');(self.dst/'.manifest.json').write_text('{}')
+  self.assertEqual(self.begin(),4)
+  folder=self.saved()
+  self.assertEqual(folder.stat().st_mode&0o777,0o700);self.assertTrue((folder/'gesehen').is_file())
+  self.assertEqual((folder/'home'/'a.txt').read_text(),'alt');self.assertEqual((folder/'home'/'ordner'/'b').read_text(),'b')
+  self.assertEqual((folder/'austausch'/'a.txt').read_text(),'alt')
+  self.assertTrue((folder/'home'/'link').is_symlink());self.assertEqual(self.secret.read_text(),'geheim')
+  self.assertEqual([p.name for p in (self.home/'Abgabe').iterdir()],['.hidden']);self.assertEqual(list(self.dst.iterdir()),[])
+  self.assertEqual((self.home/'Arbeitsdateien'/'w').read_text(),'arbeit')
+ def test_nothing_to_move_creates_no_backup(self):
+  (self.home/'Abgabe'/'ordner').rmdir();(self.home/'Abgabe'/'.hidden').write_text('h')
+  self.assertEqual(self.begin(),0);self.assertFalse(self.backups.exists())
+ def test_submission_folder_replaced_by_a_link_is_not_followed(self):
+  import shutil;shutil.rmtree(self.home/'Abgabe');outside=self.base/'aussen';outside.mkdir();(outside/'x').write_text('x')
+  (self.home/'Abgabe').symlink_to(outside);(self.dst/'c').write_text('c')
+  self.assertEqual(self.begin(),1);self.assertEqual((outside/'x').read_text(),'x')
+ def test_restorable(self):
+  (self.home/'Abgabe'/'a').write_text('1');self.begin();folder=self.saved()
+  me=pwd.getpwuid(os.geteuid())
+  with mock.patch.object(ts,'MIN_FREE',0),contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+   self.assertTrue(ts.restore(str(folder),folder.name,str(self.dst),me))
+  self.assertEqual([p.name for p in self.dst.iterdir()],[f'frueher-{folder.name}_a'])
 class InstallerTest(unittest.TestCase):
  def test_installer_and_profile_tool_contract(self):
   s=(ROOT/'client/install-transfer-client.sh').read_text();reset=(ROOT/'deployment/client/profilctl').read_text()
   for needle in ('schullinux-transfer-sync.path','PathChanged=/home/schueler/Abgabe','Unit=schullinux-transfer-sync.service','StartLimitIntervalSec=0',
                  'enable --now schullinux-transfer-sync.timer schullinux-transfer-sync.path','install -d -m 700 /home/schueler/Arbeitsdateien',
-                 'install -d -m 700 -o root -g root /var/lib/schullinux-transfer',"grep -q 'Arbeitsdateien' /usr/local/sbin/schulprofil","grep -q 'abgaben-reset' /usr/local/sbin/schulprofil"):self.assertIn(needle,s)
+                 'install -d -m 700 -o root -g root /var/lib/schullinux-transfer',"grep -q 'Arbeitsdateien' /usr/local/sbin/schulprofil","grep -q 'abgaben-reset' /usr/local/sbin/schulprofil","printf 'exam-start/1\\n' >/etc/schullinux-transfer-start","'^EXAM_START_PROTOCOL = 1$'"):self.assertIn(needle,s)
   self.assertIn('/var/lib/schullinux-transfer/state.json',reset);self.assertIn('.manifest',reset);self.assertIn("--exclude='/Arbeitsdateien/'",reset)
   self.assertIn('Arbeitsdateien',reset)
 if __name__=='__main__':unittest.main()

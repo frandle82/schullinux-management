@@ -69,6 +69,12 @@ if grep -q '^CLOSURE_PROTOCOL = 1$' /usr/local/libexec/schullinux-transfer-sync;
 else
  rm -f /etc/schullinux-transfer-closure
 fi
+# Fähigkeit "exam-start/1" (alte Abgaben vor einer Prüfung wegsichern), nur mit passender Synchronisation.
+rm -f /etc/schullinux-transfer-start
+if grep -q '^EXAM_START_PROTOCOL = 1$' /usr/local/libexec/schullinux-transfer-sync; then
+ (umask 022; printf 'exam-start/1\n' >/etc/schullinux-transfer-start)
+ chown root:root /etc/schullinux-transfer-start
+fi
 cat >/etc/systemd/system/schullinux-transfer-sync.service <<'EOF'
 [Unit]
 # Viele schnelle Auslösungen durch den Abgabeordner dürfen den Dienst nicht sperren.

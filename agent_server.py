@@ -46,7 +46,8 @@ JOB_ACTIONS = {"screen-lock": ("screen-lock", "screen"), "screen-unlock": ("scre
                "message": ("message", None), "launch": ("launch", None), "open-url": ("open-url", None),
                "user-info": ("user-info", None), "logout": ("logout", "power"), "reboot": ("reboot", "power"),
                "shutdown": ("shutdown", "power"), "screenshot": ("screenshot", None),
-               "abgabe-abschluss": ("exam-close/1", None)}  # 0.17.0: Abschluss-ID der Prüfung (exams_close)
+               "abgabe-abschluss": ("exam-close/1", None),  # 0.17.0: Abschluss-ID der Prüfung (exams_close)
+               "abgabe-beginn": ("exam-start/1", None)}  # alte Abgaben vor einer Prüfung wegsichern (C17-026)
 APP_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 CODE = re.compile(r"[a-z][a-z0-9-]{0,39}")
 USER_NAME = re.compile(r"[A-Za-z0-9_.-]{1,32}")

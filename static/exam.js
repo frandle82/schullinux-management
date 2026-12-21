@@ -25,6 +25,8 @@ function examCard(x) {
   card.append(head, el("p", { className: "hint" }, (running ? "Läuft seit " + new Date(x.started_at * 1000).toLocaleTimeString("de-DE") + " · " : "Beendet · ") + x.device_ids.length + " Gerät(e): " + examNames(x.device_ids) + " · Lehrkraft: " + text(x.username)));
   const warn = [...failedNames(x.results.start && x.results.start.file_results), ...failedNames(x.results.start && x.results.start.message_results)];
   if (warn.length) card.append(el("p", { className: "state error", role: "alert" }, "Beim Start nicht erreicht: " + [...new Set(warn)].join(", ")));
+  const uncleared = failedNames(x.results.start && x.results.start.submission_results); // C17-026
+  if (uncleared.length) card.append(el("p", { className: "state error", role: "alert" }, "Alte Abgaben nicht weggesichert, das Archiv kann Arbeiten von vorher enthalten: " + uncleared.join(", ")));
   const auto = x.results.start && x.results.start.auto_end;
   if (running && auto && (auto.collect || auto.lock)) {
     const what = [auto.collect && "einsammeln", auto.lock && "sperren"].filter(Boolean).join(" und ");

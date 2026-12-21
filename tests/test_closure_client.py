@@ -55,6 +55,20 @@ class AgentTest(Temp):
     def run_job(self, closure=NONCE, job=JOB):
         return agent.execute({'id': job, 'action': 'abgabe-abschluss', 'params': {'closure': closure}, 'ttl': 60}, received=time.monotonic())
 
+    def test_exam_start_needs_the_installer_marker_and_reports_the_count(self):
+        job = {'id': 'd' * 32, 'action': 'abgabe-beginn', 'params': {}, 'ttl': 60}
+        start = self.base / 'start-caps'
+        self.patch(agent, 'START_CAPS_FILE', start)
+        self.assertNotIn('exam-start/1', agent.capabilities())
+        self.assertEqual(agent.execute(job, received=time.monotonic())['code'], 'unsupported')
+        start.write_text('exam-start/1\n')
+        self.assertIn('exam-start/1', agent.capabilities())
+        self.answer = {'ok': True, 'executed': True, 'data': {'moved': 3, 'namen': ['geheim']}}
+        result = agent.execute({**job, 'id': 'e' * 32}, received=time.monotonic())
+        self.assertTrue(result['ok'])
+        self.assertEqual(result['data'], {'moved': 3})
+        self.assertEqual(self.calls, [{'action': 'abgabe-beginn'}])
+
     def test_the_nonce_is_validated_strictly(self):
         self.assertEqual(agent.clean_params('abgabe-abschluss', {'closure': NONCE, 'x': 1}), {'closure': NONCE})
         for bad in (None, 5, '', NONCE.upper(), NONCE[:-1], NONCE + '0', NONCE[:-1] + 'g', NONCE + '\n', '../' + NONCE[3:], ['a'], NONCE.replace('0', ' ')):
@@ -152,6 +166,17 @@ class HelperTest(Temp):
         self.assertEqual(self.runs, [([helper.SYSTEMCTL, 'start', 'schullinux-transfer-sync.service'], self.runs[0][1])])
         self.assertLessEqual(self.runs[0][1], helper.CLOSURE_WAIT)
         self.assertEqual(sorted(p.name for p in self.dir.iterdir()), ['closure', 'closure.lock', 'closure.result'])
+
+    def test_exam_start_runs_only_the_marked_program_without_arguments_from_the_caller(self):
+        ask = lambda **extra: helper.handle(json.dumps({'action': 'abgabe-beginn', **extra}).encode())
+        self.assertEqual(ask()['code'], 'unsupported')
+        self.program.write_text('CLOSURE_PROTOCOL = 1\nEXAM_START_PROTOCOL = 1\n')
+        self.patch(helper, 'run', lambda args, timeout: self.runs.append((list(args), timeout)) or types.SimpleNamespace(returncode=0, stdout=b'{"moved": 2}\n'))
+        self.assertEqual(ask(), {'ok': True, 'executed': True, 'data': {'moved': 2}})
+        self.assertEqual(self.runs[-1][0], [str(self.program), '--pruefungsbeginn'])
+        self.assertFalse(ask(pfad='/etc')['ok'])
+        self.patch(helper, 'run', lambda args, timeout: types.SimpleNamespace(returncode=1, stdout=b''))
+        self.assertEqual(ask()['code'], 'failed')
 
     def test_only_the_exact_request_form_is_accepted(self):
         for line in (json.dumps({'action': 'abgabe-abschluss'}), json.dumps({'action': 'abgabe-abschluss', 'closure': NONCE, 'pfad': '/etc'}),

@@ -45,6 +45,8 @@ MANIFEST_VERSION = 1
 # nennt davon nur den SHA-256 (Hex über die ASCII-Bytes der 32 Hexzeichen), nie die Kennung selbst. Der Agent erkennt diese Version
 # an der Zeile CLOSURE_PROTOCOL.
 CLOSURE_PROTOCOL = 1
+# Prüfungsbeginn (C17-026): --pruefungsbeginn sichert vorhandene Abgaben weg. Der Root-Helfer erkennt diese Version an der Zeile.
+EXAM_START_PROTOCOL = 1
 CLOSURE_FILE, CLOSURE_RESULT = "closure", "closure.result"
 CLOSURE_RE = re.compile(r"[0-9a-f]{32}")
 CLOSURE_OWNER = 0  # Eigentümer von Verzeichnis und Datei (root)
@@ -921,14 +923,77 @@ def run_sync():
     return ok
 
 
+def exam_start(home, handin, backups):
+    """Vor einer Prüfung vorhandene Abgaben aus ~/Abgabe und dem Austauschordner in eine neue Sicherung verschieben, damit sie nicht in
+    deren Archiv landen. Nur Umbenennen über Verzeichnis-Handles (kein Kopieren, keinem Link folgen, nichts löschen). Gibt die Anzahl
+    der verschobenen Einträge zurück; wiederherstellbar mit "schulprofil zurueckholen". Punktdateien bleiben, sie werden nie eingesammelt."""
+    opened, sources = [], []
+    try:
+        for name, path in (("home", home + "/Abgabe"), ("austausch", handin)):
+            try:
+                fd = directory(path)
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                if name != "home" or error.errno not in (errno.ELOOP, errno.ENOTDIR):
+                    raise
+                warn("~/Abgabe ist kein Verzeichnis; daraus wird nichts gesichert")
+                continue
+            opened.append(fd)
+            if name == "austausch":
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(MANIFEST, dir_fd=fd)  # beschreibt sonst die weggesicherten Dateien
+            entries = sorted(n for n in os.listdir(fd) if not n.startswith("."))
+            if entries:
+                sources.append((name, fd, entries))
+        if not sources:
+            return 0
+        for path in (os.path.dirname(backups), backups):
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(path, 0o700)
+        root = directory(backups)
+        opened.append(root)
+        # Erst alles prüfen, dann verschieben: kein halber Stand bei getrennten Dateisystemen.
+        if any(os.fstat(fd).st_dev != os.fstat(root).st_dev for _, fd, _ in sources):
+            raise OSError(errno.EXDEV, "Abgaben liegen auf einem anderen Dateisystem als die Sicherung")
+        alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        folder = time.strftime("%Y%m%dT%H%M%SZ-", time.gmtime(time.time())) + "".join(secrets.choice(alphabet) for _ in range(6))
+        os.mkdir(folder, 0o700, dir_fd=root)
+        target = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root)
+        opened.append(target)
+        with os.fdopen(os.open("gesehen", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=target), "w") as seen:
+            seen.write(f"{int(time.time())}\n")
+        moved = 0
+        for name, fd, entries in sources:
+            os.mkdir(name, 0o700, dir_fd=target)
+            sub = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=target)
+            opened.append(sub)
+            for entry in entries:
+                with contextlib.suppress(FileNotFoundError):  # der Schüler hat die Datei gerade selbst entfernt
+                    os.rename(entry, entry, src_dir_fd=fd, dst_dir_fd=sub)
+                    moved += 1
+        return moved
+    finally:
+        for fd in opened:
+            os.close(fd)
+
+
 def main(argv):
-    if argv and not (len(argv) == 2 and argv[0] == "--zurueckholen" and BACKUP_NAME.fullmatch(argv[1])):
-        warn("Aufruf: schullinux-transfer-sync [--zurueckholen ORDNER]")
+    begin = argv == ["--pruefungsbeginn"]
+    if argv and not (begin or (len(argv) == 2 and argv[0] == "--zurueckholen" and BACKUP_NAME.fullmatch(argv[1]))):
+        warn("Aufruf: schullinux-transfer-sync [--zurueckholen ORDNER | --pruefungsbeginn]")
         return 2
     # Nur root darf die Sperre erreichen; sonst könnte ein Konto sie dauerhaft halten.
     os.makedirs(LOCK_DIR, mode=0o700, exist_ok=True)
     with open(LOCK_DIR + "/lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if begin:
+            try:
+                print(json.dumps({"moved": exam_start(HOME, ABGABE, BACKUPS)}))
+                return 0
+            except OSError as error:
+                warn(f"Alte Abgaben nicht gesichert: {error}")
+                return 1
         if argv:
             try:
                 return 0 if restore(f"{BACKUPS}/{argv[1]}", argv[1], ABGABE, pwd.getpwnam("slmc-transfer")) else 1

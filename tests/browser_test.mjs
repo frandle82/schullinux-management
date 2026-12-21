@@ -112,7 +112,10 @@ try {
   const card=(late)=>examCard({id:'a',title:'T',username:'admin',status:'running',started_at:0,ends_at:Math.floor(nowSec())-late,device_ids:[],results:{start:{auto_end:{collect:true,lock:true}}}});
   const announced=card(-600).textContent.includes('Endet automatisch nach Ablauf (einsammeln und sperren).');
   const c=card(200);document.body.append(c);const real=loadExams;let loads=0;loadExams=()=>{loads++};tick();tick();loadExams=real;
-  const failed=loads===1&&c.textContent.includes('von Hand beenden');c.remove();return {fields,announced,failed,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
+  const failed=loads===1&&c.textContent.includes('von Hand beenden');c.remove();
+  const start=results=>examCard({id:'s',title:'T',username:'admin',status:'running',started_at:0,ends_at:Math.floor(nowSec())+600,device_ids:[1],results:{start:{submission_results:results}}}).textContent;
+  const uncleared=start([{id:1,ok:false}]).includes('Alte Abgaben nicht weggesichert'),cleared=!start([{id:1,ok:true,moved:2}]).includes('Alte Abgaben');
+  return {fields,announced,failed,uncleared,cleared,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
  const ev=exam.result?.result?.value;if(!ev||Object.values(ev).some(v=>v!==true))throw Error("Prüfungsende-Anzeige fehlgeschlagen: "+JSON.stringify(ev??exam));
  const net=await evaluate(`(async()=>{const q=s=>document.querySelector(s),pause=ms=>new Promise(r=>setTimeout(r,ms));q('[data-view=internet]').click();await pause(400);
   q('#internet-domains').value='https://Wikipedia.org/wiki';q('#internet-form').requestSubmit();await pause(500);const saved=q('#internet-domains').value==='wikipedia.org';

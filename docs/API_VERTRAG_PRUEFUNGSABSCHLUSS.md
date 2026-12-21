@@ -8,6 +8,9 @@ Der Client schreibt im abholbaren Abgabeverzeichnis `.manifest.json`:
 `reset_at` nennt den letzten Profilreset, der Abgaben weggesichert hat (0: keiner). Liegt er seit Prüfungsbeginn (verglichen werden `written_at - reset_at` auf der Client-Uhr mit `jetzt - started_at` auf der Server-Uhr), ist das Gerät höchstens `unvollstaendig`. Fehlt das Feld (älterer Abgleich oder Profilreset), ist es höchstens `unverifiziert`.
 Punktdateien sind keine Abgaben und werden nicht eingesammelt.
 
+## Prüfungsstart: alte Abgaben wegsichern
+Vor Verteilung und Nachricht erhält jedes Gerät mit Fähigkeit `exam-start/1` den Auftrag `abgabe-beginn` (ohne Parameter; Ergebnis `{moved}`). Der Server wartet bis 30 s und verwirft nicht zugestellte Aufträge. `exam.results.start.submission_results[]`: `{id, ok, moved}` oder `{id, ok:false, error}`. Ohne Agentenbetrieb fehlt das Feld.
+
 ## Prüfungsende (`POST /api/exams/<id>/end`, automatisches Ende)
 Reihenfolge: Nachricht, Sperre (falls `lock`), dann Einsammeln (falls `collect`). Die Sperre läuft auch bei Fehlern.
 Für alle Geräte gemeinsam (eine Gesamtfrist ab Beginn des Einsammelns, Abfrage rundenweise parallel) wartet der Server bis zu 90 s (`MANIFEST_WAIT`) auf ein Manifest mit `written_at >= min(Ende, ends_at) - 5 s` und `complete=true`.

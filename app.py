@@ -110,6 +110,28 @@ def exam_agent_jobs(username,batch,pairs):
    try:out[did]=agent_server.create_job(c,username,batch,did,"abgabe-abschluss",params)
    except agent_server.JobRefused:pass
  agent_server.notify(list(out));return out
+def exam_begin_devices(username,ids,wait=30):
+ """Vor einer Prüfung alte Abgaben auf den Geräten wegsichern (C17-026). None ohne Agentenbetrieb; sonst je Gerät {id, ok, moved|error}."""
+ if not agent_server.config():return None
+ jobs={}
+ with con() as c:
+  if agent_server.control_mode(c)=="legacy":return None
+  able=set(agent_server.reachable(c,"exam-start/1"));c.execute("BEGIN IMMEDIATE");agent_server.sweep(c);batch=uuid.uuid4().hex
+  for did in ids:
+   if did not in able:continue
+   try:jobs[did]=agent_server.create_job(c,username,batch,did,"abgabe-beginn",{})
+   except agent_server.JobRefused:pass
+ agent_server.notify(list(jobs))
+ with con() as c:
+  done=exams_close._agent_results(c,jobs,wait) if jobs else {}
+  # Nie während der Prüfung nachholen: noch nicht zugestellte Aufträge verwerfen, sonst verschöben sie dann neue Abgaben.
+  for job in jobs.values():c.execute("UPDATE agent_jobs SET status='cancelled',error_code='cancelled',error='Prüfung hat bereits begonnen',finished_at=? WHERE id=? AND status='pending'",(int(time.time()),job))
+ out=[]
+ for did in ids:
+  status,data=done.get(jobs.get(did),(None,{}))
+  if status=="success":out.append({"id":did,"ok":True,"moved":data.get("moved",0)})
+  else:out.append({"id":did,"ok":False,"error":"Gerät nicht verbunden oder Client veraltet" if did not in jobs else "Wegsichern nicht bestätigt"})
+ return out
 def con():
  c=sqlite3.connect(DB,timeout=15,factory=Connection); c.row_factory=sqlite3.Row; c.execute("PRAGMA foreign_keys=ON")
  if SYNCHRONOUS!="FULL":c.execute("PRAGMA synchronous="+SYNCHRONOUS)
@@ -2265,15 +2287,17 @@ def api(env,start):
    if busy&set(ids):raise ValueError("Mindestens ein Gerät ist bereits in einer laufenden Prüfung")
    EXAM_STARTING.update(ids)
   try:
+   submission_results=exam_begin_devices(u["username"],ids)  # vor Verteilung und Nachricht (C17-026)
    file_results=distribute_files(devices,files) if files else []
    text=f"Die Prüfung „{title}“ beginnt. Dauer: {minutes} Minuten."
    message_results=device_action(u,devices,"nachricht",{"text":text})
    exam=uuid.uuid4().hex;started=int(time.time());results={"start":{"files":[f.name.split("-",1)[1] for f in files],"file_results":file_results,"message_results":message_results}}
+   if submission_results is not None:results["start"]["submission_results"]=submission_results
    if auto_end:results["start"]["auto_end"]=auto_end
    with con() as c:c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices,results) VALUES(?,?,?,?,?,?,?,?)",(exam,title,u["username"],"running",started,started+minutes*60,json.dumps(ids),json.dumps(results)))
   finally:
    with EXAM_LOCK:EXAM_STARTING.difference_update(ids)
-  audit(u,"pruefung_start",ids,{"exam":exam,"title":title,"minutes":minutes,"files":len(files),"file_errors":sum(1 for x in file_results if not x["ok"]),"message_errors":sum(1 for x in message_results if x["ok"] is False)})
+  audit(u,"pruefung_start",ids,{"exam":exam,"title":title,"minutes":minutes,"files":len(files),"file_errors":sum(1 for x in file_results if not x["ok"]),"submissions_not_cleared":sum(1 for x in submission_results or [] if not x["ok"]),"message_errors":sum(1 for x in message_results if x["ok"] is False)})
   with con() as c:row=c.execute("SELECT * FROM exams WHERE id=?",(exam,)).fetchone()
   return respond(start,"201 Created",{"now":int(time.time()),"exam":exam_row(row,True)})
  m=re.fullmatch(r"/api/exams/([0-9a-f]{32})/end",path)

@@ -6,6 +6,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parent))
 from apiharness import ApiCase, app
 import exams_close, transfers
+REAL_AGENT_RESULTS = exams_close._agent_results  # ClosureCase ersetzt sie
 
 
 def sha(b):
@@ -436,6 +437,34 @@ class ClosureRoutesTest(ClosureCase):
             c.execute("INSERT INTO exam_closures(id,exam_id,attempt,state,created_at) VALUES('o9','0000000000000000000000000000ee09',1,'collecting',1)")
         self.assertEqual(self.call('/api/exams/0000000000000000000000000000ee09/archive-confirm', 'POST', {}, head)[0], '409 Conflict')
 
+
+class ExamStartClearingTest(ClosureCase):
+    """C17-026: alte Abgaben vor der Prüfung wegsichern lassen."""
+    def begin(self, wait=0, results=None):
+        patches = [patch.object(app.agent_server, 'config', lambda: {'engine': 'async'}), patch.object(app.agent_server, 'control_mode', lambda c: 'agent-first'),
+                   patch.object(app.agent_server, 'reachable', lambda c, cap: {7001} if cap == 'exam-start/1' else set()),
+                   patch.object(app.agent_server, 'notify', lambda ids: None)]
+        fake = (lambda c, jobs, w: {jobs[d]: results for d in jobs}) if results else REAL_AGENT_RESULTS
+        patches.append(patch.object(exams_close, '_agent_results', fake))
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        return app.exam_begin_devices('admin', [7001, 7002], wait=wait)
+
+    def test_reports_per_device(self):
+        out = self.begin(results=('success', {'moved': 2}))
+        self.assertEqual(out[0], {'id': 7001, 'ok': True, 'moved': 2})
+        self.assertEqual((out[1]['id'], out[1]['ok']), (7002, False))
+
+    def test_an_order_not_delivered_in_time_is_cancelled(self):
+        out = self.begin()
+        self.assertFalse(out[0]['ok'])
+        with app.con() as c:
+            self.assertEqual([r[0] for r in c.execute("SELECT status FROM agent_jobs WHERE action='abgabe-beginn' AND device_id=7001")][-1], 'cancelled')
+
+    def test_without_agent_operation_nothing_happens(self):
+        with patch.object(app.agent_server, 'config', lambda: None):
+            self.assertIsNone(app.exam_begin_devices('admin', [7001]))
 
 if __name__ == '__main__':
     unittest.main()
