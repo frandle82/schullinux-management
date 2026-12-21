@@ -513,8 +513,20 @@ Stand bis `8cc9592` (Agent 0.9.5, Server, Dashboard). Gerät 3, Root-Agent und R
 | Fall | Ergebnis |
 | --- | --- |
 | Aufseher und Kindprozess bei Bildschirmsperre beendet (zweimal) | BESTANDEN, Sperre nach 17 s und 14 s wieder aktiv; Einheit läuft als Benutzer 1001, `BindsTo=session-1.scope` |
-| Warnung an die Lehrkraft (Gerätekarte, Meldung, Protokoll) | NICHT AUSGEFÜHRT am Testserver; nur automatisierte Tests und Browsertest |
-| Abmelden beendet den neu gestarteten Agenten | NICHT AUSGEFÜHRT |
+| Warnung an die Lehrkraft (Gerätekarte, Meldung, Protokoll) | siehe Nachprüfung unten |
+| Abmelden beendet den neu gestarteten Agenten | siehe Nachprüfung unten |
+
+**Nachprüfung nach Einspielen (Server, Dashboard und Agent 0.9.5 auf Gerät 3 und 4; Chrome ohne Fenster gegen den Testserver):**
+
+| Fall | Ergebnis |
+| --- | --- |
+| Hinweis auf der Gerätekarte, 1280 und 390 Pixel Breite | BESTANDEN, ohne Überlauf; verschwindet nach dem Entsperren |
+| Einmalige Meldung in der Statuszeile | NICHT BESTANDEN (sofort von der Gerätezahl überschrieben); korrigiert, danach BESTANDEN |
+| Protokolleintrag `sperre_unterbrochen` | BESTANDEN |
+| Zeit bis zur Warnung | 18 s und 45 s; Wiederherstellung selbst nach 14 s. Ursache der 45 s: Meldung vor der lokalen Prüfung zusammengestellt |
+| Abmelden durch die Lehrkraft mit neu gestartetem Agenten | BESTANDEN, Einheit endet, keine Restprozesse; nach Neuanmeldung genau Aufseher und Kindprozess |
+
+Die verspätete Meldung und die nur zufällige Warnung nach einem einzelnen Eingriff ins Fenster sind im Code behoben (bis `f634f91`, Agent 0.9.6, automatisierte Tests); Rollout und Messung am Gerät stehen aus.
 
 ## Nachtrag 21.12.2026: Nachprüfung C17-019 und C17-020
 
