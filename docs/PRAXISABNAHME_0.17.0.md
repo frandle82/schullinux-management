@@ -429,6 +429,23 @@ Nicht geprüft: Tastaturbedienung und Screenreader, Dunkelmodus, lange Listen, F
 
 Aufräumen: QA-Konto, Wegwerfpaket 0.9.3 (Ordner und Datenbankzeile) und Hilfsdateien entfernt. Endzustand: Server 0.17.0 mit Korrekturen, Gerät 3 und 4 Agent 0.9.2 (Gerät 3: 18, Gerät 4: 17 Fähigkeiten, ohne `exam-close/1`), Session-Agenten laufen als `qa-sess-*`-Dienste.
 
+## Nachtrag 21.12.2026: Praxisnachweis C17-009 und C17-010
+
+Testserver 10.1.1.26, Geräte 3 und 4, Stand `6490200`. Eingespielt als Patch gegen den vorhandenen Serverstand (`app.py`, `exams_close.py`, `static/index.html`, `static/exam.js`, `static/extras.js`, `deployment/server/transfer-key.sh`; Sicherung `/var/backups/c17-009-fix-20261221`). Bedienung mit Chrome (headless) vom Mac über HTTPS 8443. Fehlerfall: Besitzer der SFTP-Schlüsseldatei auf root gesetzt (vorhanden, für den Dienst nicht lesbar), danach wiederhergestellt.
+
+| Prüfschritt | Ergebnis |
+|---|---|
+| Ausgangslage: Verbindungsstatus, Dialog „Prüfung beenden“, `transfer-key.sh` | bereit, keine Warnung |
+| Schlüssel gesperrt: Verbindungsstatus und Dialog | `ready=false`, Warnhinweis sichtbar |
+| Schlüssel gesperrt: `transfer-key.sh` | Warnung „Für den Dienstnutzer fehlend oder nicht lesbar: identity_file“ |
+| Schlüssel gesperrt: Prüfung mit Einsammeln beenden | Meldung „kein Archiv angelegt“ im Dialog, Prüfung `running`, Zahl der ZIP-Dateien unverändert (9), beide Geräte `fehler` mit Ursache |
+| Rechte wiederhergestellt, erneut beenden | Prüfung `ended`, ein neues Archiv (10), Durchlauf 2: Gerät 3 `ok`, Gerät 4 `unverifiziert` (Client ohne `exam-close/1`, erwartet) |
+| Browserfehler | keine Ausnahmen |
+
+Beobachtungen:
+- Der Serverstand wich vor dem Einspielen vom Repository ab: `VERSION="0.17.0"` und `UPLOAD_CHUNK_WAIT=2` (Repository: 8). Die zweite Abweichung stammt aus der C17-006-Untersuchung und steht in keinem Commit. Beide wurden belassen; vor der Freigabe ist zu entscheiden, welcher Wert gilt.
+- Die Seitenleiste zeigt „Management Center 0.15.0“.
+
 ### Gesamtbewertung
 
 **Urteil (Stand 20.12.2026): BLOCKIERT.** Es ist kein P0 und kein P1 mehr offen, und keine Pflichtprüfung ist fehlgeschlagen. Die Freigabe wird trotzdem nicht erteilt, weil mehrere sicherheitsrelevante Pflichtprüfungen noch nicht oder nur teilweise ausgeführt sind und die Korrekturen noch nicht im Hauptzweig und nicht mit dem Release-Schlüssel signiert vorliegen. „Nicht ausgeführt“ zählt nicht als bestanden. Das Urteil wechselt auf **FREIGABEFÄHIG MIT AUFLAGEN**, sobald die Bedingungen unten erfüllt sind; ein Befund P2 oder höher bleibt dann nicht offen.
@@ -462,8 +479,8 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-006 | war P1, jetzt P3 | HTTPS-Chunk-Upload ohne Antwort | Ursache Messaufbau (langsames Netz); Auflage: Zeitlimit der Oberfläche bei langsamen Strecken |
 | C17-007 | war P1 | Zustellzeit/Fähigkeitsmeldung nach Agentenstart (107 s) | **behoben**, Commits `9b37b52`, `b05446b`, Agent 0.9.1; Praxis: Fähigkeiten nach 7 s (eine Messung), Konsistenz von `delivered_at` bestanden |
 | C17-008 | P2 | Eingabesperre scheitert bei aktivem Bildschirmschoner | **behoben**, Commit `1c4336e`, Agent 0.9.1; Praxis auf beiden Geräten bestanden; nicht geprüft: Sperr-/Anmeldebildschirm, echte Tasten |
-| C17-009 | P3 | Leeres Archiv und Prüfung `ended`, wenn alle Geräte scheitern | behoben, durch Tests belegt; Praxisnachweis offen |
-| C17-010 | P3 | Installer behält unlesbare `transfer.json` ohne Prüfung | behoben, durch Tests belegt; Praxisnachweis offen |
+| C17-009 | P3 | Leeres Archiv und Prüfung `ended`, wenn alle Geräte scheitern | behoben, praktisch nachgewiesen (21.12.2026) |
+| C17-010 | P3 | Installer behält unlesbare `transfer.json` ohne Prüfung | behoben, praktisch nachgewiesen (21.12.2026) |
 | C17-011 | P2 | Agent nimmt nach nach der Übergabe gescheitertem Update keine Aufträge an | **behoben**, Commit `f52c727`, Agent 0.9.1; Praxis mit Handpatch bestanden, im Rollout 0.9.1 nicht erneut ausgelöst |
 | C17-012 | P3 | Rückstufung nur einstufig | offen |
 | C17-013 | P3 | Fähigkeiten `/`-Block nach Serverwechsel bis zu 1 h | offen |
@@ -483,4 +500,4 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 
 **Auflagen nach der Freigabe (P3, nicht blockierend):** C17-009 bis C17-018 und die genannten Kleinbefunde, davon zuerst C17-015 (Hinweis an Clients, 409 `state` zu wiederholen).
 
-**Korrekturaufträge an Claude (Entwicklung):** (1) C17-014 erledigt, (2) C17-009 und C17-010 erledigt (bis `6490200`, Server, Installer und Dashboard; Praxisnachweis offen), (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
+**Korrekturaufträge an Claude (Entwicklung):** (1) C17-014 erledigt, (2) C17-009 und C17-010 erledigt (bis `6490200`, Server, Installer und Dashboard; praktisch nachgewiesen), (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
