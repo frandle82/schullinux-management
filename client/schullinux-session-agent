@@ -984,6 +984,9 @@ def load_apps(path=APPS_FILE):
     return apps
 
 
+TAMPER_REPORT = 10  # Sekunden
+
+
 class Classroom:
     """Sperrfenster, Eingabesperre, Nachricht, Programmstart, Webseite. Alles läuft im Hauptthread (run);
     ui ist die GTK-Schicht (ClassroomUI), busy meldet eine laufende Fernsteuerung."""
@@ -997,6 +1000,7 @@ class Classroom:
         self.lock_until = self.input_until = self.grab_kind = None
         self.messages, self.children = {}, []  # Auftrag -> (Handle, Frist)
         self.broken = frozenset()  # Sperren, deren Fenster beim letzten Takt verändert waren
+        self.tampered_until = 0.0
         self.events, self.events_lock = collections.deque(maxlen=32), threading.Lock()
         self.seen = self.emergency_state()  # eine schon vorhandene Datei löst nichts aus
         self.operations = {"lock": self.start_lock, "unlock": self.stop_lock_op, "input-lock": self.start_input,
@@ -1024,7 +1028,9 @@ class Classroom:
         return able + ["user-info"]
 
     def report(self):
-        return {"user": current_user(), "graphical": True,
+        # Ein Eingriff bleibt länger gemeldet, als der Agent zwischen zwei Abfragen braucht; sonst ginge die Warnung verloren.
+        tampered = {"tampered": True} if self.clock() < self.tampered_until else {}
+        return {**tampered, "user": current_user(), "graphical": True,
                 "screen_lock": self.lock_until is not None and "lock" not in self.broken,
                 "input_lock": self.input_until is not None and "input" not in self.broken, "apps": self.available()}
 
@@ -1230,6 +1236,8 @@ class Classroom:
                 if now >= deadline:
                     self.close_message(job)
             self.broken = frozenset(self.ui.repair())
+            if self.broken:
+                self.tampered_until = now + TAMPER_REPORT
             if self.grab_kind in self.broken:  # Mit dem Fenster hat der X-Server auch den Grab gelöst.
                 self.ui.ungrab()
                 self.grab_kind = None

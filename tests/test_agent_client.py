@@ -45,7 +45,7 @@ class AgentCase(unittest.TestCase):
         self.helper_socket = self.dir / 'helper.sock'
         for patcher in (patch.object(agent, 'HELPER', str(self.helper_socket)), patch.object(agent, 'LINK', None),
                         patch.object(agent, 'INTERNET_CONF', self.dir / 'nicht-da'), patch.object(agent, 'SEEN', agent.collections.OrderedDict()),
-                        patch.object(agent, 'WAITING', {}), patch.object(agent, 'HELD', {}),
+                        patch.object(agent, 'WAITING', {}), patch.object(agent, 'HELD', {}), patch.object(agent, 'SENT', {'interrupted': False}),
                         patch.object(agent, 'STATE', self.dir), patch.object(agent, 'EMERGENCY', self.dir / 'unlock'), patch.dict(os.environ, {'SCHULLINUX_NO_CHANNEL': '1'})):
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -71,7 +71,7 @@ class AgentCase(unittest.TestCase):
 
 class VersionAndCapabilityTest(AgentCase):
     def test_version_and_protocol(self):
-        self.assertEqual((agent.VERSION, agent.PROTOCOL), ('0.9.5', 1))
+        self.assertEqual((agent.VERSION, agent.PROTOCOL), ('0.9.6', 1))
 
     def test_the_agent_needs_no_veyon(self):
         self.assertNotIn('veyon', (ROOT / 'client/schullinux-agent').read_text().lower())
@@ -448,13 +448,34 @@ class HeldLockTest(AgentCase):
     def test_the_wait_between_heartbeats_checks_locally(self):
         link = self.locked()
         link.sync = MagicMock(return_value=[])
-        agent.HELD['screen-lock']['interrupted'] = 1  # schon gemeldet: die Pause läuft ganz
+        agent.HELD['screen-lock']['interrupted'] = 1
+        agent.SENT['interrupted'] = True  # schon gemeldet: die Pause läuft ganz
         clock = [0.0]
         with patch.object(agent.time, 'monotonic', lambda: clock[0]), patch.object(agent, 'CHANNEL', None), \
                 patch.object(agent.time, 'sleep', lambda s: clock.__setitem__(0, clock[0] + s)):
             agent.idle(25)
         self.assertGreaterEqual(link.sync.call_count, 7)
         self.assertEqual(clock[0], 25)
+
+    def test_an_interruption_noticed_after_the_last_report_ends_the_next_wait(self):
+        link = self.locked()
+        link.report['screen_lock'] = True
+        link.sync = MagicMock(return_value=[])
+        agent.HELD['screen-lock']['interrupted'] = 1  # nach dem Zusammenstellen der letzten Meldung bemerkt
+        clock = [0.0]
+        with patch.object(agent.time, 'monotonic', lambda: clock[0]), patch.object(agent, 'CHANNEL', None), \
+                patch.object(agent.time, 'sleep', lambda s: clock.__setitem__(0, clock[0] + s)):
+            agent.idle(25)
+        self.assertEqual(clock[0], agent.HELD_CHECK)
+
+    def test_a_tampered_but_restored_window_is_reported_as_interrupted(self):
+        link = self.locked()
+        link.report.update(screen_lock=True, tampered=True)
+        agent.restore_held()
+        report = agent.status_report()
+        self.assertEqual((report['lock_interrupted'], 'tampered' in report, link.requests), (True, False, []))
+        self.assertEqual(agent.parse_report({'report': {'tampered': True}})['tampered'], True)
+        self.assertNotIn('tampered', agent.parse_report({'report': {'tampered': 'ja'}}))
 
     def test_a_new_interruption_ends_the_wait_so_it_is_reported_at_once(self):
         link = self.locked()

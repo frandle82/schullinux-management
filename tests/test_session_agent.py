@@ -1488,6 +1488,16 @@ class TamperedLockTest(ClassroomCase):
         self.assertTrue(self.classroom.report()['screen_lock'])
         self.assertEqual(self.ui.log, [('ungrab',), ('grab', 'lock')])
 
+    def test_tampering_stays_reported_long_enough_for_the_agent_to_see_it(self):
+        self.op('lock', text='', seconds=600)
+        self.assertNotIn('tampered', self.classroom.report())
+        self.ui.tampered = {'lock'}
+        self.tick(1)
+        self.tick(session.TAMPER_REPORT - 1)
+        self.assertEqual((self.classroom.report()['tampered'], self.classroom.report()['screen_lock']), (True, True))
+        self.tick(2)
+        self.assertNotIn('tampered', self.classroom.report())
+
     def test_a_tampered_input_lock_is_grabbed_again(self):
         self.op('input-lock', seconds=60)
         self.ui.log.clear()
