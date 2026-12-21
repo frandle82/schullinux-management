@@ -482,6 +482,17 @@ Server 0.17.0 mit Stand `6490200`, Geräte 3 und 4 mit Agent 0.9.2. Der Sitzungs
 - **C17-020 (P2):** Nachgeholtes automatisches Ende läuft vor der Wiederverbindung der Agenten. Korrekturauftrag: nach dem Serverstart auf die Agentenkanäle der Prüfungsgeräte warten (begrenzt) oder Nachricht und Sperre nachholen; Test dafür.
 - **C17-021 (P3):** Die Prüfungskarte zeigt „Beim Start nicht erreicht“ für Geräte, deren Auftrag nur noch nicht bestätigt war (`ok: null`), obwohl die Nachricht ankam (`static/exam.js`, `failedNames`).
 
+## Nachtrag 21.12.2026: Eingriff in das Sperrfenster (C17-022)
+
+Gerät 3, Agent 0.9.3, Bildschirmsperre vom Server. Ein Programm mit Schülerrechten (`libX11`, aus der Sitzung des Schülerkontos gestartet) hat nur das Sperrfenster verändert, kein Prozess wurde beendet.
+
+| Eingriff | Ergebnis |
+| --- | --- |
+| `XUnmapWindow` | NICHT BESTANDEN. Bildschirm nach 1, 5 und 30 s frei, Tastatur frei, Agentenprozess unverändert, Statusbericht meldet weiter `screen_lock: true` |
+| `XDestroyWindow` | BESTANDEN. Der Kindprozess endet, wird neu gestartet, nach 5 s Sperre und Tastaturbindung wieder aktiv |
+
+- **C17-022 (P2, Sicherheit):** `refresh()` in `client/schullinux-session-agent` legt nur fehlende Fenster an und hebt vorhandene an; ob sie noch sichtbar sind und die Eingabe binden, wird nicht geprüft. Die Lehrkraft sieht „gesperrt“, obwohl das Gerät frei ist. Die Wiederherstellung aus C17-019 greift nicht. Wie bei C17-019 ist ein vorher gestarteter, zeitverzögerter Befehl nötig; dieser Weg wurde nicht mit echter Schülereingabe nachgestellt. Korrekturauftrag: Sichtbarkeit, Lage und Eingabebindung laufend prüfen, Sperre wiederherstellen, tatsächlichen Zustand melden. Verschieben, Überdecken und Transparenz sind nicht geprüft. Die Einstufung P2 ist ein Vorschlag des Prüfers.
+
 ## Nachtrag 21.12.2026: Nachprüfung C17-019 und C17-020
 
 Stand `406564d`. Server: `app.py` als Patch eingespielt (Sicherung `/var/backups/c17-019-fix-20261221`). Agent 0.9.3 (Entwicklungsschlüssel) über den Server an Gerät 3 und 4 verteilt, beide `success`, Fähigkeiten vollständig nach 15 s.
@@ -546,6 +557,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-019 | P2 | Beenden des Sitzungsagenten hebt die Bildschirmsperre auf | Sperre wird wiederhergestellt (Agent 0.9.3), praktisch nachgewiesen; Meldung an die Lehrkraft offen (Restpunkt, Auflage) |
 | C17-020 | P2 | Nachgeholtes automatisches Ende ohne Nachricht und Sperre (Agenten noch nicht verbunden) | behoben, praktisch nachgewiesen |
 | C17-021 | P3 | Falsche Warnung „Beim Start nicht erreicht“ | offen |
+| C17-022 | P2 | Ausgeblendetes Sperrfenster bleibt weg, Server meldet weiter gesperrt | offen |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
