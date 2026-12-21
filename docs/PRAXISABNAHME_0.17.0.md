@@ -643,6 +643,20 @@ Grenzen: Sicherungen ohne Profilreset werden nicht automatisch gelöscht. Ein er
 
 **C17-028 (P3):** Im Agentenbetrieb zeigt die Prüfungskarte dauerhaft „Beim Start nicht erreicht“, obwohl die Nachricht ankam. Beim Start stehen die Aufträge auf `pending`, die Karte wertet das als Fehlschlag und liest das Ergebnis nicht nach. Nachgewiesen an „QA C26 Zweite“: beide Aufträge `success`. Stammt nicht aus der C17-026-Korrektur. Die Fehlwarnung kann dazu führen, dass Lehrkräfte auch die echte Warnung zu alten Abgaben übersehen.
 
+## Nachtrag 21.12.2026: Nachprüfung C17-028
+
+Stand `842f36b`, auf dem Testserver eingespielt (`app.py`, `static/exam.js`; Sicherung `/var/backups/c17-028-20261221`). Offene Aufträge wurden durch Anhalten des Agentendienstes auf Gerät 4 erzeugt. Karte in Headless Chrome ohne Neuladen beobachtet.
+
+| Fall | Ergebnis |
+| --- | --- |
+| Erreichtes Gerät 3 | bestanden: keine Warnung |
+| Agent auf Gerät 4 angehalten | bestanden: „Rückmeldung zur Startnachricht steht noch aus“, nach Ablauf des Auftrags „Beim Start nicht erreicht“ |
+| Agent kommt vor Ablauf zurück | bestanden: Hinweiszeile verschwindet ohne Warnung |
+| Nachladen | bestanden: Fokus auf der Schaltfläche bleibt, Karte wird nicht neu aufgebaut |
+| „Hinweis senden“ an beide Geräte | bestanden: „Hinweis an 2 von 2 Geräten übergeben“ |
+| Ältere Prüfung „QA C26 Zweite“ (zuvor falsche Warnung) | bestanden: Ergebnisse auf erreicht nachgelesen |
+| 1280×900 und 390×844 | kein horizontales Scrollen, keine Skriptfehler |
+
 ## Nachtrag 21.12.2026: Nachprüfung C17-019 und C17-020
 
 Stand `406564d`. Server: `app.py` als Patch eingespielt (Sicherung `/var/backups/c17-019-fix-20261221`). Agent 0.9.3 (Entwicklungsschlüssel) über den Server an Gerät 3 und 4 verteilt, beide `success`, Fähigkeiten vollständig nach 15 s.
@@ -713,7 +727,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-025 | P3 | Gerätezustand des Abschlusses nach Serverneustart bleibt `fetched` | offen |
 | C17-026 | P2 | Abgaben der vorigen Prüfung landen ohne Neustart im Archiv der nächsten | behoben (`9245dc3`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
 | C17-027 | P3 | Verteilte Dateien mit Kennung im Namen, ohne Umlaute, Doppel bei erneuter Verteilung | offen |
-| C17-028 | P3 | Prüfungskarte meldet im Agentenbetrieb erreichte Geräte als „nicht erreicht“ | behoben im Code (`842f36b`), praktisch noch nicht nachgeprüft |
+| C17-028 | P3 | Prüfungskarte meldet im Agentenbetrieb erreichte Geräte als „nicht erreicht“ | behoben (`842f36b`), auf dem Testserver praktisch nachgewiesen |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
@@ -725,4 +739,4 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 
 **Auflagen nach der Freigabe (P3, nicht blockierend):** C17-009 bis C17-018 und die genannten Kleinbefunde, davon zuerst C17-015 (Hinweis an Clients, 409 `state` zu wiederholen).
 
-**Korrekturaufträge an Claude (Entwicklung):** (0) C17-024 erledigt, (1) C17-014 erledigt, (2) C17-009 und C17-010 erledigt (bis `6490200`, Server, Installer und Dashboard; praktisch nachgewiesen), (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten, (5) C17-019 und C17-020 im Code behoben (bis `406564d`, praktisch nachgewiesen), danach C17-021, C17-025, C17-027 und C17-028. C17-026 ist auf Gerät 3 erledigt, der Client-Rollout steht aus. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
+**Korrekturaufträge an Claude (Entwicklung):** (0) C17-024 erledigt, (1) C17-014 erledigt, (2) C17-009 und C17-010 erledigt (bis `6490200`, Server, Installer und Dashboard; praktisch nachgewiesen), (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten, (5) C17-019 und C17-020 im Code behoben (bis `406564d`, praktisch nachgewiesen), danach C17-021, C17-025 und C17-027. C17-028 ist erledigt. C17-026 ist auf Gerät 3 erledigt, der Client-Rollout steht aus. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
