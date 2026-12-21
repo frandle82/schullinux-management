@@ -772,18 +772,33 @@ Die Archive der alten Prüfungen enthielten keine Datei der neuen. Je ein Durchl
 
 Ein erster Versuch mit `ip addr` zählt nicht: NetworkManager trug die alte Adresse binnen Sekunden wieder ein. Die wiederholte Prüfung setzte die Adresse zur Laufzeit über `nmcli device modify`; das gespeicherte Profil blieb unverändert. Testdateien, die drei dabei entstandenen Sicherungen und der Test-Admin sind entfernt; die Testprüfungen „QA34“ bis „QA37“ verbleiben auf dem Server.
 
-## Nachtrag: Lasttest abgebrochen, nicht gewertet (21.12.2026)
+## Nachtrag: Lasttest auf der Laptop-VM (21.12.2026)
 
-Der Testserver ist eine VM auf einem Laptop, auf dem auch die beiden Testgeräte laufen. Zeiten und Auslastung von dort sagen nichts über den Schulserver. **Der Lasttest (A9, Bedingung 3) gilt als nicht ausgeführt** und ist auf richtiger Serverhardware mit Lastgenerator auf einem getrennten Rechner zu wiederholen.
+**Grenze:** Server, Gerät 3 (Lastgenerator und echtes Gerät) und die anderen VMs laufen auf einem Laptop; der Server hatte 2 vCPU und 4 GB. Die Messwerte gelten nur für diesen Aufbau und sind **keine Hardwareabnahme**. A9 und Bedingung 3 bleiben auf Zielhardware mit getrenntem Lastgenerator offen. Vom Mac aus ging es nicht: Zum Server kamen über WLAN nur etwa 20 KB/s an (Gerät 3 zum Server etwa 400 MB/s).
 
-Verlauf: VM auf 2 Kerne und 4 GB; 23 simulierte und 2 echte Geräte, 3 Lehrkräfte; Lastgenerator auf Gerät 3, weil vom Mac aus über WLAN nur etwa 20 KB/s zum Server ankamen. Der 30-Minuten-Lauf wurde nicht ausgewertet: Danach war Gerät 3 nicht erreichbar, der Server nahm kein SSH an und jede Anmeldung endete mit HTTP 500. Ursache nicht untersucht.
+Aufbau: 23 simulierte Geräte (echter Agentenkanal mit mTLS, eigener SFTP-Endpunkt je Gerät) und Gerät 3, 3 Lehrkräfte; Stand `f673294` mit Version 0.17.0. Gerät 4 war aus. Ein erster 30-Minuten-Lauf wurde nicht gewertet: Danach reagierte der Server nicht mehr (Anmeldung HTTP 500, kein SSH), der Laptop-Betrieb stand still; Neustart behob es.
 
-Unabhängig von der Hardware beobachtet:
-- **C17-036:** Auf Gerät 3 lag `~/Unterricht/967fd19e…-qa-last-1.bin` statt `qa-last-1.bin`.
-- **C17-037:** Im sechsminütigen Probelauf fünf Tracebacks `sqlite3.OperationalError: database is locked` (`/api/action`, Updateplanung) und acht wegen Datenbankfehler geschlossene Agentenkanäle. Auf langsamer Hardware wahrscheinlicher, aber auf dem Zielserver nicht ausgeschlossen.
-- **Zu C17-006:** Die damals gemessenen rund 20 KiB/s entsprechen der heute gemessenen Rate der Strecke vom Mac zum Server (Gerät 3 zum Server: etwa 400 MB/s). Die langsamen Uploads lagen wahrscheinlich am Netz des Prüfrechners, nicht an der Anwendung.
+| Messgröße | Teil 1: 30 min Mischlast | Teil 2: 8 min Stoßtest | Schwelle |
+| --- | --- | --- | --- |
+| Server-CPU (Mittel / p95 / Spitze) | 8,2 % / 34 % / 49 % | 8,4 % / 34 % / 49 % | Mittel unter 70 % |
+| Arbeitsspeicher belegt (Spitze), Swap | 24 %, 0 | 25 %, 0 | unter 80 % |
+| Freier Platz (Minimum) | 47 % | 35 % | mindestens 25 % |
+| Threads / offene Dateien / RSS des Dienstes | 22–31 / 48–78 / 79–87 MB, nicht wachsend | 22–31 / 52–78 / 81–93 MB | nicht wachsend |
+| Abfragen von Übersicht, Prüfungen, Übertragungen (p95) | unter 0,05 s | – | unter 2 s |
+| `POST /api/action` (p95) | 0,9 s (Spitze 30 s) | 15,5 s | unter 2 s |
+| Sammelaktion bis zum letzten Gerät | p50 1,7 s, p95 7–36 s, Spitze 93 s | p95 4–6 s, Spitze 93 s | – |
+| HTTP 5xx | 5 (`/api/action` 3, `/api/jobs` 2) | 7 | keine unerwarteten |
+| Geräteaufträge, doppelt ausgeführt | 4476, 0 doppelt; 23 `unknown` | 997, 0 doppelt; 5 `unknown` | keine Doppelausführung |
 
-Noch zurückzunehmen, sobald der Testserver wieder erreichbar ist: 23 Geräte „LAST-*“, drei Konten „lasttest*“, Test-Admin, Testprüfungen und Uploads; Einträge in `/etc/hosts` und `known_hosts`, `/etc/ssh/ssh_config.d/qa-last.conf`, `per_address` in `agent.json`, Dienst `qamon`, `/root/qa`; auf Gerät 3 `~/qalast` und die verteilten Testdateien. Sicherung: `/var/backups/last-20261221`. `app.py` entspricht auf dem Server jetzt dem Branch.
+**Abgaben und Dateien, Teil 1:** 7 Prüfungen mit Einsammeln, je 2 MiB je simuliertem Gerät: 6 vollständig, alle Prüfsummen stimmten (23 von 23); in der 7. meldete der Server ein Gerät als `fehler` (Verbindung geschlossen), die übrigen 22 stimmten. Keine verlorene Abgabe, kein falsches `ok`. 7 Verteilungen (20 MiB an 24 Geräte): 6 vollständig (23 von 23 korrekt), eine `partial` mit 16 von 23.
+
+**Stoßtest (C17-003):** 57 Uploads zu je 40 MiB, in Runden zu je 8 gleichzeitig von 3 Lehrkräften, während Verteilungen und Aktionen liefen: alle 57 erfolgreich, 1–6 s je Upload, kein 429 bei den Abschnitten, kein Verhungern. Mit dem Stand `UPLOAD_CHUNK_WAIT = 8` des Branches. **Bestanden für diesen Aufbau.**
+
+**Nicht bestanden: keine unerwarteten 5xx.** In beiden Teilen trat `sqlite3.OperationalError: database is locked` auf (Teil 1: 6 Tracebacks, 19 getrennte Agentenkanäle; Teil 2: 10 Tracebacks, 9 getrennte Kanäle): HTTP 500 bei `/api/action` und `/api/jobs`, Aufträge wegen getrennter Kanäle `unknown`. Die Sperre gibt die Anwendung nach 15 s auf (`busy_timeout`). Was sie so lange hält, ist nicht untersucht. Naheliegend, nicht belegt: langsame `fsync`-Zeiten der virtuellen Platte unter Upload-Last. → **C17-037**, Schwere offen; zu klären auf Zielhardware (Platte, `iostat`, `PRAGMA`-Einstellung).
+
+**Unabhängig von der Hardware:** C17-036 (Dateiname mit 32-stelligem Vorsatz, auf Gerät 3 bestätigt). Zu C17-006: Die damals gemessenen rund 20 KiB/s entsprechen der Rate der Strecke vom Prüfrechner zum Server, nicht der Anwendung.
+
+Zurückgebaut (21.12.2026): simulierte Geräte, Testkonten, Testadmin, Hosteinträge, SSH-Konfiguration, `known_hosts`-Einträge, `per_address`, Testuploads, `/root/qa`, Lastgenerator auf Gerät 3. Datenbank `integrity_check` ok. Testprüfungen „LAST *“ samt Archiven bleiben auf dem Server. `app.py` auf dem Server entspricht jetzt dem Branch; Sicherung unter `/var/backups/last-20261221`.
 
 ## Nachtrag 21.12.2026: Nachprüfung C17-019 und C17-020
 
@@ -830,7 +845,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | --- | --- | --- | --- |
 | C17-001 | – | Version und Paketidentität | von der Entwicklung behoben; Update und Rückfall am echten Server bestanden (P17-UPDATE-01, P17-ROLLBACK-01) |
 | C17-002 | – | Praktische Pflichtnachweise | Gegenstand dieser Abnahme, siehe oben |
-| C17-003 | P2 | Upload-Zeitlimits bei belegten Plätzen (100/200 Clients) | in der Simulation behoben; Praxisprüfung offen |
+| C17-003 | P2 | Upload-Zeitlimits bei belegten Plätzen (100/200 Clients) | in der Simulation behoben; Stoßtest auf Laptop-VM bestanden (57 von 57 Uploads bei 8 gleichzeitigen), Zielhardware offen |
 | C17-004 | – | Versionierte Sperrdatei | behoben |
 | C17-005 | P2 | Wiederherstellungsauftrag meldete `restored` als Fehler | **behoben**, Commit `99f51e2`, Praxis (Gerät 3, Gerät 4) bestanden |
 | C17-006 | war P1, jetzt P3 | HTTPS-Chunk-Upload ohne Antwort | Ursache Messaufbau (langsames Netz); Auflage: Zeitlimit der Oberfläche bei langsamen Strecken |
@@ -864,7 +879,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-034 | P3 | Nach einem Adresswechsel zeigt der Server den Agenten rund eine Minute weiter als „verbunden“; Aufträge in dieser Zeit enden `unknown` und werden nicht wiederholt, ein Prüfungsabschluss dauert dann 3 min und wird `unvollstaendig` | offen |
 | C17-035 | P3 | Einsammeln und Verteilen nutzen die eingetragene Geräteadresse; bekommt das Gerät eine neue, scheitern sie, während Liveaktionen weiter funktionieren. Voraussetzung (feste Adresse oder Name) ist nicht dokumentiert, die Oberfläche weist nicht darauf hin | offen |
 | C17-036 | P2 | Über Hochladen verteilte Dateien heißen auf dem Gerät `<32 Zeichen>-Name` (Schülerordner `~/Unterricht`); gleiches Verhalten auf `main`, Bibliotheksverteilung nicht betroffen | offen |
-| C17-037 | offen | Unter Last `database is locked`: HTTP 500 bei Aktionen, Agentenkanäle werden getrennt (beobachtet auf der Laptop-VM; Ursache und Schwere nicht bewertet) | offen |
+| C17-037 | offen | Unter Last (25 Geräte, 3 Lehrkräfte) `database is locked`: HTTP 500 bei Aktionen und Auftragsabfragen, Agentenkanäle werden getrennt, Aufträge `unknown`; in beiden Läufen auf der Laptop-VM reproduziert, Ursache offen | offen |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
