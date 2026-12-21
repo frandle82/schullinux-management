@@ -772,6 +772,19 @@ Die Archive der alten Prüfungen enthielten keine Datei der neuen. Je ein Durchl
 
 Ein erster Versuch mit `ip addr` zählt nicht: NetworkManager trug die alte Adresse binnen Sekunden wieder ein. Die wiederholte Prüfung setzte die Adresse zur Laufzeit über `nmcli device modify`; das gespeicherte Profil blieb unverändert. Testdateien, die drei dabei entstandenen Sicherungen und der Test-Admin sind entfernt; die Testprüfungen „QA34“ bis „QA37“ verbleiben auf dem Server.
 
+## Nachtrag: Lasttest abgebrochen, nicht gewertet (21.12.2026)
+
+Der Testserver ist eine VM auf einem Laptop, auf dem auch die beiden Testgeräte laufen. Zeiten und Auslastung von dort sagen nichts über den Schulserver. **Der Lasttest (A9, Bedingung 3) gilt als nicht ausgeführt** und ist auf richtiger Serverhardware mit Lastgenerator auf einem getrennten Rechner zu wiederholen.
+
+Verlauf: VM auf 2 Kerne und 4 GB; 23 simulierte und 2 echte Geräte, 3 Lehrkräfte; Lastgenerator auf Gerät 3, weil vom Mac aus über WLAN nur etwa 20 KB/s zum Server ankamen. Der 30-Minuten-Lauf wurde nicht ausgewertet: Danach war Gerät 3 nicht erreichbar, der Server nahm kein SSH an und jede Anmeldung endete mit HTTP 500. Ursache nicht untersucht.
+
+Unabhängig von der Hardware beobachtet:
+- **C17-036:** Auf Gerät 3 lag `~/Unterricht/967fd19e…-qa-last-1.bin` statt `qa-last-1.bin`.
+- **C17-037:** Im sechsminütigen Probelauf fünf Tracebacks `sqlite3.OperationalError: database is locked` (`/api/action`, Updateplanung) und acht wegen Datenbankfehler geschlossene Agentenkanäle. Auf langsamer Hardware wahrscheinlicher, aber auf dem Zielserver nicht ausgeschlossen.
+- **Zu C17-006:** Die damals gemessenen rund 20 KiB/s entsprechen der heute gemessenen Rate der Strecke vom Mac zum Server (Gerät 3 zum Server: etwa 400 MB/s). Die langsamen Uploads lagen wahrscheinlich am Netz des Prüfrechners, nicht an der Anwendung.
+
+Noch zurückzunehmen, sobald der Testserver wieder erreichbar ist: 23 Geräte „LAST-*“, drei Konten „lasttest*“, Test-Admin, Testprüfungen und Uploads; Einträge in `/etc/hosts` und `known_hosts`, `/etc/ssh/ssh_config.d/qa-last.conf`, `per_address` in `agent.json`, Dienst `qamon`, `/root/qa`; auf Gerät 3 `~/qalast` und die verteilten Testdateien. Sicherung: `/var/backups/last-20261221`. `app.py` entspricht auf dem Server jetzt dem Branch.
+
 ## Nachtrag 21.12.2026: Nachprüfung C17-019 und C17-020
 
 Stand `406564d`. Server: `app.py` als Patch eingespielt (Sicherung `/var/backups/c17-019-fix-20261221`). Agent 0.9.3 (Entwicklungsschlüssel) über den Server an Gerät 3 und 4 verteilt, beide `success`, Fähigkeiten vollständig nach 15 s.
@@ -850,6 +863,8 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-033 | P2 | Erneutes Einsammeln nach einer späteren Prüfung ordnet deren Abgaben der älteren zu (aus dem Quelltext) | behoben (`f673294`), am Testserver nachgeprüft |
 | C17-034 | P3 | Nach einem Adresswechsel zeigt der Server den Agenten rund eine Minute weiter als „verbunden“; Aufträge in dieser Zeit enden `unknown` und werden nicht wiederholt, ein Prüfungsabschluss dauert dann 3 min und wird `unvollstaendig` | offen |
 | C17-035 | P3 | Einsammeln und Verteilen nutzen die eingetragene Geräteadresse; bekommt das Gerät eine neue, scheitern sie, während Liveaktionen weiter funktionieren. Voraussetzung (feste Adresse oder Name) ist nicht dokumentiert, die Oberfläche weist nicht darauf hin | offen |
+| C17-036 | P2 | Über Hochladen verteilte Dateien heißen auf dem Gerät `<32 Zeichen>-Name` (Schülerordner `~/Unterricht`); gleiches Verhalten auf `main`, Bibliotheksverteilung nicht betroffen | offen |
+| C17-037 | offen | Unter Last `database is locked`: HTTP 500 bei Aktionen, Agentenkanäle werden getrennt (beobachtet auf der Laptop-VM; Ursache und Schwere nicht bewertet) | offen |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
