@@ -1216,6 +1216,17 @@ def claim_exam(exam_id):
   if not row or row["status"]!="running":raise ValueError("Die Prüfung ist bereits beendet")
   if c.execute("SELECT 1 FROM exam_closures WHERE exam_id=? AND state IN ('claimed','messaging','locking','collecting','archiving')",(exam_id,)).fetchone():raise ValueError("Die Prüfung wird bereits beendet")
 def release_exam(exam_id):return None
+EXAM_RECONNECT_WAIT=330  # Agenten versuchen es nach einem Serverausfall spätestens nach 300 s erneut
+SERVICE_STARTED=(time.time(),time.monotonic())
+def agents_pending(ids,lock):
+ """Hat sich seit dem Dienststart noch ein Agent dieser Geräte nicht (mit den nötigen Fähigkeiten) zurückgemeldet?"""
+ if not agent_server.config():return False
+ with con() as c:
+  if agent_server.control_mode(c)=="legacy":return False
+  agents=agent_server.list_agents(c)
+ need={agent_server.JOB_ACTIONS[JOB_MAP[act]][0] for act in (("nachricht","sperren") if lock else ("nachricht",))}
+ started=int(SERVICE_STARTED[0])
+ return any(a["device_id"] in ids and a["state"]!="gesperrt" and not ((a["last_seen_at"] or 0)>=started and need<=set(a["capabilities"])) for a in agents)
 def end_due_exams(now_ts=None):
  now_ts=int(time.time()) if now_ts is None else now_ts;tw()
  with con() as c:
@@ -1224,6 +1235,8 @@ def end_due_exams(now_ts=None):
  for row in rows:
   options=json.loads(row["results"]).get("start",{}).get("auto_end")
   if not options or row["id"] in closed:continue  # vorhandene Abschlusszeile (auch nach Neustart oder Fehler): nie ein zweites Mal Nachricht und Sperre
+  # Kurz nach dem Dienststart erreichen Nachricht und Sperre niemanden (C17-020): warten, aber nie über das Nachholfenster hinaus.
+  if time.monotonic()-SERVICE_STARTED[1]<EXAM_RECONNECT_WAIT and row["ends_at"]>=now_ts-EXAM_AUTO_LATEST+60 and agents_pending(json.loads(row["devices"]),options.get("lock")):continue
   try:claim_exam(row["id"])
   except ValueError:continue
   try:finish_exam({"username":row["username"]},options,row,auto=True)

@@ -264,6 +264,47 @@ class ClosureRestartTest(ClosureCase):
         self.assertEqual(self.calls, [])
 
 
+class AutoEndAfterStartTest(ClosureCase):
+    """C17-020: Nach einem Serverausfall wartet das nachgeholte Ende auf die Agenten der Prüfungsgeräte."""
+
+    def setUp(self):
+        super().setUp()
+        self.row = self.exam(auto={'collect': True, 'lock': True})
+        self.agents = [self.agent(7001, seen=True), self.agent(7002, seen=False)]
+        started = app.SERVICE_STARTED[0]
+        for target, name, value in ((app.agent_server, 'config', lambda: {'port': 1}), (app.agent_server, 'list_agents', lambda c, admin=False: self.agents),
+                                    (app, 'SERVICE_STARTED', (started, time.monotonic()))):
+            p = patch.object(target, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def agent(self, did, seen, caps=('message', 'screen-lock'), state='verbunden'):
+        return {'device_id': did, 'state': state, 'capabilities': list(caps), 'last_seen_at': int(app.SERVICE_STARTED[0]) + (1 if seen else -10)}
+
+    def run_due(self):
+        app.end_due_exams(self.row['ends_at'] + 100)
+        return self.calls
+
+    def test_waits_until_every_exam_agent_is_back_with_its_capabilities(self):
+        self.assertEqual(self.run_due(), [], 'letzte Meldung stammt aus der Zeit vor dem Dienststart')
+        self.agents[1] = self.agent(7002, seen=True, caps=('message',))
+        self.assertEqual(self.run_due(), [], 'Sitzung noch nicht gemeldet')
+        self.agents[1] = self.agent(7002, seen=True)
+        self.assertEqual(self.run_due(), ['nachricht', 'sperren'])
+
+    def test_gives_up_waiting_after_the_reconnect_time(self):
+        with patch.object(app, 'SERVICE_STARTED', (app.SERVICE_STARTED[0], time.monotonic() - app.EXAM_RECONNECT_WAIT - 1)):
+            self.assertEqual(self.run_due(), ['nachricht', 'sperren'])
+
+    def test_never_waits_past_the_catch_up_window(self):
+        app.end_due_exams(self.row['ends_at'] + app.EXAM_AUTO_LATEST - 30)
+        self.assertEqual(self.calls, ['nachricht', 'sperren'])
+
+    def test_blocked_agents_and_devices_without_agent_do_not_delay(self):
+        self.agents = [self.agent(7001, seen=False, state='gesperrt')]
+        self.assertEqual(self.run_due(), ['nachricht', 'sperren'])
+
+
 class RecollectTest(ClosureCase):
     def test_only_selected_failed_devices_new_attempt_and_secured_never_overwritten(self):
         self.supported = {7001}
