@@ -725,6 +725,19 @@ Die Abgaben liegen dann nur noch auf den Geräten (beziehungsweise in deren Sich
 
 Nicht geprüft: aus A6 der zugestellte Agentenauftrag beim Ausfall und die Reservierungen nach dem Abgleich; außerdem Ausfall während Datenbankmigration oder Update, Bibliothek, andere Dateisysteme. Die nach dem Neustart fehlgeschlagene Einheit `vboxadd.service` gehört zur VirtualBox-Gasterweiterung und schlug schon bei früheren Starts fehl.
 
+## Nachtrag 21.12.2026: Nachprüfung C17-032
+
+Stand `930e899` auf dem Testserver (`app.py`, `exams_close.py`, `storage.py`; Sicherung `/var/backups/c17-032-20261221`). Gleiches Verfahren wie beim ersten Lauf (`sysrq b` in der VM).
+
+| Fall | Ergebnis |
+| --- | --- |
+| Serverstart mit den zwei leeren Archiven aus dem ersten Lauf | bestanden: beide erkannt und protokolliert, „QA Strom A“ steht auf `fehler`, heiles Archiv unberührt |
+| Download der beiden Archive | bestanden: 409 mit Erklärung |
+| Stromausfall direkt nach Prüfungsende (20 MB) | bestanden: Archiv vollständig, gleiche Prüfsumme |
+| Stromausfall direkt nach normalem Einsammeln (20 MB) | bestanden: Archiv vollständig, gleiche Prüfsumme |
+
+Je ein Durchlauf. Erneutes Einsammeln eines beschädigten Archivs ist nur durch automatisierte Tests belegt (auf Gerät 3 waren inzwischen neue Prüfungen gelaufen, siehe C17-033). Die Anzeige im Dashboard wurde nicht angesehen. Die übrigen Grenzen des ersten Laufs gelten weiter.
+
 ## Nachtrag 21.12.2026: Nachprüfung C17-019 und C17-020
 
 Stand `406564d`. Server: `app.py` als Patch eingespielt (Sicherung `/var/backups/c17-019-fix-20261221`). Agent 0.9.3 (Entwicklungsschlüssel) über den Server an Gerät 3 und 4 verteilt, beide `success`, Fähigkeiten vollständig nach 15 s.
@@ -745,7 +758,7 @@ Nicht wiederholt: Abbruch auch des Aufsehers (unverändert: kein Sitzungsagent b
 
 ### Gesamtbewertung
 
-**Urteil (Stand 21.12.2026): BLOCKIERT.** Ein P1 ist offen: C17-032, nach einem Stromausfall sind gerade abgeschlossene Sammelarchive leer und gelten trotzdem als gesichert. C17-024 ist behoben und auf Gerät 3 nachgeprüft. Die beiden fehlgeschlagenen Teilfälle (C17-019, C17-020) sind behoben und nachgeprüft. Die Freigabe wird trotzdem nicht erteilt, weil mehrere sicherheitsrelevante Pflichtprüfungen noch nicht oder nur teilweise ausgeführt sind und die Korrekturen noch nicht im Hauptzweig und nicht mit dem Release-Schlüssel signiert vorliegen. „Nicht ausgeführt“ zählt nicht als bestanden. Das Urteil wechselt auf **FREIGABEFÄHIG MIT AUFLAGEN**, sobald die Bedingungen unten erfüllt sind; ein Befund P2 oder höher bleibt dann nicht offen.
+**Urteil (Stand 21.12.2026): BLOCKIERT.** Kein P0 und kein P1 ist offen; C17-032 (leere Sammelarchive nach Stromausfall) ist behoben und nachgeprüft. Offen ist unter anderem C17-033 (P2). C17-024 ist behoben und auf Gerät 3 nachgeprüft. Die beiden fehlgeschlagenen Teilfälle (C17-019, C17-020) sind behoben und nachgeprüft. Die Freigabe wird trotzdem nicht erteilt, weil mehrere sicherheitsrelevante Pflichtprüfungen noch nicht oder nur teilweise ausgeführt sind und die Korrekturen noch nicht im Hauptzweig und nicht mit dem Release-Schlüssel signiert vorliegen. „Nicht ausgeführt“ zählt nicht als bestanden. Das Urteil wechselt auf **FREIGABEFÄHIG MIT AUFLAGEN**, sobald die Bedingungen unten erfüllt sind; ein Befund P2 oder höher bleibt dann nicht offen.
 
 Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrekturen aus `fix/c17-007-delivered-at`, Commits `9b37b52` bis `406564d`, nicht gepusht und nicht gemergt), Agent 0.9.3 (Paket mit dem Entwicklungsschlüssel `5ea374e86d65911c` signiert, Testartefakt), Testserver Debian 13, zwei Ubuntu-26.04-Testclients, Netz zum Server 28 KiB/s.
 
@@ -758,7 +771,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | Zertifikatserneuerung, Widerruf, Wiederanmeldung | **bestanden** | Grundablauf und sieben Abbruchfälle bestanden. Abgelaufenes Zertifikat mit Registrierungscode bestanden (21.12.2026). Serverabsturz während der Bestätigung bestanden (21.12.2026). Client-Neustart an drei Stellen bestanden (21.12.2026). |
 | Prüfungsabschluss, Archiv, Datensicherheit | **teilweise** | Mischbetrieb (Gerät mit und ohne `exam-close/1`), Archiv, Nachsammeln, Archivbestätigung bestanden, in diesen Fällen ohne falsches „ok“. Automatisches Ende im Normalbetrieb und bei Einsammelfehler bestanden, nach Serverausfall über das Ende nach der Korrektur bestanden (C17-020). Ende mit Dateiverteilung geprüft (21.12.2026), dabei C17-026 gefunden; behoben und auf Gerät 3 nachgeprüft. Offen: viele Geräte. Neustart beim Einsammeln geprüft (21.12.2026): Serverneustart bestanden, Client-Neustart zunächst fehlgeschlagen (C17-024), nach Korrektur bestanden. |
 | Agent-Update, Rückstufung, Mischbetrieb | **teilweise** | Update und Rückstufung, Fehlerpfade (Manipulation, Signatur, Gesundheitsprüfung, Abbruch), Rollout 0.9.1 über den Server bestanden. Rückstufungsschutz bestanden (21.12.2026). Kompatibilitätsverstoß, voller Datenträger und widerrufener Schlüssel bestanden (21.12.2026; C17-030, C17-031). Offen: Stromverlust. |
-| Serverneustart, Netzunterbrechung, Prozessabbruch | **teilweise** | Upload: Verbindungsabbruch, Serverneustart, `kill -9`, Sitzungsablauf bestanden. Abbruch des Agenten (`kill -9`) geprüft: Root-Agent bestanden, Sitzungsagent bei aktiver Sperre nach der Korrektur bestanden (C17-019). Abbruch während eines laufenden Auftrags geprüft (21.12.2026, C17-029). Stromunterbrechung des Servers geprüft (21.12.2026): **nicht bestanden** für fertige Archive (C17-032). Offen: WLAN-Wechsel. |
+| Serverneustart, Netzunterbrechung, Prozessabbruch | **teilweise** | Upload: Verbindungsabbruch, Serverneustart, `kill -9`, Sitzungsablauf bestanden. Abbruch des Agenten (`kill -9`) geprüft: Root-Agent bestanden, Sitzungsagent bei aktiver Sperre nach der Korrektur bestanden (C17-019). Abbruch während eines laufenden Auftrags geprüft (21.12.2026, C17-029). Stromunterbrechung des Servers geprüft (21.12.2026): zunächst nicht bestanden (C17-032), nach der Korrektur bestanden. Offen: WLAN-Wechsel. |
 | Browserkompatibilität, Lasttest | **teilweise / offen** | Chrome (1280/820/390 px) bestanden, nur kosmetische Befunde. Safari (Mac, iPad), Firefox, Edge nicht geprüft. Lasttest nicht ausgeführt. |
 | Kompatibilität mit v0.16.0 | **bestanden** | Server 0.16.0 mit Agent 0.8.0/0.9.0 und Rückkehr zu 0.17.0 verlustfrei; Server 0.17.0 mit Agent 0.7.2/0.8.0/0.9.0. |
 | Async-Server als künftiger Standard | **nicht bewertet** | Entscheidungsgrundlage fehlt (Lasttest, Dauerbetrieb). Empfehlung: Thread-Server bleibt Standard. |
@@ -799,17 +812,17 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-029 | P3 | Nach Agentenabbruch während einer Sperre wird sie nicht festgehalten | offen |
 | C17-030 | P3 | Voller Datenträger beim Update meldet `failed` mit Systemmeldung | offen |
 | C17-031 | P3 | Server-Widerruf hängt am Verbleib des widerrufenden Pakets | offen |
-| C17-032 | P1 | Sammelarchive nach Stromausfall leer, gelten weiter als gesichert | behoben im Code (`930e899`), praktisch noch nicht nachgeprüft |
+| C17-032 | P1 | Sammelarchive nach Stromausfall leer, gelten weiter als gesichert | behoben (`930e899`), auf dem Testserver praktisch nachgewiesen |
 | C17-033 | P2 | Erneutes Einsammeln nach einer späteren Prüfung ordnet deren Abgaben der älteren zu (aus dem Quelltext, nicht geprüft) | offen |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
 1. Die Korrekturen (`fix/c17-007-delivered-at`) sind geprüft im Hauptzweig; Server und Agent 0.9.1 (oder höher) mit dem **Release-Schlüssel** gebaut und signiert (`check --release` und `debcheck --release` fehlerfrei; heute meldet `check --release` das Paket 0.9.1 erwartungsgemäß als mit dem Entwicklungsschlüssel signiert).
-2. Die offenen Sicherheits- und Datenpflichtprüfungen sind ausgeführt: Prüfungsabschluss (C17-026 behoben; Client-Rollout auf alle Geräte nachgewiesen), Stromunterbrechung des Servers (C17-032 behoben und wiederholt).
+2. Die offenen Sicherheits- und Datenpflichtprüfungen sind ausgeführt: Prüfungsabschluss (C17-026 behoben; Client-Rollout auf alle Geräte nachgewiesen), C17-033 behoben oder ausdrücklich als Auflage angenommen.
 3. C17-003 am echten Server mit belegten Übertragungsplätzen bestätigt und mindestens ein Lasttest mit 25 Geräten (oder dem tatsächlichen Schulbetrieb) bestanden.
 4. Safari (Mac und iPad) und Firefox sind geprüft; C17-016 ist für Tablets bewertet (820 px war ohne Befund).
 5. Der Upload ist mindestens einmal mit 100 MiB in 8-MiB-Teilen auf einem schnellen Netz geprüft (Hinweis: Auflage zum Zeitlimit der Oberfläche, C17-006).
 
 **Auflagen nach der Freigabe (P3, nicht blockierend):** C17-009 bis C17-018 und die genannten Kleinbefunde, davon zuerst C17-015 (Hinweis an Clients, 409 `state` zu wiederholen).
 
-**Korrekturaufträge an Claude (Entwicklung):** zuerst C17-032; danach (0) C17-024 erledigt, (1) C17-014 erledigt, (2) C17-009 und C17-010 erledigt (bis `6490200`, Server, Installer und Dashboard; praktisch nachgewiesen), (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten, (5) C17-019 und C17-020 im Code behoben (bis `406564d`, praktisch nachgewiesen), danach C17-021, C17-025, C17-027 und C17-029 bis C17-031. C17-028 ist erledigt. C17-026 ist auf Gerät 3 erledigt, der Client-Rollout steht aus. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
+**Korrekturaufträge an Claude (Entwicklung):** zuerst C17-033; danach (0) C17-024 erledigt, (1) C17-014 erledigt, (2) C17-009 und C17-010 erledigt (bis `6490200`, Server, Installer und Dashboard; praktisch nachgewiesen), (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten, (5) C17-019 und C17-020 im Code behoben (bis `406564d`, praktisch nachgewiesen), danach C17-021, C17-025, C17-027 und C17-029 bis C17-031. C17-028 ist erledigt. C17-026 ist auf Gerät 3 erledigt, der Client-Rollout steht aus. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
