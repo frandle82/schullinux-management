@@ -71,7 +71,7 @@ class AgentCase(unittest.TestCase):
 
 class VersionAndCapabilityTest(AgentCase):
     def test_version_and_protocol(self):
-        self.assertEqual((agent.VERSION, agent.PROTOCOL), ('0.9.4', 1))
+        self.assertEqual((agent.VERSION, agent.PROTOCOL), ('0.9.5', 1))
 
     def test_the_agent_needs_no_veyon(self):
         self.assertNotIn('veyon', (ROOT / 'client/schullinux-agent').read_text().lower())
@@ -302,6 +302,70 @@ class SessionJobResultTest(AgentCase):
         self.assertEqual(agent.WAITING, {})
 
 
+class ReviveSessionTest(AgentCase):
+    """C17-019: Fehlt während einer Sperre der Sitzungs-Agent samt Aufseher, startet ihn der Helfer; die Lehrkraft erfährt es."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = 100.0
+        for patcher in (patch.object(agent, 'REVIVE', {'lost': None, 'tried': None}), patch.object(agent.time, 'monotonic', lambda: self.now)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def locked(self):
+        link = self.link()
+        self.with_helper()
+        self.assertTrue(self.run_job('screen-lock', {'text': '', 'seconds': 600})['ok'])
+        link.report['screen_lock'] = True
+        return link
+
+    def after(self, seconds):
+        self.now += seconds
+        agent.restore_held()
+
+    def test_a_missing_session_agent_is_started_after_the_grace_period_and_not_in_a_hurry(self):
+        link = self.locked()
+        link.up = False
+        self.after(0)
+        self.after(agent.REVIVE_AFTER - 1)
+        self.assertEqual((self.helper_calls, agent.status_report()['lock_interrupted']), ([], False))
+        self.after(1)
+        self.assertEqual((self.helper_calls, agent.status_report()['lock_interrupted']), ([{'action': 'session-restart'}], True))
+        self.after(3)
+        self.assertEqual(len(self.helper_calls), 1)
+        self.after(agent.REVIVE_EVERY)
+        self.assertEqual(len(self.helper_calls), 2)
+
+    def test_a_short_reconnect_is_no_interruption(self):
+        link = self.locked()
+        link.up = False
+        self.after(0)
+        link.up = True
+        self.after(5)
+        link.up = False
+        self.after(20)
+        self.assertEqual((self.helper_calls, agent.interrupted()), ([], False))
+
+    def test_without_a_lock_nothing_is_started(self):
+        link = self.link()
+        self.with_helper()
+        link.up = False
+        self.after(0)
+        self.after(60)
+        self.assertEqual(self.helper_calls, [])
+
+    def test_a_lifted_lock_is_reported_until_the_teacher_ends_it(self):
+        link = self.locked()
+        link.report['screen_lock'] = False
+        agent.restore_held()
+        self.assertTrue(agent.status_report()['lock_interrupted'])
+        agent.HELD.clear()
+        agent.load_held()
+        self.assertTrue(agent.interrupted(), 'überlebt einen Neustart dieses Agenten')
+        self.run_job('screen-unlock', job='b' * 32)
+        self.assertFalse(agent.status_report()['lock_interrupted'])
+
+
 class HeldLockTest(AgentCase):
     """C17-019: Ein beendeter Sitzungs-Agent hebt eine Sperre nicht auf."""
 
@@ -384,12 +448,22 @@ class HeldLockTest(AgentCase):
     def test_the_wait_between_heartbeats_checks_locally(self):
         link = self.locked()
         link.sync = MagicMock(return_value=[])
+        agent.HELD['screen-lock']['interrupted'] = 1  # schon gemeldet: die Pause läuft ganz
         clock = [0.0]
         with patch.object(agent.time, 'monotonic', lambda: clock[0]), patch.object(agent, 'CHANNEL', None), \
                 patch.object(agent.time, 'sleep', lambda s: clock.__setitem__(0, clock[0] + s)):
             agent.idle(25)
         self.assertGreaterEqual(link.sync.call_count, 7)
         self.assertEqual(clock[0], 25)
+
+    def test_a_new_interruption_ends_the_wait_so_it_is_reported_at_once(self):
+        link = self.locked()
+        link.sync = MagicMock(return_value=[])
+        clock = [0.0]
+        with patch.object(agent.time, 'monotonic', lambda: clock[0]), patch.object(agent, 'CHANNEL', None), \
+                patch.object(agent.time, 'sleep', lambda s: clock.__setitem__(0, clock[0] + s)):
+            agent.idle(25)
+        self.assertEqual((clock[0], agent.interrupted()), (agent.HELD_CHECK, True))
 
 
 class PowerTest(AgentCase):
@@ -434,6 +508,44 @@ class PowerTest(AgentCase):
             thread.join(5)
             server.close()
         self.assertEqual(seen, [{'action': 'shutdown'}])
+
+
+class SessionRestartTest(unittest.TestCase):
+    """Der Helfer startet nur den festen Sitzungs-Agenten, nur in der X11-Sitzung von schueler, gebunden an deren Anmeldung."""
+    SESSION = {'Name': 'schueler', 'Type': 'x11', 'State': 'active', 'Display': ':0', 'Scope': 'session-c2.scope'}
+
+    def restart(self, number='c2', code=0, **changes):
+        calls = []
+
+        def run(args, **kwargs):
+            calls.append(args)
+            out = b''
+            if args[1] == 'show-user':
+                out = number.encode()
+            elif args[1] == 'show-session':
+                out = '\n'.join(f'{k}={v}' for k, v in {**self.SESSION, **changes}.items()).encode()
+            return types.SimpleNamespace(returncode=code if args[0] == helper.SYSTEMD_RUN else 0, stdout=out)
+        account = types.SimpleNamespace(pw_uid=1001, pw_gid=1001, pw_dir='/home/schueler')
+        with patch.object(helper.subprocess, 'run', run), patch.object(helper.pwd, 'getpwnam', lambda name: account):
+            return helper.handle(b'{"action": "session-restart"}'), [c for c in calls if c[0] == helper.SYSTEMD_RUN]
+
+    def test_the_agent_starts_as_the_student_bound_to_the_login(self):
+        answer, started = self.restart()
+        self.assertEqual(answer, {'ok': True, 'executed': True})
+        argv = started[0]
+        self.assertEqual(argv[-3:], ['/usr/bin/python3', '-I', '/usr/local/libexec/schullinux-session-agent'])
+        for part in ('--uid=1001', '--unit=schullinux-session-restore', '--property=BindsTo=session-c2.scope', '--setenv=DISPLAY=:0',
+                     '--setenv=XAUTHORITY=/home/schueler/.Xauthority'):
+            self.assertIn(part, argv)
+
+    def test_no_graphical_student_session_starts_nothing(self):
+        for case in ({'number': ''}, {'Type': 'tty'}, {'State': 'closing'}, {'Name': 'root'}, {'Display': ':0 --uid=0'}, {'Scope': 'x.service'}):
+            answer, started = self.restart(**case)
+            self.assertEqual((answer['ok'], answer['code'], started), (False, 'no-session', []), case)
+
+    def test_extra_keys_are_refused_and_a_failed_start_is_reported(self):
+        self.assertEqual(helper.handle(b'{"action": "session-restart", "user": "root"}'), {'ok': False, 'error': 'Aktion nicht erlaubt'})
+        self.assertFalse(self.restart(code=1)[0]['ok'])
 
 
 class HelperTest(unittest.TestCase):
@@ -528,7 +640,7 @@ class HeartbeatTest(BeatCase):
     def test_the_report_has_the_contract_fields_without_a_session(self):
         agent.beat()
         report = self.sent[0]['report']
-        self.assertEqual(set(report), {'user', 'graphical', 'hostname', 'screen_lock', 'input_lock', 'apps'})
+        self.assertEqual(set(report), {'user', 'graphical', 'hostname', 'screen_lock', 'input_lock', 'apps', 'lock_interrupted'})
         self.assertEqual((report['user'], report['graphical'], report['apps']), (None, False, []))
         self.assertLessEqual(len(report['hostname']), 63)
         self.assertNotIn('events', self.sent[0])

@@ -49,11 +49,21 @@ async function loadAgents() {
     internetStates = states;
     const next = new Map(r.agents.map(a => [a.device_id, a]));
     // Der Meldungsinhalt gehört zum Schlüssel, damit Sperr- und Sitzungsangaben der Karten nachgeführt werden.
-    const key = m => JSON.stringify([...m].map(([id, a]) => [id, a.state, a.report?.screen_lock, a.report?.input_lock, a.report?.graphical, a.report?.user, a.certificate && a.certificate.state, a.last_seen_at > 0 && Date.now() / 1000 - a.last_seen_at > 600]));
+    const key = m => JSON.stringify([...m].map(([id, a]) => [id, a.state, a.report?.screen_lock, a.report?.input_lock, a.report?.lock_interrupted, a.report?.graphical, a.report?.user, a.certificate && a.certificate.state, a.last_seen_at > 0 && Date.now() / 1000 - a.last_seen_at > 600]));
     const changed = internetChanged || agentsEnabled !== r.enabled || key(next) !== key(agents);
+    const lost = [...next.values()].filter(a => isInterrupted(a) && !isInterrupted(agents.get(a.device_id)));
     agents = next; agentsEnabled = r.enabled;
+    if (lost.length) message("Sperre unterbrochen: " + lost.map(a => text(devices.find(d => Number(d.id) === a.device_id)?.name || "Gerät " + a.device_id)).join(", ") + ". Bitte am Gerät nachsehen.", true);
     return changed;
   } catch (e) { return false; } // Der Agent-Status ist Zusatzinformation; Fehler der Sitzung meldet die Statusabfrage.
+}
+// Der Agent meldet, dass eine laufende Sperre aufgehoben wurde, ohne dass die Lehrkraft sie beendet hat.
+function isInterrupted(a) { return !!a && a.state === "verbunden" && a.report?.lock_interrupted === true; }
+function lockWarning(id) {
+  if (!isInterrupted(agents.get(Number(id)))) return "";
+  const p = document.createElement("p"); p.className = "notice lock-warning";
+  p.textContent = "Sperre wurde unterbrochen. Bitte am Gerät nachsehen.";
+  return p;
 }
 function agentText(id) {
   const agent = agents.get(Number(id));

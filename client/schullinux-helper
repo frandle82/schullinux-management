@@ -7,7 +7,7 @@ Domainliste und Schulnetze (nur private) prüft schullinux-internet selbst.
 Leistungsaktionen (0.12.0): logout, reboot, shutdown. Der Aufrufer nennt nur den Aktionsnamen; jede
 weitere Angabe, jeder andere Name und jede andere Form der Anfrage wird abgelehnt.
 """
-import contextlib, fcntl, hashlib, json, os, re, secrets, stat, subprocess, sys, time
+import contextlib, fcntl, hashlib, json, os, pwd, re, secrets, stat, subprocess, sys, time
 
 INTERNET = "/usr/local/libexec/schullinux-internet"
 ACTIONS = {"internet-status": "status", "internet-lock": "on", "internet-unlock": "off"}
@@ -67,6 +67,54 @@ def power(action):
     if done.returncode != 0:
         # Meist ist bereits eine Leistungsaktion vorgemerkt; es wurde nichts zusätzlich geplant.
         return {"ok": False, "error": "Nicht geplant (läuft bereits eine Aktion?)", "code": "failed", "executed": False}
+    return {"ok": True, "executed": True}
+
+
+# Wird während einer Sperre der Sitzungs-Agent samt Aufseher beendet, startet ihn der Helfer neu (C17-019). Programm,
+# Konto und Einheit sind fest; aus der Sitzung kommen nur geprüfte Angaben von logind, nichts vom Aufrufer.
+SESSION_PROGRAM = "/usr/local/libexec/schullinux-session-agent"
+SESSION_UNIT = "schullinux-session-restore"
+LOCALE_FILE = "/etc/default/locale"
+
+
+def logind(*args):
+    done = run([LOGINCTL, *args], 15)
+    return done.stdout.decode("utf-8", "replace").strip() if done.returncode == 0 else ""
+
+
+def language():
+    try:
+        with open(LOCALE_FILE) as handle:
+            found = re.search(r'^LANG="?([A-Za-z0-9_.@-]{2,40})"?$', handle.read(4096), re.M)
+    except (OSError, UnicodeError):
+        found = None
+    return found.group(1) if found else "C.UTF-8"
+
+
+def session_restart():
+    none = {"ok": False, "error": "Keine grafische Schülersitzung", "code": "no-session", "executed": False}
+    try:
+        account = pwd.getpwnam(STUDENT)
+        number = logind("show-user", STUDENT, "--property=Display", "--value")
+        if not re.fullmatch(r"[A-Za-z0-9]{1,32}", number):
+            return none
+        session = dict(line.split("=", 1) for line in logind("show-session", number, *(
+            f"--property={name}" for name in ("Name", "Type", "State", "Display", "Scope"))).splitlines() if "=" in line)
+        display, scope = session.get("Display", ""), session.get("Scope", "")
+        if not (session.get("Name") == STUDENT and session.get("Type") == "x11" and session.get("State") in ("active", "online")
+                and re.fullmatch(r":[0-9]{1,3}(\.[0-9])?", display) and re.fullmatch(r"session-[A-Za-z0-9]+\.scope", scope)):
+            return none
+        runtime = f"/run/user/{account.pw_uid}"
+        values = {"XDG_SESSION_TYPE": "x11", "DISPLAY": display, "XAUTHORITY": f"{account.pw_dir}/.Xauthority",
+                  "XDG_RUNTIME_DIR": runtime, "DBUS_SESSION_BUS_ADDRESS": f"unix:path={runtime}/bus", "LANG": language()}
+        # BindsTo: Mit der Abmeldung endet auch dieser Agent; sonst liefe er neben dem der nächsten Anmeldung.
+        done = run([SYSTEMD_RUN, "--quiet", "--collect", "--no-block", f"--unit={SESSION_UNIT}", f"--uid={account.pw_uid}",
+                    f"--gid={account.pw_gid}", f"--property=BindsTo={scope}", f"--property=After={scope}",
+                    *(f"--setenv={key}={value}" for key, value in values.items()), "/usr/bin/python3", "-I", SESSION_PROGRAM], 20)
+    except (OSError, KeyError, subprocess.SubprocessError):
+        return {"ok": False, "error": "Neustart des Sitzungs-Agenten nicht möglich", "code": "failed", "executed": False}
+    if done.returncode != 0:
+        return {"ok": False, "error": "Nicht gestartet (läuft er schon?)", "code": "failed", "executed": False}
     return {"ok": True, "executed": True}
 
 
@@ -200,6 +248,10 @@ def handle(line):
             if set(request) != {"action", "closure"} or not (isinstance(request["closure"], str) and CLOSURE_ID.fullmatch(request["closure"])):
                 raise KeyError(name)
             return abgabe_abschluss(request["closure"])
+        if name == "session-restart":
+            if len(request) != 1:
+                raise KeyError(name)
+            return session_restart()
         if isinstance(name, str) and name in LEVELS:
             # Genau {"action": Name}: andere Schlüssel sind kein Teil des Vertrags.
             if len(request) != 1:

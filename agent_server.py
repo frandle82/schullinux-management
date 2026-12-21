@@ -725,6 +725,7 @@ def clean_report(value):
             "hostname": host if isinstance(host, str) and HOST_NAME.fullmatch(host) else None,
             "screen_lock": value.get("screen_lock") if type(value.get("screen_lock")) is bool else None,
             "input_lock": value.get("input_lock") if type(value.get("input_lock")) is bool else None,
+            "lock_interrupted": value.get("lock_interrupted") is True,
             "apps": [x for x in apps[:32] if isinstance(x, str) and APP_ID.fullmatch(x)] if isinstance(apps, list) else []}
 
 
@@ -1070,6 +1071,9 @@ def heartbeat_begin(connect, print_, data, peer=None, peer_not_after=None):
         stored = c.execute("SELECT last_seen_at,version,capabilities,report FROM agents WHERE device_id=?", (device_id,)).fetchone()
         previous = stored[0]
         report = clean_report(data.get("report"))
+        if report and report["lock_interrupted"] and not json.loads(stored["report"] or "{}").get("lock_interrupted"):
+            c.execute("INSERT INTO audit(at,username,action,targets,result) VALUES(?,?,?,?,?)",
+                      (datetime.now(timezone.utc).isoformat(), "agent", "sperre_unterbrochen", json.dumps([device_id]), json.dumps({"devices": 1, "errors": 1})))
         capabilities, report_json = json.dumps(data["capabilities"]), None if report is None else json.dumps(report)
         if (stored["version"], stored["capabilities"]) == (data["version"], capabilities) and (report_json is None or report_json == stored["report"]):
             # Unverändert (der Normalfall): nur das Lebenszeichen schreiben, nicht die gleichen Texte erneut.

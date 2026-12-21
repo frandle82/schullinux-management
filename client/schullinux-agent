@@ -10,7 +10,7 @@ import argparse, base64, collections, contextlib, hashlib, hmac, http.client, im
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION, PROTOCOL = "0.9.4", 1
+VERSION, PROTOCOL = "0.9.5", 1
 # Der Sitzungs-Agent darf zum Aushandeln etwa 12 s brauchen; der Server wartet 17 s (LIVE_WAIT).
 START_TIMEOUT = 15
 SESSION_SOCKET = os.getenv("SCHULLINUX_SESSION_SOCKET", "/run/schullinux-agent/session.sock")
@@ -294,13 +294,15 @@ def idle(seconds):
     """Pause zwischen zwei Meldungen; läuft eine Sperre, wird dabei alle HELD_CHECK Sekunden lokal nachgesehen (ohne den Server
     öfter anzusprechen)."""
     global STREAMS
-    end, checked = time.monotonic() + seconds, False
+    end, checked, before = time.monotonic() + seconds, False, interrupted()
     while HELD and LINK and end - time.monotonic() > HELD_CHECK:
         rest(HELD_CHECK)
         if CHANNEL is not None and CHANNEL.inbox:
             return
         STREAMS = [x for x in LINK.sync(STREAMS) if x in STREAMS]
         restore_held()
+        if interrupted() and not before:
+            return  # die Lehrkraft soll es mit der nächsten Meldung sofort erfahren
         checked = True
     rest(max(end - time.monotonic(), 0) if checked else seconds)
 
@@ -551,6 +553,7 @@ def status_report():
     """Der Teil der Meldung, der den Zustand der Schülersitzung beschreibt. Keine Eingaben, keine Passwörter."""
     report = dict(LINK.report) if LINK and LINK.connected() else default_report()
     report["hostname"] = socket.gethostname()[:63]
+    report["lock_interrupted"] = interrupted()
     return report
 
 
@@ -789,6 +792,8 @@ def load_held():
             if action in HELD_REPORT:
                 HELD[action] = {"at": float(entry["at"]), "until": float(entry["until"]),
                                 "params": clean_params(action, entry["params"])}
+                if "interrupted" in entry:
+                    HELD[action]["interrupted"] = int(entry["interrupted"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return
 
@@ -815,6 +820,42 @@ def released_locally(since):
         return False
 
 
+# Fehlt der Sitzungs-Agent so lange, obwohl eine Sperre läuft, startet ihn der Helfer. Kürzer darf die Frist nicht sein: Nach
+# einem Neustart dieses Agenten oder durch seinen Aufseher meldet er sich erst nach einigen Sekunden, und zwei Sitzungs-Agenten
+# verdrängten sich gegenseitig.
+REVIVE_AFTER, REVIVE_EVERY = 10, 20
+REVIVE = {"lost": None, "tried": None}
+
+
+def interrupted():
+    """Wurde eine laufende Sperre aufgehoben, ohne dass sie beendet wurde? Gilt, bis die Sperre endet."""
+    return any("interrupted" in entry for entry in HELD.values())
+
+
+def mark_interrupted(entry):
+    if "interrupted" not in entry:
+        entry["interrupted"] = int(time.time())
+        save_held()
+
+
+def revive_session():
+    if not HELD or not LINK or LINK.connected():
+        REVIVE["lost"] = None
+        return
+    now = time.monotonic()
+    if REVIVE["lost"] is None:
+        REVIVE["lost"] = now
+    if now - REVIVE["lost"] < REVIVE_AFTER:
+        return
+    for entry in HELD.values():
+        mark_interrupted(entry)
+    if os.path.exists(HELPER) and (REVIVE["tried"] is None or now - REVIVE["tried"] >= REVIVE_EVERY):
+        REVIVE["tried"] = now
+        answer = helper({"action": "session-restart"})
+        if answer.get("ok") is True:
+            print("Sitzungs-Agent fehlte während einer Sperre und wird neu gestartet", file=sys.stderr, flush=True)
+
+
 def restore_held():
     """Nach jedem Abgleich: Meldet der Sitzungs-Agent eine gemerkte Sperre nicht mehr, wird sie mit der Restdauer neu verhängt.
     Ob sie dann wirklich steht, sagt nur er: Der Befehl kann gelingen, während ein Programm das Sperrfenster weiter ausblendet."""
@@ -829,10 +870,12 @@ def restore_held():
         key = HELD_REPORT[action]
         if not (LINK and LINK.connected() and SESSION_NEEDS[action] in LINK.caps) or LINK.report[key]:
             continue
+        mark_interrupted(entry)
         answer = LINK.request({"op": SESSION_OPS[action], "id": os.urandom(16).hex(), **entry["params"], "seconds": left}, JOB_TIMEOUT)
         if answer and answer.get("ok") is True:
             restored = True
             print(f"Sperre ({action}) war aufgehoben, ohne dass sie beendet wurde, und ist wiederhergestellt", file=sys.stderr, flush=True)
+    revive_session()
     if restored:
         STREAMS = [x for x in LINK.sync(STREAMS) if x in STREAMS]
 

@@ -897,6 +897,21 @@ class AgentTest(unittest.TestCase):
                                     for x in (now - 5, now - 10)))
         self.assertEqual([agent_server.renew_after(m) for m in ('steuern', 'ansehen', 'vorschau')], [5, 15, 15])
 
+    def test_an_interrupted_lock_is_stored_and_logged_once(self):
+        with app.con() as c:
+            c.execute("INSERT INTO agents(device_id,certificate_fingerprint,enrolled_at) VALUES(1,'fp',0)")
+
+        def beat(flag):
+            status, answer = agent_server.heartbeat(app.con, 'fp', {'protocol': 1, 'version': 't', 'capabilities': [],
+                                                                    'report': {'lock_interrupted': flag}})
+            self.assertEqual(status, 200, answer)
+            with app.con() as c:
+                stored = json.loads(c.execute('SELECT report FROM agents WHERE device_id=1').fetchone()[0])
+                logged = c.execute("SELECT COUNT(*) FROM audit WHERE action='sperre_unterbrochen'").fetchone()[0]
+            return stored['lock_interrupted'], logged
+
+        self.assertEqual([beat(x) for x in (False, True, True, 'ja', True)], [(False, 0), (True, 1), (True, 1), (False, 1), (True, 2)])
+
     def test_answered_control_ends_when_the_report_no_longer_lists_it(self):
         with app.con() as c:
             c.execute("INSERT INTO agents(device_id,certificate_fingerprint,enrolled_at) VALUES(1,'fp',0)")

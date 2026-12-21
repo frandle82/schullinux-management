@@ -287,3 +287,4 @@ progress{width:100%;max-width:16rem;height:.65rem;vertical-align:middle;accent-c
 .fb-pane button:not(.small){min-height:44px}.fb-pane button:disabled{background:#8da2bd;color:#fff;border-color:transparent}
 .fb-pane .check-row,.fb-pane .eg-form label{min-height:44px}.eg-form{max-width:44rem}.eg-form label{display:grid;gap:.3rem;color:#42526b}
 .fb-pane .eg-form input:not([type=checkbox]),.fb-pane .eg-form select{border:1px solid #c9d4e4;border-radius:.45rem;padding:.55rem;min-height:44px}
+.device-card .lock-warning{color:#4d3300;margin:.5rem 0}

@@ -245,7 +245,7 @@ class JobTest(unittest.TestCase):
         self.assertEqual(self.beat(1, report=report)[0], 200)
         shown = self.call('/api/agents', headers=self.teacher)[2]['agents'][0]['report']
         self.assertEqual(shown, {'user': 'schueler1', 'graphical': True, 'hostname': 'pc-1', 'screen_lock': False,
-                                 'input_lock': True, 'apps': ['firefox', 'geany']})
+                                 'input_lock': True, 'lock_interrupted': False, 'apps': ['firefox', 'geany']})
         self.beat(1, report={'user': 'x' * 40, 'graphical': 'ja', 'apps': 'kaputt'})
         shown = self.call('/api/agents', headers=self.teacher)[2]['agents'][0]['report']
         self.assertEqual((shown['user'], shown['graphical'], shown['apps']), (None, None, []))
