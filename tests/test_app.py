@@ -88,6 +88,23 @@ class AppTest(unittest.TestCase):
   self.assertRegex(part,r'^unterricht/\.part-[0-9a-f]{12}$')
   self.assertEqual(shlex.split(rename)[1:],[part,'unterricht/Arbeitsblatt.pdf'])
   self.assertTrue(rm.startswith('-rm '),'ein fehlendes Ziel darf den Vorgang nicht abbrechen')
+ def test_uploaded_file_reaches_the_device_under_its_own_name(self):
+  # C17-036: Der Speichername im Upload-Ordner trägt einen 32-stelligen Code; er darf nicht auf dem Gerät erscheinen.
+  upload=Path(app.DATA)/'uploads';upload.mkdir(parents=True,exist_ok=True);file_id='b'*32+'-Arbeitsblatt.pdf';(upload/file_id).write_bytes(b'x')
+  puts=[]
+  def fake_sftp(host,commands):
+   puts.append(commands)
+   return 'ok' if commands[0].startswith('get ') else ''
+  class Ctl:
+   def cancelled(self):return False
+   def start_item(self,seq):pass
+   def finish_item(self,seq,state,*a,**k):self.state=state
+  with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(310,'Ue-1','ue1.local',1)")
+  with patch.object(app,'sftp',fake_sftp),patch.object(app,'remote_check',lambda h,n,s,sha:('ok',n)):
+   app.exec_distribute({'owner_name':'admin'},[{'seq':0,'device_id':310,'source_kind':'upload','source_ref':file_id}],Ctl())
+  put,rm,rename=puts[0]
+  self.assertEqual(shlex.split(rename)[2],'unterricht/Arbeitsblatt.pdf')
+  self.assertEqual(shlex.split(rm)[1],'unterricht/Arbeitsblatt.pdf')
  def test_incomplete_upload_leaves_no_partial_file(self):
   head=self.admin_session()
   class Short:
@@ -332,7 +349,7 @@ class AppTest(unittest.TestCase):
   upload=Path(app.DATA)/'uploads';upload.mkdir(parents=True,exist_ok=True);fid='a'*32+'-pruefung.txt';(upload/fid).write_text('Aufgabe')
   vcalls=[];tcalls=[];orig=(app.veyon_features,app.transfer_to_device,app.sftp)
   def fake_v(host,calls):vcalls.append((host,[(u,a,x) for u,a,x in calls]))
-  def fake_t(host,local,remote='unterricht'):tcalls.append((host,Path(local).name))
+  def fake_t(host,local,remote='unterricht',name=None):tcalls.append((host,name or Path(local).name))
   def fake_sftp(_h,commands):
    if commands[0].startswith('ls '):return 'abgabe/loesung.txt\n'
    Path(shlex.split(commands[0])[2]).write_text('x');return ''
@@ -347,7 +364,7 @@ class AppTest(unittest.TestCase):
     for did in good['device_ids']:self.assertIsNone(app.exams_close.later_start(c,r['exam']['id'],did))
     self.assertEqual({x['exam_id'] for x in c.execute("SELECT exam_id FROM exam_device_starts WHERE device_id IN (%s)"%','.join('?'*len(good['device_ids'])),good['device_ids'])},{r['exam']['id']})
    exam=r['exam'];self.assertEqual(exam['status'],'running');self.assertEqual(exam['ends_at']-exam['started_at'],45*60)
-   self.assertEqual(sorted(h for h,_ in tcalls),['pr1.local','pr2.local']);self.assertEqual(tcalls[0][1],fid)
+   self.assertEqual(sorted(h for h,_ in tcalls),['pr1.local','pr2.local']);self.assertEqual(tcalls[0][1],'pruefung.txt','C17-036: ohne den Code des Speichernamens')
    self.assertTrue(all('Mathe Klausur' in c[1][0][2]['text'] for c in vcalls))
    self.assertEqual(self.call('/api/exams','POST',{**good,'device_ids':[302,303],'file_ids':[]},thead)[0],'400 Bad Request')
    # Sichtbarkeit: Administrator sieht alle, andere Lehrkraft nur eigene

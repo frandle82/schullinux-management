@@ -953,6 +953,7 @@ def exec_distribute(job,items,ctl):
   file_id=items[0]["source_ref"];root=(DATA/"uploads").resolve();local=(root/file_id).resolve()
   if not re.fullmatch(r"[0-9a-f]{32}-[A-Za-z0-9._ -]{1,120}",file_id) or root not in local.parents or local.is_symlink() or not local.is_file():raise ValueError("Upload nicht gefunden")
   size=local.stat().st_size;sha=file_sha256(local);results=[]
+  fname=safe_filename(local.name.split("-",1)[1])  # der Speichername trägt einen Code; das Gerät bekommt den Namen der Datei (C17-036)
  def one(item):
   if ctl.cancelled():return None  # bleibt pending und wird als abgebrochen abgeschlossen
   device=next(iter(selected_devices([item["device_id"]] if item["device_id"] else [])),None)
@@ -995,7 +996,7 @@ def distribute_files(devices,files):
 def _distribute_files(devices,files):
  results=[]
  def one(x):
-  for f in files:transfer_to_device(x["host"],f)
+  for f in files:transfer_to_device(x["host"],f,name=f.name.split("-",1)[1])  # ohne den Code des Speichernamens (C17-036)
  with POOL_FILES as pool:
   futures={pool.submit(one,x):x for x in devices}
   for future in as_completed(futures):
