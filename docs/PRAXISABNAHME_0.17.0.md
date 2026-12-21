@@ -799,7 +799,8 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-029 | P3 | Nach Agentenabbruch während einer Sperre wird sie nicht festgehalten | offen |
 | C17-030 | P3 | Voller Datenträger beim Update meldet `failed` mit Systemmeldung | offen |
 | C17-031 | P3 | Server-Widerruf hängt am Verbleib des widerrufenden Pakets | offen |
-| C17-032 | P1 | Sammelarchive nach Stromausfall leer, gelten weiter als gesichert | offen |
+| C17-032 | P1 | Sammelarchive nach Stromausfall leer, gelten weiter als gesichert | behoben im Code (`930e899`), praktisch noch nicht nachgeprüft |
+| C17-033 | P2 | Erneutes Einsammeln nach einer späteren Prüfung ordnet deren Abgaben der älteren zu (aus dem Quelltext, nicht geprüft) | offen |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
