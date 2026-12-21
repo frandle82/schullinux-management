@@ -219,6 +219,14 @@ try {
   // Prüfungsübersicht
   q('[data-view=exam]').click();await pause(400);exams=[{id:id('e'),title:'Klausur 9a',username:'admin',status:'ended',started_at:0,ends_at:1,device_ids:[1,2,3,4,5],results:{end:{collection:{download:'#',results:[]}}}}];examState='idle';renderExams();
   q('#exam-ended .closure button').click();o.closure=await until(()=>q('#exam-ended .cl-summary'));
+  // Prüfung beenden: Warnung, wenn der Server nicht einsammeln kann (C17-010)
+  const base=window.fetch;let link={configured:true,ready:false};window.fetch=async(u,opt)=>String(u).endsWith('/api/connections')?(link?J({transfer:link}):new Response('{"error":"x"}',{status:500})):base(u,opt);
+  const note=q('#exam-end-transfer'),shown=()=>!note.classList.contains('hidden'),ask=async v=>{link=v;q('#exam-end-dialog').close();openEnd({id:id('e'),title:'T',device_ids:[1]});await pause(150);};
+  await ask({configured:true,ready:false});o.endWarn=shown()&&note.textContent.includes('known_hosts')&&note.getBoundingClientRect().right<=window.innerWidth;
+  q('#exam-end-collect').click();o.endWarnNoCollect=!shown();q('#exam-end-collect').click();o.endWarnBack=shown();
+  await ask({configured:false,ready:false});o.endUnset=shown()&&note.textContent.includes('nicht eingerichtet');
+  await ask({configured:true,ready:true});o.endReady=!shown();
+  await ask(null);o.endCheckFailed=shown()&&note.textContent.includes('nicht prüfen');q('#exam-end-dialog').close();window.fetch=base;
   const lab=qa('#exam-ended .cl-summary .chip').map(c=>c.textContent.trim());o.fourCategories=['✓ Vollständig','◐ Unvollständig','? Unverifiziert','✕ Fehlerhaft','– Fehlend'].every(x=>lab.includes(x))&&new Set(lab).size===lab.length;
   o.rows=qa('#exam-ended .closure tbody tr').length===5&&q('#exam-ended .closure').textContent.includes('Datei fehlt')&&q('#exam-ended .closure').textContent.includes('Durchlauf 2');
   o.archiveState=q('#exam-ended .cl-archive').textContent.includes('noch nicht bestätigt')&&q('#exam-ended').textContent.includes('keine Bestätigung');

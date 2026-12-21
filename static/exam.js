@@ -92,7 +92,23 @@ $("#exam-note-form").addEventListener("submit", async e => {
   try { const r = await api("/api/action", { method: "POST", body: JSON.stringify({ action: "nachricht", device_ids: examEnding.device_ids, text: $("#exam-note-text").value.trim() }) }); $("#exam-note-dialog").close(); message("Hinweis gesendet an " + r.results.filter(x => x.ok).length + " von " + r.results.length + " Geräten", r.results.some(x => !x.ok)); }
   catch (err) { $("#exam-note-error").textContent = err.message; } finally { b.disabled = false; }
 });
-function openEnd(x) { examEnding = x; $("#exam-end-title").textContent = "Prüfung „" + x.title + "“ beenden"; $("#exam-end-error").textContent = ""; $("#exam-end-dialog").showModal(); }
+function openEnd(x) { examEnding = x; $("#exam-end-title").textContent = "Prüfung „" + x.title + "“ beenden"; $("#exam-end-error").textContent = ""; $("#exam-end-dialog").showModal(); checkEndTransfer(); }
+// C17-010: vor dem Beenden sagen, wenn der Server gar nicht einsammeln kann. Sperrt nichts, Beenden bleibt möglich.
+let endTransfer = null;
+function paintEndTransfer() {
+  const note = $("#exam-end-transfer"), st = endTransfer;
+  const warn = !$("#exam-end-collect").checked || !st ? ""
+    : st === "error" ? "Ob Abgaben eingesammelt werden können, ließ sich nicht prüfen."
+    : st.configured && st.ready ? ""
+    : (st.configured ? "Der Server kann die SFTP-Schlüsseldatei oder known_hosts nicht nutzen." : "Die Dateiübertragung ist auf dem Server nicht eingerichtet.") + " Abgaben werden so nicht eingesammelt, die Prüfung bleibt dann offen. Bitte die Administration informieren.";
+  note.textContent = warn; note.classList.toggle("hidden", !warn);
+}
+async function checkEndTransfer() {
+  endTransfer = null; paintEndTransfer();
+  try { endTransfer = (await api("/api/connections")).transfer; } catch (e) { endTransfer = "error"; }
+  paintEndTransfer();
+}
+$("#exam-end-collect").addEventListener("change", paintEndTransfer);
 $("#exam-end-cancel").addEventListener("click", () => $("#exam-end-dialog").close());
 $("#exam-end-form").addEventListener("submit", async e => {
   e.preventDefault(); const b = $("#exam-end-submit"); b.disabled = true; $("#exam-end-error").textContent = "";
