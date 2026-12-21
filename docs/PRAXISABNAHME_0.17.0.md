@@ -657,6 +657,28 @@ Stand `842f36b`, auf dem Testserver eingespielt (`app.py`, `static/exam.js`; Sic
 | Ältere Prüfung „QA C26 Zweite“ (zuvor falsche Warnung) | bestanden: Ergebnisse auf erreicht nachgelesen |
 | 1280×900 und 390×844 | kein horizontales Scrollen, keine Skriptfehler |
 
+## Nachtrag 21.12.2026: Abbruch während eines laufenden Auftrags (Gerät 3)
+
+Agent 0.9.7, Server mit Stand `842f36b`. Root-Agent jeweils mit `SIGKILL` beendet, während der Auftrag nachweislich lief. Damit das Zeitfenster sicher getroffen wird, wurde vorher der ausführende Prozess gebremst (Sitzungs-Agent: CPU-Limit) oder angehalten (Helfer, Synchronisation).
+
+| Fall | Ergebnis |
+| --- | --- |
+| Vorschaubild | bestanden: `unknown`, ID in `seen.json`, keine zweite Ausführung |
+| Nachricht | bestanden: erst `delivered`, nach der Anzeigemeldung `running`, ohne Lesebestätigung nach 10 Minuten `unknown`; Verwerfen wird abgelehnt |
+| Bildschirmsperre | Status bestanden (`unknown`), Sperre wurde trotzdem verhängt; **C17-029** |
+| Entsperren danach | bestanden: `success`, Bildschirm frei |
+| Prüfungsstart, Helfer beim Wegsichern | bestanden: Datei vollständig gesichert, Server meldet „Wegsichern nicht bestätigt“ (vorsichtig) |
+| Prüfungsende, vor Beginn des Einsammelns | bestanden: `unverifiziert`, Datei im Archiv. Die Sperre wurde nicht ausgeführt und als `unknown` geführt |
+| Prüfungsende, während der Synchronisation | bestanden: Gerät schreibt die Abschluss-ID, Server meldet `unverifiziert`, kein falsches `ok` |
+| Erneutes Einsammeln danach | bestanden: `ok` mit Abschluss-ID |
+| `kill -9` Server während eines zugestellten Auftrags | bestanden: `unknown` („Server wurde neu gestartet“), das spätere Ergebnis wird als `success` übernommen |
+
+Alle Agentenabbrüche: Neustart durch systemd nach 10 Sekunden. Nicht geprüft: Abbruch während Abmelden, Neustart, Herunterfahren, Internetsperre und Programmstart.
+
+**C17-029 (P3, Sicherheit, Einstufung ist ein Vorschlag):** Wird der Root-Agent zwischen Zustellung und Antwort einer Sperre beendet, verhängt der Sitzungs-Agent die Sperre, der Agent merkt sie sich aber nicht (`held.json` leer). Wird danach der Sitzungs-Agent beendet, bleibt der Bildschirm offen (Gegenprobe ohne Abbruch: Sperre wird wiederhergestellt). Voraussetzung ist ein Absturz in einem Fenster von Sekundenbruchteilen; Schüler können den Root-Agenten nicht beenden. Die Lehrkraft sieht `unknown`, keinen Erfolg. Vorschlag: die Sperre vor der Übergabe an den Sitzungs-Agenten festhalten.
+
+**C17-028** ist ein Doppel von C17-021 (gleiche Ursache). Beide sind mit `842f36b` behoben.
+
 ## Nachtrag 21.12.2026: Nachprüfung C17-019 und C17-020
 
 Stand `406564d`. Server: `app.py` als Patch eingespielt (Sicherung `/var/backups/c17-019-fix-20261221`). Agent 0.9.3 (Entwicklungsschlüssel) über den Server an Gerät 3 und 4 verteilt, beide `success`, Fähigkeiten vollständig nach 15 s.
@@ -690,7 +712,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | Zertifikatserneuerung, Widerruf, Wiederanmeldung | **bestanden** | Grundablauf und sieben Abbruchfälle bestanden. Abgelaufenes Zertifikat mit Registrierungscode bestanden (21.12.2026). Serverabsturz während der Bestätigung bestanden (21.12.2026). Client-Neustart an drei Stellen bestanden (21.12.2026). |
 | Prüfungsabschluss, Archiv, Datensicherheit | **teilweise** | Mischbetrieb (Gerät mit und ohne `exam-close/1`), Archiv, Nachsammeln, Archivbestätigung bestanden, in diesen Fällen ohne falsches „ok“. Automatisches Ende im Normalbetrieb und bei Einsammelfehler bestanden, nach Serverausfall über das Ende nach der Korrektur bestanden (C17-020). Ende mit Dateiverteilung geprüft (21.12.2026), dabei C17-026 gefunden; behoben und auf Gerät 3 nachgeprüft. Offen: viele Geräte. Neustart beim Einsammeln geprüft (21.12.2026): Serverneustart bestanden, Client-Neustart zunächst fehlgeschlagen (C17-024), nach Korrektur bestanden. |
 | Agent-Update, Rückstufung, Mischbetrieb | **teilweise** | Update und Rückstufung, Fehlerpfade (Manipulation, Signatur, Gesundheitsprüfung, Abbruch), Rollout 0.9.1 über den Server bestanden. Rückstufungsschutz bestanden (21.12.2026). Offen: Kompatibilitätsverstoß, voller Datenträger, Stromverlust, widerrufener Signaturschlüssel. |
-| Serverneustart, Netzunterbrechung, Prozessabbruch | **teilweise** | Upload: Verbindungsabbruch, Serverneustart, `kill -9`, Sitzungsablauf bestanden. Abbruch des Agenten (`kill -9`) geprüft: Root-Agent bestanden, Sitzungsagent bei aktiver Sperre nach der Korrektur bestanden (C17-019). Offen: Abbruch während eines laufenden Auftrags, Stromunterbrechung des Servers, WLAN-Wechsel. |
+| Serverneustart, Netzunterbrechung, Prozessabbruch | **teilweise** | Upload: Verbindungsabbruch, Serverneustart, `kill -9`, Sitzungsablauf bestanden. Abbruch des Agenten (`kill -9`) geprüft: Root-Agent bestanden, Sitzungsagent bei aktiver Sperre nach der Korrektur bestanden (C17-019). Abbruch während eines laufenden Auftrags geprüft (21.12.2026, C17-029). Offen: Stromunterbrechung des Servers, WLAN-Wechsel. |
 | Browserkompatibilität, Lasttest | **teilweise / offen** | Chrome (1280/820/390 px) bestanden, nur kosmetische Befunde. Safari (Mac, iPad), Firefox, Edge nicht geprüft. Lasttest nicht ausgeführt. |
 | Kompatibilität mit v0.16.0 | **bestanden** | Server 0.16.0 mit Agent 0.8.0/0.9.0 und Rückkehr zu 0.17.0 verlustfrei; Server 0.17.0 mit Agent 0.7.2/0.8.0/0.9.0. |
 | Async-Server als künftiger Standard | **nicht bewertet** | Entscheidungsgrundlage fehlt (Lasttest, Dauerbetrieb). Empfehlung: Thread-Server bleibt Standard. |
@@ -720,7 +742,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-018 | P3 | `/favicon.ico` liefert 404 | offen |
 | C17-019 | P2 | Beenden des Sitzungsagenten hebt die Bildschirmsperre auf | behoben: Sperre wird wiederhergestellt, Sitzungsagent neu gestartet und die Lehrkraft gewarnt (Agent 0.9.6), praktisch nachgewiesen |
 | C17-020 | P2 | Nachgeholtes automatisches Ende ohne Nachricht und Sperre (Agenten noch nicht verbunden) | behoben, praktisch nachgewiesen |
-| C17-021 | P3 | Falsche Warnung „Beim Start nicht erreicht“ | offen |
+| C17-021 | P3 | Falsche Warnung „Beim Start nicht erreicht“ | behoben (`842f36b`), auf dem Testserver nachgewiesen (= C17-028) |
 | C17-022 | P2 | Ausgeblendetes Sperrfenster bleibt weg, Server meldet weiter gesperrt | behoben (Agent 0.9.4), nach Rollout auf Gerät 3 und 4 praktisch nachgewiesen |
 | C17-023 | P3 | Geräteverwaltung zeigt beim Zertifikat den Fehler eines früheren, verworfenen Erneuerungsantrags weiter an | offen |
 | C17-024 | P1 | Nach Client-Neustart (Profilreset) gilt eine leere Abgabe als vollständig | behoben (`b092f9e`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
@@ -728,15 +750,16 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-026 | P2 | Abgaben der vorigen Prüfung landen ohne Neustart im Archiv der nächsten | behoben (`9245dc3`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
 | C17-027 | P3 | Verteilte Dateien mit Kennung im Namen, ohne Umlaute, Doppel bei erneuter Verteilung | offen |
 | C17-028 | P3 | Prüfungskarte meldet im Agentenbetrieb erreichte Geräte als „nicht erreicht“ | behoben (`842f36b`), auf dem Testserver praktisch nachgewiesen |
+| C17-029 | P3 | Nach Agentenabbruch während einer Sperre wird sie nicht festgehalten | offen |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
 1. Die Korrekturen (`fix/c17-007-delivered-at`) sind geprüft im Hauptzweig; Server und Agent 0.9.1 (oder höher) mit dem **Release-Schlüssel** gebaut und signiert (`check --release` und `debcheck --release` fehlerfrei; heute meldet `check --release` das Paket 0.9.1 erwartungsgemäß als mit dem Entwicklungsschlüssel signiert).
-2. Die offenen Sicherheits- und Datenpflichtprüfungen sind ausgeführt: Prüfungsabschluss (C17-026 behoben; Client-Rollout auf alle Geräte nachgewiesen), Agent-Update (Kompatibilitätsverstoß, voller Datenträger, widerrufener Schlüssel), Prozessabbruch während eines laufenden Auftrags, Stromunterbrechung des Servers.
+2. Die offenen Sicherheits- und Datenpflichtprüfungen sind ausgeführt: Prüfungsabschluss (C17-026 behoben; Client-Rollout auf alle Geräte nachgewiesen), Agent-Update (Kompatibilitätsverstoß, voller Datenträger, widerrufener Schlüssel), Stromunterbrechung des Servers.
 3. C17-003 am echten Server mit belegten Übertragungsplätzen bestätigt und mindestens ein Lasttest mit 25 Geräten (oder dem tatsächlichen Schulbetrieb) bestanden.
 4. Safari (Mac und iPad) und Firefox sind geprüft; C17-016 ist für Tablets bewertet (820 px war ohne Befund).
 5. Der Upload ist mindestens einmal mit 100 MiB in 8-MiB-Teilen auf einem schnellen Netz geprüft (Hinweis: Auflage zum Zeitlimit der Oberfläche, C17-006).
 
 **Auflagen nach der Freigabe (P3, nicht blockierend):** C17-009 bis C17-018 und die genannten Kleinbefunde, davon zuerst C17-015 (Hinweis an Clients, 409 `state` zu wiederholen).
 
-**Korrekturaufträge an Claude (Entwicklung):** (0) C17-024 erledigt, (1) C17-014 erledigt, (2) C17-009 und C17-010 erledigt (bis `6490200`, Server, Installer und Dashboard; praktisch nachgewiesen), (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten, (5) C17-019 und C17-020 im Code behoben (bis `406564d`, praktisch nachgewiesen), danach C17-021, C17-025 und C17-027. C17-028 ist erledigt. C17-026 ist auf Gerät 3 erledigt, der Client-Rollout steht aus. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
+**Korrekturaufträge an Claude (Entwicklung):** (0) C17-024 erledigt, (1) C17-014 erledigt, (2) C17-009 und C17-010 erledigt (bis `6490200`, Server, Installer und Dashboard; praktisch nachgewiesen), (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten, (5) C17-019 und C17-020 im Code behoben (bis `406564d`, praktisch nachgewiesen), danach C17-021, C17-025, C17-027 und C17-029. C17-028 ist erledigt. C17-026 ist auf Gerät 3 erledigt, der Client-Rollout steht aus. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
