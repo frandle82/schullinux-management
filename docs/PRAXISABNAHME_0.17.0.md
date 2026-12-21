@@ -526,7 +526,16 @@ Stand bis `8cc9592` (Agent 0.9.5, Server, Dashboard). Gerät 3, Root-Agent und R
 | Zeit bis zur Warnung | 18 s und 45 s; Wiederherstellung selbst nach 14 s. Ursache der 45 s: Meldung vor der lokalen Prüfung zusammengestellt |
 | Abmelden durch die Lehrkraft mit neu gestartetem Agenten | BESTANDEN, Einheit endet, keine Restprozesse; nach Neuanmeldung genau Aufseher und Kindprozess |
 
-Die verspätete Meldung und die nur zufällige Warnung nach einem einzelnen Eingriff ins Fenster sind im Code behoben (bis `f634f91`, Agent 0.9.6, automatisierte Tests); Rollout und Messung am Gerät stehen aus.
+Die verspätete Meldung und die nur zufällige Warnung nach einem einzelnen Eingriff ins Fenster sind im Code behoben (bis `f634f91`, Agent 0.9.6, automatisierte Tests); Rollout und Messung am Gerät siehe unten.
+
+**Messung mit Agent 0.9.6 (Gerät 3 und 4, über den Server ausgerollt, installierte Dateien stimmen mit dem Commit überein), je drei Durchläufe:**
+
+| Eingriff | Protokolleintrag am Server | Sichtbar im Dashboard |
+| --- | --- | --- |
+| Aufseher und Kindprozess beendet (Gerät 3; 10 s Schonfrist) | 12, 12, 14 s | 15, 23, 32 s |
+| Sperrfenster einmal ausgeblendet (Gerät 4) | 4, 2, 3 s | 15, 2, 12 s |
+
+BESTANDEN: alle sechs Eingriffe führten zur Warnung, die nach dem Entsperren verschwand. Die Serveruhr ist nicht per NTP synchronisiert; die Protokollzeiten sind auf etwa ±3 s genau. Der Rest bis zur Anzeige ist der Abfrageabstand des Dashboards (etwa 20 s).
 
 ## Nachtrag 21.12.2026: Nachprüfung C17-019 und C17-020
 
