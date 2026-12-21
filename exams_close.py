@@ -83,6 +83,38 @@ def recover(c, now=None):
     return len(ids)
 
 
+ARCHIVE_LOST = ("Archiv auf dem Server beschädigt (z. B. Stromausfall). Bitte erneut einsammeln, aber nur, solange auf dem Gerät keine neue Prüfung "
+                "begonnen hat; sonst liegen die Abgaben in der Gerätesicherung (sudo schulprofil abgaben)")
+
+
+def check_archives(c, base):
+    """Vorhandene, aber unlesbare Sammelarchive (C17-032) gelten nicht mehr als gesichert: Geräte lassen sich erneut einsammeln.
+    Fehlende Dateien bleiben unberührt (Aufbewahrungsfrist löscht Archive). Gibt die betroffenen Prüfungen zurück; der Aufrufer schreibt fest."""
+    exams = set()
+    known = c.execute("SELECT id FROM transfers WHERE kind='collect' UNION SELECT id FROM archive_meta").fetchall()
+    skip = {r[0] for r in c.execute("SELECT id FROM archive_meta WHERE status='beschaedigt'")}
+    for aid in [r[0] for r in known if r[0] not in skip]:
+        path = Path(base) / f"{aid}.zip"
+        if not path.is_file() or zipfile.is_zipfile(path):
+            continue
+        LOG.error("Sammelarchiv %s ist beschädigt und gilt nicht als gesichert", aid)
+        c.execute("INSERT OR IGNORE INTO archive_meta(id,exam_id,status,created_at,downloaded_at) VALUES(?,NULL,'beschaedigt',?,NULL)", (aid, _now()))
+        c.execute("UPDATE archive_meta SET status='beschaedigt' WHERE id=?", (aid,))
+        old = c.execute("SELECT details FROM transfers WHERE id=?", (aid,)).fetchone()
+        if old:
+            entries = [{**e, "ok": False, "status": "fehler", "error": ARCHIVE_LOST} for e in json.loads(old[0] or "[]")]
+            c.execute("UPDATE transfers SET status='partial',details=? WHERE id=?", (json.dumps(entries, ensure_ascii=False), aid))
+        lost = json.dumps({"m": "-", "p": [ARCHIVE_LOST]}, ensure_ascii=False)
+        for row in c.execute("SELECT id,exam_id FROM exam_closures WHERE archive_id=?", (aid,)).fetchall():
+            c.execute("UPDATE exam_closure_devices SET state='fehler',verification=? WHERE closure_id=? AND state IN ('ok','unvollstaendig','unverifiziert')", (lost, row["id"]))
+            c.execute("UPDATE exam_closures SET state='failed',archive_id=NULL,error=? WHERE id=?", (ARCHIVE_LOST, row["id"]))
+            exams.add(row["exam_id"])
+        for job in c.execute("SELECT id FROM transfer_jobs WHERE archive_id=?", (aid,)).fetchall():
+            c.execute("UPDATE transfer_job_items SET state='failed',verification='',error_code='archive_damaged',error=? WHERE job_id=? AND state='ok'", (ARCHIVE_LOST, job["id"]))
+            c.execute("UPDATE transfer_jobs SET state='partial',archive_id=NULL,error_code='archive_damaged',error=? WHERE id=?", (ARCHIVE_LOST, job["id"]))
+    return sorted(exams)
+
+
 def has_closure(c, exam_id):
     return c.execute("SELECT 1 FROM exam_closures WHERE exam_id=?", (str(exam_id),)).fetchone() is not None
 
@@ -345,7 +377,7 @@ def _write_archive(job, closure, exam_id, archive_id, received_all, outcome, ite
                 for filename, source in files:
                     z.write(source, f"{DEPS['folder_name'](device['name'])}-{did}/{filename}")
         os.chmod(partial, 0o600)
-        partial.replace(archive)
+        storage.publish(partial, archive)
     finally:
         partial.unlink(missing_ok=True)
     verdicts = [v[0] for v in outcome.values()]

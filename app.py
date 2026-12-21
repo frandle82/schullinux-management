@@ -163,8 +163,11 @@ def init_db(recover=True):
    agent_server.recover(c)
    tw();transfers.recover(c);exams_close.recover(c);c.commit()  # Zeilen fremder Dienstlaufkennung: running/cancelling -> unknown, nie automatische Wiederholung
    c.execute("UPDATE maintenance_runs SET status='interrupted',finished_at=? WHERE status='running'",(int(time.time()),))
+   damaged=exams_close.check_archives(c,DATA/"collections")  # C17-032
+  else:damaged=[]
   pw=os.getenv("SCHULLINUX_INITIAL_PASSWORD")
   if pw and not c.execute("SELECT 1 FROM users").fetchone(): c.execute("INSERT INTO users(username,password,role,created_at) VALUES(?,?,?,?)",("admin",password_hash(pw),"administrator",now()))
+ for exam_id in damaged:mark_exam(exam_id,exams_close.view(exam_id))  # erst nach dem Festschreiben: eigene Verbindung
 def columns(c,table): return {r[1] for r in c.execute(f"PRAGMA table_info({table})")}
 def migrate(c):
  """Nicht-destruktive Migration der 0.1-Tabellen; IDs und Nutzdaten bleiben erhalten."""
@@ -772,7 +775,7 @@ def _collect_archive(user,devices):
    for result in results:
     for filename,source in received.get(result["id"],[]):
      z.write(source,f"{folder_name(result['name'])}-{result['id']}/{filename}",compress_type=zipfile.ZIP_STORED if Path(filename).suffix.lower() in COMPRESSED_SUFFIXES else None)
-  os.chmod(partial,0o600);partial.replace(archive)
+  os.chmod(partial,0o600);storage.publish(partial,archive)
  finally:
   partial.unlink(missing_ok=True);shutil.rmtree(work,ignore_errors=True)
  overall=collection_summary(results)["status"] if ctx else None
@@ -1235,9 +1238,10 @@ def mark_exam(exam_id,v):
    r=c.execute("SELECT * FROM exams WHERE id=?",(exam_id,)).fetchone()
    if not r or not v:return
    results=json.loads(r["results"]);end=results.get("end",{});end.update(v.get("details",{}));end["closure"]=v["id"];end["attempt"]=v["attempt"]
-   if v["archive_id"]:
+   archive=v["archive_id"] or end.get("collection",{}).get("id")  # ohne verbliebenes Archiv: Zeilen trotzdem nachführen
+   if archive:
     rows=[{"id":x["device_id"],"name":x["name"],"ok":x["state"]=="ok","status":x["state"] if x["state"] in exams_close.VERDICTS else "fehler","files":[],"skipped":[],**({"error":x["error"] or x["label"]} if x["state"]!="ok" else {}),"verification":{"status":x["state"],"summary":x["label"]}} for x in v["devices"]]
-    end["collection"]={"id":v["archive_id"],"download":f"/api/files/collections/{v['archive_id']}.zip","results":rows,**collection_summary(rows)}
+    end["collection"]={"id":archive,"download":f"/api/files/collections/{archive}.zip","results":rows,**collection_summary(rows)}
    results["end"]=end
    if r["status"]=="running" and (v["archive_id"] or v["state"]=="done"):c.execute("UPDATE exams SET status='ended',ended_at=?,results=? WHERE id=? AND status='running'",(int(time.time()),json.dumps(results),exam_id))
    else:c.execute("UPDATE exams SET results=? WHERE id=?",(json.dumps(results),exam_id))
@@ -2034,6 +2038,8 @@ def api(env,start):
   if not entry or (user["role"]!="administrator" and entry["username"]!=user["username"]): return respond(start,"404 Not Found",{"error":"Archiv nicht gefunden"})
   archive=(DATA/"collections"/f"{m.group(1)}.zip").resolve(); root=(DATA/"collections").resolve()
   if root not in archive.parents or not archive.is_file():return respond(start,"404 Not Found",{"error":"Archiv nicht gefunden"})
+  with con() as c:lost=c.execute("SELECT 1 FROM archive_meta WHERE id=? AND status='beschaedigt'",(m.group(1),)).fetchone()
+  if lost or not archive.stat().st_size:return respond(start,"409 Conflict",{"error":exams_close.ARCHIVE_LOST})
   return download_tracked(start,archive,"schullinux-abgaben.zip",env,m.group(1))
  if path=="/api/retention" and method=="GET":
   u=protect_read(env)

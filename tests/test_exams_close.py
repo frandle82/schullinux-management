@@ -143,6 +143,81 @@ class ClosureCase(ApiCase):
         return {d['device_id']: d['state'] for d in self.view(eid)['devices']}
 
 
+class DurableArchiveTest(ClosureCase):
+    """C17-032: Archive liegen vor dem Erfolgseintrag auf dem Datenträger; beschädigte gelten nicht als gesichert."""
+
+    def damage(self):
+        self.supported = {7001, 7002}
+        self.end(self.exam())
+        aid = self.view()['archive_id']
+        (app.DATA / 'collections' / f'{aid}.zip').write_bytes(b'')  # Zustand nach dem Stromausfall
+        return aid
+
+    def check(self):
+        with app.con() as c:
+            exams = exams_close.check_archives(c, app.DATA / 'collections')
+        for exam in exams:
+            app.mark_exam(exam, exams_close.view(exam))
+        return exams
+
+    def test_publish_syncs_file_then_directory(self):
+        order, real_sync, real_replace = [], os.fsync, os.replace
+        with patch.object(os, 'fsync', lambda fd: (order.append('fsync'), real_sync(fd))), \
+             patch.object(os, 'replace', lambda a, b: (order.append('replace'), real_replace(a, b))):
+            self.supported = {7001, 7002}
+            self.end(self.exam())
+        start = order.index('replace')
+        self.assertEqual(order[start - 1:start + 2], ['fsync', 'replace', 'fsync'])
+
+    def test_damaged_archive_is_not_secured_and_can_be_collected_again(self):
+        aid = self.damage()
+        eid = '0000000000000000000000000000ee01'
+        with app.con() as c:
+            self.assertTrue(exams_close.exam_secured(c, eid))
+        self.assertEqual(self.check(), [eid])
+        self.assertEqual(self.states(), {7001: 'fehler', 7002: 'fehler'})
+        self.assertIn('erneut einsammeln', self.view()['devices'][0]['error'])
+        with app.con() as c:
+            self.assertFalse(exams_close.exam_secured(c, eid))
+            results = json.loads(c.execute("SELECT results FROM exams WHERE id=?", (eid,)).fetchone()[0])
+            self.assertEqual(c.execute("SELECT status FROM archive_meta WHERE id=?", (aid,)).fetchone()[0], 'beschaedigt')
+        self.assertEqual([r['ok'] for r in results['end']['collection']['results']], [False, False])
+        self.assertEqual(self.check(), [])  # nur einmal
+        app.exams_close.recollect({'username': 'admin'}, eid, None, True)
+        for _ in range(500):
+            if self.view()['state'] not in exams_close.OPEN_STATES:
+                break
+            time.sleep(0.01)
+        self.assertEqual(self.states(), {7001: 'ok', 7002: 'ok'})
+
+    def test_plain_collection_is_marked_and_download_refused(self):
+        aid = hexid(0x3201)
+        path = app.DATA / 'collections' / f'{aid}.zip'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b'')
+        with app.con() as c:
+            c.execute("DELETE FROM transfers WHERE id=?", (aid,))
+            c.execute("DELETE FROM archive_meta WHERE id=?", (aid,))
+            c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)", (aid, '2026-12-21T00:00:00+00:00', 'admin', 'collect', 'abgaben.zip', 'completed',
+                                                                  json.dumps([{'id': 7001, 'name': 'a', 'ok': True}])))
+        url, head = f'/api/files/collections/{aid}.zip', self.login()
+        self.assertEqual(self.call(url, headers=head)[0], '409 Conflict')
+        self.check()
+        path.write_bytes(b'x' * 100)  # auch ein markiertes, nicht leeres Archiv wird nicht ausgeliefert
+        self.assertEqual(self.call(url, headers=head)[0], '409 Conflict')
+        with app.con() as c:
+            row = c.execute("SELECT status,details FROM transfers WHERE id=?", (aid,)).fetchone()
+        self.assertEqual((row[0], json.loads(row[1])[0]['ok']), ('partial', False))
+
+    def test_intact_and_removed_archives_stay_untouched(self):
+        self.supported = {7001, 7002}
+        self.end(self.exam())
+        self.assertEqual(self.check(), [])
+        (app.DATA / 'collections' / f"{self.view()['archive_id']}.zip").unlink()  # Aufbewahrungsfrist
+        self.assertEqual(self.check(), [])
+        self.assertEqual(self.states(), {7001: 'ok', 7002: 'ok'})
+
+
 class ClosureFlowTest(ClosureCase):
     def test_nonce_device_is_ok_and_legacy_device_at_most_unverified(self):
         self.supported = {7001}

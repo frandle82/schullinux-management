@@ -332,3 +332,16 @@ def log_deletion(c, actor, category, object_id="", count=0, size=0, reason="admi
     cur = c.execute("INSERT INTO deletion_log(at,actor,category,object_id,count,bytes,reason,dry_run) VALUES(?,?,?,?,?,?,?,?)",
                     (now if now is not None else now_s(), str(actor)[:80], category, str(object_id)[:80], int(count), int(size), reason, 1 if dry_run else 0))
     return cur.lastrowid
+
+
+def publish(partial, target):
+    """Fertige Datei dauerhaft unter ihren Namen bringen (C17-032): Inhalt und Verzeichniseintrag liegen auf dem Datenträger,
+    bevor der Aufrufer den Erfolg in der Datenbank festhält. Ohne das hinterlässt ein Stromausfall eine leere Datei."""
+    for path, step in ((partial, lambda: os.replace(partial, target)), (os.path.dirname(os.path.abspath(target)), None)):
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        if step:
+            step()
