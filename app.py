@@ -527,7 +527,7 @@ MAX_SKIPPED=200
 COMPRESSED_SUFFIXES=frozenset({".zip",".jpg",".jpeg",".png",".gif",".webp",".mp3",".mp4",".m4a",".ogg",".mkv",".webm",".pdf",".docx",".xlsx",".pptx",".odt",".ods",".odp",".gz",".7z",".xz",".bz2"})
 def sftp(host,commands):
  cfg=transfer_config(); key=Path(cfg["identity_file"]); known=Path(cfg["known_hosts"])
- if not key.is_file() or not known.is_file():raise RuntimeError("SFTP-Schlüssel oder known_hosts fehlt")
+ if not readable_file(key) or not readable_file(known):raise RuntimeError("SFTP-Schlüssel oder known_hosts fehlt oder ist für den Dienst nicht lesbar")
  args=["sftp","-q","-b","-","-i",str(key),"-oBatchMode=yes","-oStrictHostKeyChecking=yes",f"-oUserKnownHostsFile={known}",f"-oConnectTimeout={int(cfg.get('connect_timeout',10))}",f"{cfg.get('user','slmc-transfer')}@{host}"]
  # UTF-8-Locale: sonst gibt sftp Umlaute in "ls" als Oktalfolgen aus.
  try:run=subprocess.run(args,input=("\n".join(commands)+"\n").encode(),stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=int(cfg.get("timeout",60)),env={**os.environ,"LC_ALL":"C.UTF-8"})
@@ -984,10 +984,17 @@ def maintenance_config():
  try:return json.loads(MAINT_CFG.read_text())
  except (FileNotFoundError,PermissionError):raise ValueError("Wartung ist nicht konfiguriert (siehe deployment/README.md)")
 def non_empty_file(path):
- try:p=Path(str(path));return p.is_file() and p.stat().st_size>0
+ # Liest wirklich: stat() allein meldet eine für den Dienstnutzer gesperrte Datei als vorhanden (C17-010).
+ try:
+  p=Path(str(path))
+  if not p.is_file():return False
+  with p.open("rb") as handle:return bool(handle.read(1))
+ except OSError:return False
+def readable_file(path):
+ try:return Path(path).is_file() and os.access(path,os.R_OK)
  except OSError:return False
 def channel_state(cfg_path):
- """Gemeinsamer Verbindungsstatus eines SSH-Kanals: configured=Konfiguration lesbar, ready=Schlüssel und known_hosts vorhanden und nicht leer (leere known_hosts lässt jede Verbindung scheitern). Keine Pfade oder Schlüsselinhalte nach außen."""
+ """Gemeinsamer Verbindungsstatus eines SSH-Kanals: configured=Konfiguration lesbar, ready=Schlüssel und known_hosts für den Dienst lesbar und nicht leer (leere known_hosts lässt jede Verbindung scheitern). Keine Pfade oder Schlüsselinhalte nach außen."""
  try:cfg=json.loads(Path(cfg_path).read_text())
  except (OSError,ValueError):return {"configured":False,"ready":False}
  if not isinstance(cfg,dict):return {"configured":False,"ready":False}

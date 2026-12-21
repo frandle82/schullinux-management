@@ -189,6 +189,47 @@ class ClosureFlowTest(ClosureCase):
         self.assertEqual(set(self.states().values()), {'unverifiziert'}, 'ohne Abschluss-ID nie ok, egal was gespeichert wurde')
 
 
+class NothingSecuredTest(ClosureCase):
+    EXAM = '0000000000000000000000000000ee01'
+
+    def status(self):
+        with app.con() as c:
+            return c.execute("SELECT status FROM exams WHERE id=?", (self.EXAM,)).fetchone()[0]
+
+    def unreachable(self, device, target):
+        raise app.SftpLost('Connection closed')
+
+    def test_all_devices_fail_leaves_exam_running_without_archive(self):
+        before = set((app.DATA / 'collections').glob('*.zip'))
+        row = self.exam()
+        with patch.object(app, 'collect_from_device', self.unreachable):
+            with self.assertRaises(exams_close.ClosureFailed) as ctx:
+                self.end(row)
+        self.assertIn('kein Archiv', str(ctx.exception))
+        v = self.view()
+        self.assertEqual((v['state'], v['archive_id']), ('failed', None))
+        self.assertEqual(self.states(), {7001: 'fehler', 7002: 'fehler'})
+        self.assertIn('Connection closed', v['devices'][0]['error'])
+        self.assertEqual(self.status(), 'running')
+        self.assertEqual(set((app.DATA / 'collections').glob('*.zip')), before)
+        self.end(row)   # erneutes Beenden sammelt ein und schließt die Prüfung
+        self.assertEqual((self.status(), self.view()['attempt']), ('ended', 2))
+
+    def test_one_reachable_device_is_enough_for_an_archive(self):
+        original = self.collect
+        def half(device, target):
+            return self.unreachable(device, target) if device['id'] == 7001 else original(device, target)
+        with patch.object(app, 'collect_from_device', half):
+            self.end(self.exam())
+        self.assertEqual((self.view()['state'], self.status()), ('partial', 'ended'))
+
+    def test_reached_device_with_empty_folder_counts_as_collected(self):
+        self.supported = {7001, 7002}
+        self.files = {7001: {}, 7002: {}}
+        self.end(self.exam())
+        self.assertEqual((self.view()['state'], self.status()), ('done', 'ended'))
+
+
 class ClosureRestartTest(ClosureCase):
     def test_existing_closure_row_prevents_second_automatic_end(self):
         row = self.exam(auto={'collect': True, 'lock': True})

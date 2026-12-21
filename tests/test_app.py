@@ -443,6 +443,14 @@ class AppTest(unittest.TestCase):
    self.assertNotIn(str(key),json.dumps(r))
    known.write_text('');self.assertEqual(self.call('/api/connections',headers=thead)[2]['maintenance'],{'configured':True,'ready':False})
    known.write_text('y');key.write_text('');self.assertEqual(self.call('/api/connections',headers=thead)[2]['maintenance'],{'configured':True,'ready':False})
+   key.write_text('x');app.TRANSFER_CFG.write_text(app.MAINT_CFG.read_text())
+   self.assertEqual(self.call('/api/connections',headers=thead)[2]['transfer'],{'configured':True,'ready':True})
+   if os.geteuid()!=0:  # C17-010: vorhanden, aber für den Dienstnutzer gesperrt
+    key.chmod(0)
+    try:
+     self.assertEqual(self.call('/api/connections',headers=thead)[2]['transfer'],{'configured':True,'ready':False})
+     with self.assertRaisesRegex(RuntimeError,'nicht lesbar'):app.sftp('pc.local',['ls'])
+    finally:key.chmod(0o600)
    app.TRANSFER_CFG=old_t;app.MAINT_CFG=Path(app.DATA)/'fehlt.json'
    status,_,r=self.call('/api/maintenance','POST',{'action':'status','device_ids':[401]},head);self.assertEqual(status,'400 Bad Request');self.assertIn('nicht konfiguriert',r['error'])
    app.MAINT_CFG=Path(app.DATA)/'maintenance.json';app.MAINT_CFG.write_text('{}')

@@ -20,6 +20,7 @@ LABEL = {"ok": "vollständig", "unvollstaendig": "unvollständig", "unverifizier
 SYNC_WAIT = 90
 JOB_WAIT = 1800
 SAVE_MAX = 600
+NOTHING_SECURED = "Von keinem Gerät konnten Abgaben eingesammelt werden. Es wurde kein Archiv angelegt."
 CAPABILITY = "exam-close/1"
 SLEEP = time.sleep
 _PREP = {}   # Abschluss-ID -> {Geräte-ID: Prüfdaten}; nur im Speicher (nach Neustart gibt es bewusst keine Wiederholung)
@@ -310,6 +311,12 @@ def executor(job, items, ctl):
 
 
 def _write_archive(job, closure, exam_id, archive_id, received_all, outcome, items, ctl):
+    # Nichts gesichert (jedes Gerät gescheitert): kein leeres Archiv, die Prüfung bleibt running (C17-009).
+    # Ein erreichtes Gerät mit leerem Abgabeordner zählt als eingesammelt.
+    if not (any(files for _, files in received_all.values()) or any(v[0] in ("ok", "unverifiziert") for v in outcome.values())):
+        _record_devices(job, items, outcome)
+        _finish_items(items, outcome, ctl)
+        return
     base = Path(DEPS["data"]) / "collections"
     archive, partial = base / f"{archive_id}.zip", base / f"{archive_id}.zip.part"
     try:
@@ -330,6 +337,17 @@ def _write_archive(job, closure, exam_id, archive_id, received_all, outcome, ite
         c.execute("INSERT INTO transfers VALUES(?,?,?,?,?,?,?)", (archive_id, time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime()), job["owner_name"], "collect", "abgaben.zip",
                                                               "completed" if status == "vollstaendig" else "partial", json.dumps(results)))
         c.execute("INSERT OR REPLACE INTO archive_meta(id,exam_id,status,created_at,downloaded_at) VALUES(?,?,?,?,NULL)", (archive_id, exam_id, status, _now()))
+        c.commit()
+    finally:
+        c.close()
+    _record_devices(job, items, outcome)
+    ctl.set_archive(archive_id)
+    _finish_items(items, outcome, ctl)
+
+
+def _record_devices(job, items, outcome):
+    c = _con()
+    try:
         for item in items:
             verdict, text, problems, method = outcome.get(item["seq"], ("fehler", "Nicht verarbeitet", [], "-"))
             c.execute("UPDATE exam_closure_devices SET state=?,verification=? WHERE closure_id=? AND device_id IS ?",
@@ -337,7 +355,9 @@ def _write_archive(job, closure, exam_id, archive_id, received_all, outcome, ite
         c.commit()
     finally:
         c.close()
-    ctl.set_archive(archive_id)
+
+
+def _finish_items(items, outcome, ctl):
     for item in items:
         verdict, text, problems, method = outcome.get(item["seq"], ("fehler", "Nicht verarbeitet", [], "-"))
         if verdict == "ok":
@@ -390,6 +410,8 @@ def settle(cid, now=None):
         archive = job["archive_id"]
         all_ok = devices and all(d["state"] == "ok" for d in devices)
         state = "done" if (archive and all_ok and job["state"] == "done") else "partial" if archive else "failed"
+        if not archive:
+            error = error or job["error"] or NOTHING_SECURED
         summary = json.loads(row["summary"] or "{}")
         summary["counts"] = {k: sum(1 for d in devices if d["state"] == k) for k in VERDICTS}
         c.execute("UPDATE exam_closures SET state=?,archive_id=?,summary=?,finished_at=?,reserved_bytes=0,error=? WHERE id=? AND state IN ('collecting','archiving')",
