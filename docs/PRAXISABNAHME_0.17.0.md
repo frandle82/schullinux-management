@@ -756,6 +756,22 @@ Praktisch (Testserver, Gerät 3 und 4; der Fehlschlag auf Gerät 3 wurde durch k
 
 Die Archive der alten Prüfungen enthielten keine Datei der neuen. Je ein Durchlauf; die Anzeige im Dashboard wurde nicht angesehen.
 
+## Nachtrag: Netzverlust und Adresswechsel am Client (A2, A3; 21.12.2026)
+
+**Grenze:** Gerät 3 ist eine VM mit virtueller Netzwerkkarte ohne WLAN. Geprüft wurden die Netzfolgen eines Wechsels (Verbindung weg, neue Adresse), nicht Funk, Anmeldung am Zugangspunkt oder Roaming. Server mit Stand `f673294`, Agent 0.9.7. Je ein Durchlauf.
+
+| Fall | Ergebnis |
+| --- | --- |
+| 20 s getrennt, Bildschirm gesperrt, Nachricht und Bildschirmfoto während des Ausfalls | Nachricht nach Rückkehr genau einmal ausgeführt; Foto während des Ausfalls ohne Bild (Fehlerliste), danach normal; Entsperren erfolgreich |
+| 25 s getrennt mitten im Einsammeln (40 MB) | Übertragung lief nach Rückkehr weiter, `ok`, SHA-256 gleich |
+| 120 s getrennt mitten im Einsammeln | 502 „Von keinem Gerät …“ nach 74 s, kein Archiv, Prüfung läuft weiter; Sperre blieb (`held.json`, nach Rückkehr `screen_lock` wahr); zweiter Abschluss `ok`, SHA-256 gleich |
+| Neue Adresse 10.1.1.231 | Agent nach etwa 68 s neu verbunden; Nachricht (nach Wiederverbindung), Sperren, Bildschirmfoto, Entsperren erfolgreich; Einsammeln scheitert mit 502 (Geräteadresse bleibt 10.1.1.100), kein falsches `ok` |
+| Abschluss 20 s nach Rückkehr zur alten Adresse | Agent noch nicht neu verbunden (erst nach etwa 57 s): Nachricht, Sperre und Abschlussauftrag `unknown`, Abschluss nach 181 s `unvollstaendig` mit vorhandener Datei; erneutes Einsammeln `ok` |
+
+**A2: bestanden.** **A3: teilweise.** Keine Doppelausführung und kein falsches `ok`, aber ein Prüfungsabschluss erzeugte drei Aufträge `unknown` statt höchstens eines (C17-034).
+
+Ein erster Versuch mit `ip addr` zählt nicht: NetworkManager trug die alte Adresse binnen Sekunden wieder ein. Die wiederholte Prüfung setzte die Adresse zur Laufzeit über `nmcli device modify`; das gespeicherte Profil blieb unverändert. Testdateien, die drei dabei entstandenen Sicherungen und der Test-Admin sind entfernt; die Testprüfungen „QA34“ bis „QA37“ verbleiben auf dem Server.
+
 ## Nachtrag 21.12.2026: Nachprüfung C17-019 und C17-020
 
 Stand `406564d`. Server: `app.py` als Patch eingespielt (Sicherung `/var/backups/c17-019-fix-20261221`). Agent 0.9.3 (Entwicklungsschlüssel) über den Server an Gerät 3 und 4 verteilt, beide `success`, Fähigkeiten vollständig nach 15 s.
@@ -789,7 +805,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | Zertifikatserneuerung, Widerruf, Wiederanmeldung | **bestanden** | Grundablauf und sieben Abbruchfälle bestanden. Abgelaufenes Zertifikat mit Registrierungscode bestanden (21.12.2026). Serverabsturz während der Bestätigung bestanden (21.12.2026). Client-Neustart an drei Stellen bestanden (21.12.2026). |
 | Prüfungsabschluss, Archiv, Datensicherheit | **teilweise** | Mischbetrieb (Gerät mit und ohne `exam-close/1`), Archiv, Nachsammeln, Archivbestätigung bestanden, in diesen Fällen ohne falsches „ok“. Automatisches Ende im Normalbetrieb und bei Einsammelfehler bestanden, nach Serverausfall über das Ende nach der Korrektur bestanden (C17-020). Ende mit Dateiverteilung geprüft (21.12.2026), dabei C17-026 gefunden; behoben und auf Gerät 3 nachgeprüft. Offen: viele Geräte. Neustart beim Einsammeln geprüft (21.12.2026): Serverneustart bestanden, Client-Neustart zunächst fehlgeschlagen (C17-024), nach Korrektur bestanden. |
 | Agent-Update, Rückstufung, Mischbetrieb | **teilweise** | Update und Rückstufung, Fehlerpfade (Manipulation, Signatur, Gesundheitsprüfung, Abbruch), Rollout 0.9.1 über den Server bestanden. Rückstufungsschutz bestanden (21.12.2026). Kompatibilitätsverstoß, voller Datenträger und widerrufener Schlüssel bestanden (21.12.2026; C17-030, C17-031). Offen: Stromverlust. |
-| Serverneustart, Netzunterbrechung, Prozessabbruch | **teilweise** | Upload: Verbindungsabbruch, Serverneustart, `kill -9`, Sitzungsablauf bestanden. Abbruch des Agenten (`kill -9`) geprüft: Root-Agent bestanden, Sitzungsagent bei aktiver Sperre nach der Korrektur bestanden (C17-019). Abbruch während eines laufenden Auftrags geprüft (21.12.2026, C17-029). Stromunterbrechung des Servers geprüft (21.12.2026): zunächst nicht bestanden (C17-032), nach der Korrektur bestanden. Offen: WLAN-Wechsel. |
+| Serverneustart, Netzunterbrechung, Prozessabbruch | **teilweise** | Upload: Verbindungsabbruch, Serverneustart, `kill -9`, Sitzungsablauf bestanden. Abbruch des Agenten (`kill -9`) geprüft: Root-Agent bestanden, Sitzungsagent bei aktiver Sperre nach der Korrektur bestanden (C17-019). Abbruch während eines laufenden Auftrags geprüft (21.12.2026, C17-029). Stromunterbrechung des Servers geprüft (21.12.2026): zunächst nicht bestanden (C17-032), nach der Korrektur bestanden. Netzverlust und Adresswechsel am Client geprüft (21.12.2026, kabelgebundene VM): A2 bestanden, A3 nur teilweise (C17-034, C17-035). Offen: echter WLAN-Funkwechsel. |
 | Browserkompatibilität, Lasttest | **teilweise / offen** | Chrome (1280/820/390 px) bestanden, nur kosmetische Befunde. Safari (Mac, iPad), Firefox, Edge nicht geprüft. Lasttest nicht ausgeführt. |
 | Kompatibilität mit v0.16.0 | **bestanden** | Server 0.16.0 mit Agent 0.8.0/0.9.0 und Rückkehr zu 0.17.0 verlustfrei; Server 0.17.0 mit Agent 0.7.2/0.8.0/0.9.0. |
 | Async-Server als künftiger Standard | **nicht bewertet** | Entscheidungsgrundlage fehlt (Lasttest, Dauerbetrieb). Empfehlung: Thread-Server bleibt Standard. |
@@ -832,6 +848,8 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-031 | P3 | Server-Widerruf hängt am Verbleib des widerrufenden Pakets | offen |
 | C17-032 | P1 | Sammelarchive nach Stromausfall leer, gelten weiter als gesichert | behoben (`930e899`), auf dem Testserver praktisch nachgewiesen |
 | C17-033 | P2 | Erneutes Einsammeln nach einer späteren Prüfung ordnet deren Abgaben der älteren zu (aus dem Quelltext) | behoben (`f673294`), am Testserver nachgeprüft |
+| C17-034 | P3 | Nach einem Adresswechsel zeigt der Server den Agenten rund eine Minute weiter als „verbunden“; Aufträge in dieser Zeit enden `unknown` und werden nicht wiederholt, ein Prüfungsabschluss dauert dann 3 min und wird `unvollstaendig` | offen |
+| C17-035 | P3 | Einsammeln und Verteilen nutzen die eingetragene Geräteadresse; bekommt das Gerät eine neue, scheitern sie, während Liveaktionen weiter funktionieren. Voraussetzung (feste Adresse oder Name) ist nicht dokumentiert, die Oberfläche weist nicht darauf hin | offen |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
