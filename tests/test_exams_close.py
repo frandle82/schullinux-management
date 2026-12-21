@@ -72,6 +72,7 @@ class ClosureCase(ApiCase):
             self.mode[d['id']] = 'good'
         with app.con() as c:
             c.execute("DELETE FROM exam_closures")
+            c.execute("DELETE FROM exam_device_starts")
             c.execute("DELETE FROM exams WHERE id LIKE '0000%'")
         for target, fake in (('device_action', lambda u, d, a, p: self.calls.append(a) or []), ('selected_devices', lambda ids: [d for d in self.devs if d['id'] in ids]),
                              ('exam_supported', lambda c: set(self.supported)), ('exam_agent_jobs', self.agent_job), ('fetch_manifest_raw', lambda host, work, did: self.raw(did)),
@@ -475,6 +476,63 @@ class RecollectTest(ClosureCase):
         self.assertEqual(self.view()['state'], 'done')
         with self.assertRaises(ValueError):
             exams_close.recollect({'username': 'admin'}, '0000000000000000000000000000ee01')
+
+
+class LaterExamTest(ClosureCase):
+    """C17-033: Nach dem Beginn einer neueren Prüfung gehört der Abgabeordner nicht mehr zur alten."""
+    OLD, NEW = '0000000000000000000000000000ee01', '0000000000000000000000000000ee02'
+
+    def start(self, devices, marker=True):
+        with app.con() as c:
+            if marker:
+                exams_close.mark_start(c, self.NEW, 'Nachschreiber', devices)
+            else:   # Prüfung aus der Zeit vor dem Merker
+                c.execute("DELETE FROM exams WHERE id=?", (self.NEW,))
+                c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices,results) VALUES(?,?,?,?,?,?,?,?)", (self.NEW, 'Nachschreiber', 'admin', 'ended', 1, 2, json.dumps(list(devices)), '{}'))
+
+    def recollect(self, ids=None):
+        return exams_close.recollect({'username': 'admin'}, self.OLD, ids)
+
+    def check_refused(self, marker):
+        self.supported = {7001}
+        self.end(self.exam())
+        self.start([7002], marker)
+        with self.assertRaisesRegex(ValueError, 'Nachschreiber'):
+            self.recollect([7002])
+        device = next(d for d in self.view()['devices'] if d['device_id'] == 7002)
+        self.assertIn('Nachschreiber', device['error'])
+        self.assertEqual(self.view()['attempt'], 1)
+
+    def test_recollect_is_refused_after_a_later_start(self):
+        self.check_refused(True)
+
+    def test_recollect_is_refused_for_a_later_exam_without_marker(self):
+        self.check_refused(False)
+
+    def test_later_start_during_collection_keeps_its_files_out(self):
+        self.supported = {7001}
+        self.end(self.exam())
+        first = self.view()['archive_id']
+        collect = app.collect_from_device
+
+        def overtaken(device, target):
+            self.start([device['id']])
+            return collect(device, target)
+        with patch.object(app, 'collect_from_device', overtaken):
+            self.recollect([7002])
+            self.assertTrue(transfers.wait_idle(20))
+        exams_close.tick()
+        self.assertEqual(self.states()[7002], 'fehler')
+        self.assertEqual(self.view()['archive_id'], first, 'kein Archiv mit fremden Abgaben')
+
+    def test_other_devices_and_own_marker_do_not_block(self):
+        self.supported = {7001}
+        with app.con() as c:
+            exams_close.mark_start(c, self.OLD, 'Klausur', [7001, 7002])
+        self.end(self.exam())
+        self.start([7001])
+        self.recollect([7002])
+        self.assertTrue(transfers.wait_idle(20))
 
 
 class ConfirmationRetentionTest(ClosureCase):

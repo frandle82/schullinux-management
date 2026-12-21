@@ -343,6 +343,9 @@ class AppTest(unittest.TestCase):
     self.assertEqual(self.call('/api/exams','POST',bad,thead)[0],'400 Bad Request',bad)
    self.assertEqual(self.call('/api/exams','POST',good,{})[0],'403 Forbidden')
    status,_,r=self.call('/api/exams','POST',good,thead);self.assertEqual(status,'201 Created')
+   with app.con() as c:  # C17-033: Merker je Gerät
+    for did in good['device_ids']:self.assertIsNone(app.exams_close.later_start(c,r['exam']['id'],did))
+    self.assertEqual({x['exam_id'] for x in c.execute("SELECT exam_id FROM exam_device_starts WHERE device_id IN (%s)"%','.join('?'*len(good['device_ids'])),good['device_ids'])},{r['exam']['id']})
    exam=r['exam'];self.assertEqual(exam['status'],'running');self.assertEqual(exam['ends_at']-exam['started_at'],45*60)
    self.assertEqual(sorted(h for h,_ in tcalls),['pr1.local','pr2.local']);self.assertEqual(tcalls[0][1],fid)
    self.assertTrue(all('Mathe Klausur' in c[1][0][2]['text'] for c in vcalls))

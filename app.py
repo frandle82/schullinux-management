@@ -2313,13 +2313,15 @@ def api(env,start):
     busy=set(EXAM_STARTING)
     for r in c.execute("SELECT devices FROM exams WHERE status='running'"):busy|=set(json.loads(r["devices"]))
    if busy&set(ids):raise ValueError("Mindestens ein Gerät ist bereits in einer laufenden Prüfung")
+   exam=uuid.uuid4().hex
+   with con() as c:exams_close.mark_start(c,exam,title,ids)  # vor dem Wegsichern (C17-033)
    EXAM_STARTING.update(ids)
   try:
    submission_results=exam_begin_devices(u["username"],ids)  # vor Verteilung und Nachricht (C17-026)
    file_results=distribute_files(devices,files) if files else []
    text=f"Die Prüfung „{title}“ beginnt. Dauer: {minutes} Minuten."
    message_results=device_action(u,devices,"nachricht",{"text":text})
-   exam=uuid.uuid4().hex;started=int(time.time());results={"start":{"files":[f.name.split("-",1)[1] for f in files],"file_results":file_results,"message_results":message_results}}
+   started=int(time.time());results={"start":{"files":[f.name.split("-",1)[1] for f in files],"file_results":file_results,"message_results":message_results}}
    if submission_results is not None:results["start"]["submission_results"]=submission_results
    if auto_end:results["start"]["auto_end"]=auto_end
    with con() as c:c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices,results) VALUES(?,?,?,?,?,?,?,?)",(exam,title,u["username"],"running",started,started+minutes*60,json.dumps(ids),json.dumps(results)))

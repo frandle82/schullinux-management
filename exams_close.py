@@ -32,6 +32,7 @@ DDL = (
     "archive_id TEXT,summary TEXT NOT NULL DEFAULT '{}',reserved_bytes INTEGER NOT NULL DEFAULT 0 CHECK(reserved_bytes>=0),boot_id TEXT NOT NULL DEFAULT '',"
     "created_at INTEGER NOT NULL,finished_at INTEGER,error TEXT NOT NULL DEFAULT '',UNIQUE(exam_id,attempt))",
     "CREATE UNIQUE INDEX IF NOT EXISTS exam_closures_open ON exam_closures(exam_id) WHERE state IN ('claimed','messaging','locking','collecting','archiving')",
+    "CREATE TABLE IF NOT EXISTS exam_device_starts(device_id INTEGER PRIMARY KEY,exam_id TEXT NOT NULL,title TEXT NOT NULL)",
     "CREATE TABLE IF NOT EXISTS exam_closure_devices(closure_id TEXT NOT NULL REFERENCES exam_closures(id) ON DELETE CASCADE,seq INTEGER NOT NULL,"
     "device_id INTEGER REFERENCES devices(id) ON DELETE SET NULL,device_name TEXT NOT NULL DEFAULT '',nonce_hash TEXT NOT NULL DEFAULT '',"
     "agent_job_id TEXT NOT NULL DEFAULT '',supported INTEGER NOT NULL DEFAULT 0,manifest_sha256 TEXT NOT NULL DEFAULT '',"
@@ -297,6 +298,27 @@ def check_reset(info, started, now):
     info["problems"] = [text] + list(info["problems"])
 
 
+def mark_start(c, exam_id, title, device_ids):
+    """C17-033: je Gerät die zuletzt begonnene Prüfung. Steht vor dem Wegsichern der alten Abgaben, gilt also auch bei abgebrochenem Start."""
+    c.executemany("INSERT OR REPLACE INTO exam_device_starts(device_id,exam_id,title) VALUES(?,?,?)", [(d, str(exam_id), title) for d in device_ids])
+
+
+def later_start(c, exam_id, device_id):
+    """Titel einer Prüfung, die auf dem Gerät nach dieser begonnen hat, sonst None. Ihr Abgabeordner gehört dann nicht mehr zu dieser."""
+    row = c.execute("SELECT exam_id,title FROM exam_device_starts WHERE device_id=?", (device_id,)).fetchone()
+    if row:
+        return row["title"] if row["exam_id"] != str(exam_id) else None
+    # Prüfungen von vor diesem Stand haben keinen Merker
+    for r in c.execute("SELECT title,devices FROM exams WHERE (started_at,rowid)>(SELECT started_at,rowid FROM exams WHERE id=?) ORDER BY started_at", (str(exam_id),)):
+        if device_id in json.loads(r["devices"]):
+            return r["title"]
+    return None
+
+
+def later_start_text(title):
+    return f"Inzwischen hat auf diesem Gerät die Prüfung „{title}“ begonnen; erneutes Einsammeln würde deren Abgaben holen. Ältere Abgaben gegebenenfalls direkt am Gerät holen (sudo schulprofil abgaben)"
+
+
 def hmac_eq(a, b):
     import hmac
     return hmac.compare_digest(str(a).encode("utf-8", "replace"), str(b).encode("ascii", "replace"))
@@ -342,6 +364,16 @@ def executor(job, items, ctl):
                 if need:
                     ctl.reserve(need, add=True, path=work)
                 received, skipped, failed = DEPS["collect_from_device"](device, work)
+                c = _con()
+                try:
+                    newer = later_start(c, exam_id, did)   # erst nach dem Abholen prüfen: der Merker entsteht vor dem Wegsichern
+                finally:
+                    c.close()
+                if newer is not None:
+                    for _, path in received:
+                        path.unlink(missing_ok=True)
+                    outcome[item["seq"]] = ("fehler", later_start_text(newer), [later_start_text(newer)], "-")
+                    continue
                 problems = list(info["problems"])
                 check = DEPS["verify_manifest"](info["manifest"], info["mstate"], received, failed, problems)
                 status = worse(check["status"], info["cap"])
@@ -590,6 +622,10 @@ def recollect(user, exam_id, device_ids=None, is_admin=False):
         targets = [t for t in targets if t["device_id"] in active]
         if not targets:
             raise ValueError("Keines der gewählten Geräte ist noch aktiv")
+        newer = {t["device_id"]: later_start(c, exam_id, t["device_id"]) for t in targets}
+        targets = [t for t in targets if newer[t["device_id"]] is None]
+        if not targets:
+            raise ValueError(later_start_text(next(iter(newer.values()))))
         last = c.execute("SELECT since FROM exam_closures WHERE exam_id=? ORDER BY attempt LIMIT 1", (str(exam_id),)).fetchone()
         cid, attempt = _open_row(c, exam_id, user, False, last[0] if last else _now(), False, True, [active[t["device_id"]] for t in targets], state="collecting")
         owner = _owner(c, user["username"])
@@ -629,8 +665,12 @@ def view_c(c, exam_id):
         data = _parse(d["verification"])
         state = d["state"]
         verdict = state if state in VERDICTS else "fehlend"
+        error = list(data.get("p", []))
+        newer = later_start(c, exam_id, d["device_id"]) if state != "ok" and d["device_id"] is not None else None
+        if newer is not None:
+            error.insert(0, later_start_text(newer))
         devices.append({"device_id": d["device_id"], "name": d["device_name"], "state": state, "label": LABEL.get(verdict, LABEL["fehlend"]),
-                        "verification": data.get("m", ""), "error": "; ".join(data.get("p", []))[:600] if state != "ok" else "", "attempt": attempt})
+                        "verification": data.get("m", ""), "error": "; ".join(dict.fromkeys(error))[:600] if state != "ok" else "", "attempt": attempt})
     summary = {"expected": len(devices), **{k: sum(1 for x in devices if x["state"] == k) for k in VERDICTS}}
     summary["fehlend"] = summary["expected"] - sum(summary[k] for k in VERDICTS)
     archives = [{"id": r["archive_id"], "attempt": r["attempt"]} for r in rows if r["archive_id"]]

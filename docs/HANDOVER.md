@@ -7,7 +7,7 @@ Start: Repository und Branch prüfen, AGENTS.md lesen, docs/CURRENT_STATE.md und
 ## Nächster Schritt
 C17-026 (21.12.2026, lokal): Prüfungsstart sichert alte Abgaben weg (Agent 0.9.7, `exam-start/1`). Automatisierte Tests und Browsertest grün, auf dem Testserver und Gerät 3 nachgeprüft (Gerät 4 nicht aktualisiert). C17-032 (21.12.2026, P1): im Code behoben (Archive mit `fsync`, Prüfung auf beschädigte Archive beim Start, Download 409). Automatisierte Tests und Browsertest grün, auf dem Testserver mit wiederholtem Stromausfall nachgeprüft.
 
-C17-033 (21.12.2026, offen, P2, aus dem Quelltext, nicht praktisch geprüft): Erneutes Einsammeln nach einer späteren Prüfung auf demselben Gerät kann deren Abgaben der älteren Prüfung zuordnen und als `ok` werten, weil das Wegsichern beim Prüfungsstart nicht wie ein Profilreset im Manifest steht.
+C17-033 (21.12.2026, lokal behoben, P2): Nach dem Beginn einer neueren Prüfung auf einem Gerät lehnt „erneut einsammeln“ das Gerät für die ältere ab; ein während des Abholens begonnener Start verwirft die geholten Dateien. Merker `exam_device_starts` entsteht vor dem Wegsichern, gilt also auch bei abgebrochenem oder das Gerät nicht erreichendem Start (bewusst vorsichtig). 1309 Tests (236 übersprungen) und Browsertest grün, noch nicht auf dem Testserver nachgeprüft.
 
 C17-029 (21.12.2026, offen, P3): Stirbt der Root-Agent während einer Sperre, wird sie nicht in `held.json` festgehalten; siehe Audit-Bericht. C17-028 = C17-021 (Prüfungskarte zeigt offene Nachrichtenaufträge als „nicht erreicht“) ist im Code behoben, automatisierte Tests grün, auf dem Testserver nachgeprüft. Rollout: Server, Agentenupdate 0.9.7 und je Client der Transfer-Installer.
 
