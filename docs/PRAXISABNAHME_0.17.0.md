@@ -502,7 +502,9 @@ Gerät 3, Agent 0.9.3, Bildschirmsperre vom Server. Ein Programm mit Schülerrec
 | Ausblenden alle 50 ms über 45 s bzw. 30 s | Server meldet „nicht gesperrt“ (BESTANDEN). Die Meldung folgt um bis zu etwa 25 s verzögert, in beide Richtungen. Während des Eingriffs ist der Bildschirm nicht verlässlich gesperrt |
 | Hinweisfenster der Eingabesperre ausblenden | BESTANDEN, Hinweis und Sperre der Tastatur nach 2,5 s wieder da |
 
-Der erste Lauf am Gerät scheiterte (falsche Bibliothek für `XShapeQueryExtents`, von der Test-Attrappe nicht erkannt) und deckte die zu frühe Meldung „gesperrt“ im Root-Agenten auf; beides ist korrigiert. Offen: Rollout des Pakets 0.9.4 über den Server, skalierte Bildschirme und mehrere Monitore am Gerät, dauerhaft darübergelegtes fremdes Fenster.
+Der erste Lauf am Gerät scheiterte (falsche Bibliothek für `XShapeQueryExtents`, von der Test-Attrappe nicht erkannt) und deckte die zu frühe Meldung „gesperrt“ im Root-Agenten auf; beides ist korrigiert. **Nachprüfung nach Rollout (21.12.2026, Gerät 3 und 4, 1280×800):** Paket 0.9.4 über den Server ausgerollt, beide Geräte nach höchstens 9 s `success` mit vollständigen Fähigkeiten; installierte Dateien stimmen mit dem Commit überein, die Sitzungsagenten haben sich ohne Neuanmeldung neu gestartet. BESTANDEN auf beiden Geräten: ohne Eingriff unverändert; alle fünf Einzeleingriffe nach 2,5 s rückgängig; Hinweisfenster der Eingabesperre wiederhergestellt; keine Fehler im Journal. Dauereingriff 60 s: Server meldet 17 s und 32 s nach Beginn „nicht gesperrt“, 18 s nach Ende wieder „gesperrt“.
+
+Offen: skalierte Bildschirme und mehrere Monitore am Gerät, dauerhaft darübergelegtes fremdes Fenster.
 
 ## Nachtrag 21.12.2026: Nachprüfung C17-019 und C17-020
 
@@ -568,7 +570,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-019 | P2 | Beenden des Sitzungsagenten hebt die Bildschirmsperre auf | Sperre wird wiederhergestellt (Agent 0.9.3), praktisch nachgewiesen; Meldung an die Lehrkraft offen (Restpunkt, Auflage) |
 | C17-020 | P2 | Nachgeholtes automatisches Ende ohne Nachricht und Sperre (Agenten noch nicht verbunden) | behoben, praktisch nachgewiesen |
 | C17-021 | P3 | Falsche Warnung „Beim Start nicht erreicht“ | offen |
-| C17-022 | P2 | Ausgeblendetes Sperrfenster bleibt weg, Server meldet weiter gesperrt | im Code behoben (Agent 0.9.4), am Gerät mit vorübergehend eingesetzten Dateien nachgewiesen; Rollout des signierten Pakets offen |
+| C17-022 | P2 | Ausgeblendetes Sperrfenster bleibt weg, Server meldet weiter gesperrt | behoben (Agent 0.9.4), nach Rollout auf Gerät 3 und 4 praktisch nachgewiesen |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
