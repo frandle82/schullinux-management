@@ -114,6 +114,16 @@ class LockLog(unittest.TestCase):
             c.close()
         self.assertIn('Datenbanksperre gescheitert', '\n'.join(logs.output))
 
+    def test_long_held_transaction_is_logged_with_its_origin(self):
+        with patch.object(app, 'LOCK_WAIT_LOG', 0.2), self.assertLogs(app.LOG, 'WARNING') as logs:
+            with app.con() as c:
+                c.execute("INSERT INTO devices(id,name,host,enabled) VALUES(8,'x','x',1)")
+                time.sleep(0.4)
+        text = '\n'.join(logs.output)
+        self.assertIn('Datenbanksperre gehalten', text)
+        self.assertIn('INSERT INTO devices', text)
+        self.assertIn('test_long_held_transaction', text)
+
     def test_fast_writes_and_reads_are_silent(self):
         with patch.object(app, 'LOCK_WAIT_LOG', 5), self.assertNoLogs(app.LOG, 'WARNING'):
             with app.con() as c:

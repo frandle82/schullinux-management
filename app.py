@@ -66,6 +66,7 @@ class Connection(sqlite3.Connection):
  """Der with-Block beendet auch die Verbindung; sonst sammeln sich mit vielen Agenten offene Dateien bis zum Systemlimit.
  Diagnose C17-037: ein Schreibvorgang, der länger als LOCK_WAIT_LOG auf die Datenbanksperre wartet (oder daran scheitert), wird mit
  Wartezeit, Anweisungsanfang und aufrufender Stelle protokolliert; ohne SQL-Parameter, also ohne personenbezogene Daten."""
+ _held=None
  def execute(self,sql,*a):
   if not LOCK_WAIT_LOG or not sql.lstrip()[:7].upper().startswith(_WRITE_WORDS):return super().execute(sql,*a)
   start=time.monotonic()
@@ -74,13 +75,28 @@ class Connection(sqlite3.Connection):
    if "locked" in str(e) or "busy" in str(e):self._lock_report(sql,start,"gescheitert")
    raise
   if time.monotonic()-start>=LOCK_WAIT_LOG:self._lock_report(sql,start,"gewartet")
+  if self._held is None and self.in_transaction:self._held=(time.monotonic(),self._where(sql),time.thread_time())  # ab hier hält diese Verbindung die Schreibsperre
   return result
+ def _release(self,how,call):
+  held,self._held=self._held,None
+  if held is None:return call()
+  start=time.monotonic()
+  try:return call()
+  finally:
+   now=time.monotonic()
+   if now-held[0]>=LOCK_WAIT_LOG:LOG.warning("Datenbanksperre gehalten: %.1f s (davon %s %.1f s, Rechenzeit des Threads %.2f s) ab %s [Thread %s]",now-held[0],how,now-start,time.thread_time()-held[2],held[1],threading.current_thread().name)
+ def commit(self):return self._release("Commit",super().commit)
+ def rollback(self):return self._release("Rollback",super().rollback)
+ @staticmethod
+ def _where(sql,skip=2):
+  return "\"%s\" (%s)"%(" ".join(sql.split())[:50]," < ".join(f"{os.path.basename(f.filename)}:{f.lineno}:{f.name}" for f in reversed(traceback.extract_stack(limit=9)[:-skip])))
  @staticmethod
  def _lock_report(sql,start,outcome):
-  where=" < ".join(f"{os.path.basename(f.filename)}:{f.lineno}:{f.name}" for f in reversed(traceback.extract_stack(limit=8)[:-2]))
-  LOG.warning("Datenbanksperre %s: %.1f s bei \"%s\" (%s) [Thread %s]",outcome,time.monotonic()-start," ".join(sql.split())[:60],where,threading.current_thread().name)
+  LOG.warning("Datenbanksperre %s: %.1f s bei %s [Thread %s]",outcome,time.monotonic()-start,Connection._where(sql,3),threading.current_thread().name)
  def __exit__(self,*error):
-  try: return super().__exit__(*error)
+  try:
+   if error[0] is None:self.commit()
+   else:self.rollback()
   finally: self.close()
 class SharedPool:
  """Ein dauerhaft begrenzter Thread-Pool statt eines neuen je Anfrage: weniger Thread-Aufbau, feste Obergrenze für gleichzeitige
