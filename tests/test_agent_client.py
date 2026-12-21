@@ -37,7 +37,8 @@ class AgentCase(unittest.TestCase):
         self.helper_socket = self.dir / 'helper.sock'
         for patcher in (patch.object(agent, 'HELPER', str(self.helper_socket)), patch.object(agent, 'LINK', None),
                         patch.object(agent, 'INTERNET_CONF', self.dir / 'nicht-da'), patch.object(agent, 'SEEN', agent.collections.OrderedDict()),
-                        patch.object(agent, 'WAITING', {}), patch.dict(os.environ, {'SCHULLINUX_NO_CHANNEL': '1'})):
+                        patch.object(agent, 'WAITING', {}), patch.object(agent, 'HELD', {}),
+                        patch.object(agent, 'STATE', self.dir), patch.object(agent, 'EMERGENCY', self.dir / 'unlock'), patch.dict(os.environ, {'SCHULLINUX_NO_CHANNEL': '1'})):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.helper_calls = []
@@ -62,7 +63,7 @@ class AgentCase(unittest.TestCase):
 
 class VersionAndCapabilityTest(AgentCase):
     def test_version_and_protocol(self):
-        self.assertEqual((agent.VERSION, agent.PROTOCOL), ('0.9.2', 1))
+        self.assertEqual((agent.VERSION, agent.PROTOCOL), ('0.9.3', 1))
 
     def test_the_agent_needs_no_veyon(self):
         self.assertNotIn('veyon', (ROOT / 'client/schullinux-agent').read_text().lower())
@@ -291,6 +292,88 @@ class SessionJobResultTest(AgentCase):
         self.link(answer={'ok': True, 'executed': True})
         self.run_job('message', {'text': 'x'})
         self.assertEqual(agent.WAITING, {})
+
+
+class HeldLockTest(AgentCase):
+    """C17-019: Ein beendeter Sitzungs-Agent hebt eine Sperre nicht auf."""
+
+    def locked(self, **kwargs):
+        link = self.link(**kwargs)
+        self.assertTrue(self.run_job('screen-lock', {'text': 'Klausur', 'seconds': 600})['ok'])
+        link.requests.clear()
+        link.report['screen_lock'] = False   # neu gestarteter Sitzungs-Agent
+        return link
+
+    def test_a_lost_lock_is_set_again_with_the_remaining_time(self):
+        link = self.locked()
+        agent.restore_held()
+        message = link.requests[0][0]
+        self.assertEqual((message['op'], message['text']), ('lock', 'Klausur'))
+        self.assertTrue(590 <= message['seconds'] <= 600)
+        agent.restore_held()
+        self.assertEqual(len(link.requests), 1, 'wiederhergestellt: nicht noch einmal')
+
+    def test_input_lock_is_restored_too(self):
+        link = self.link()
+        self.run_job('input-lock', {'seconds': 60})
+        link.requests.clear()
+        link.report['input_lock'] = False
+        agent.restore_held()
+        self.assertEqual(link.requests[0][0]['op'], 'input-lock')
+
+    def test_a_held_lock_survives_a_restart_of_this_agent(self):
+        link = self.locked()
+        agent.HELD.clear()
+        agent.load_held()
+        agent.restore_held()
+        self.assertEqual(link.requests[0][0]['op'], 'lock')
+
+    def test_an_intact_lock_and_a_missing_session_are_left_alone(self):
+        link = self.locked()
+        link.report['screen_lock'] = True
+        agent.restore_held()
+        link.report['screen_lock'], link.caps = False, []
+        agent.restore_held()
+        self.assertEqual(link.requests, [])
+        self.assertIn('screen-lock', agent.HELD)
+
+    def test_unlock_ends_the_hold_even_if_the_session_agent_cannot_answer(self):
+        self.locked()
+        self.link(caps=[])
+        self.assertFalse(self.run_job('screen-unlock', job='b' * 32)['ok'])
+        self.assertEqual(agent.HELD, {})
+
+    def test_logout_by_the_teacher_ends_the_hold(self):
+        self.locked()
+        self.with_helper()
+        self.run_job('logout', job='b' * 32)
+        self.assertEqual(agent.HELD, {})
+
+    def test_emergency_release_on_the_device_wins(self):
+        link = self.locked()
+        agent.EMERGENCY.write_text('1')
+        os.utime(agent.EMERGENCY, (time.time() + 5,) * 2)
+        agent.restore_held()
+        self.assertEqual((link.requests, agent.HELD), ([], {}))
+
+    def test_an_expired_lock_is_forgotten_and_a_failed_lock_is_not_held(self):
+        link = self.locked()
+        agent.HELD['screen-lock']['until'] = time.time() + 5
+        agent.restore_held()
+        self.assertEqual((link.requests, agent.HELD), ([], {}))
+        self.link(answer={'ok': False, 'error': 'x', 'code': 'failed', 'executed': False})
+        self.run_job('screen-lock', {'text': 'x', 'seconds': 60}, job='c' * 32)
+        self.assertEqual(agent.HELD, {})
+
+    def test_the_wait_between_heartbeats_checks_locally(self):
+        link = self.locked()
+        link.sync = MagicMock(return_value=[])
+        clock = [0.0]
+        with patch.object(agent.time, 'monotonic', lambda: clock[0]), patch.object(agent, 'CHANNEL', None), \
+                patch.object(agent.time, 'sleep', lambda s: clock.__setitem__(0, clock[0] + s)):
+            agent.idle(25)
+        self.assertGreaterEqual(link.sync.call_count, 7)
+        self.assertEqual(clock[0], 25)
 
 
 class PowerTest(AgentCase):

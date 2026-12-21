@@ -10,7 +10,7 @@ import argparse, base64, collections, contextlib, hashlib, hmac, http.client, im
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION, PROTOCOL = "0.9.2", 1
+VERSION, PROTOCOL = "0.9.3", 1
 # Der Sitzungs-Agent darf zum Aushandeln etwa 12 s brauchen; der Server wartet 17 s (LIVE_WAIT).
 START_TIMEOUT = 15
 SESSION_SOCKET = os.getenv("SCHULLINUX_SESSION_SOCKET", "/run/schullinux-agent/session.sock")
@@ -291,7 +291,22 @@ def channel_beat(settings, context, body):
 
 
 def idle(seconds):
-    """Pause zwischen zwei Meldungen; über den Kanal endet sie früher, sobald der Server einen Auftrag zustellt."""
+    """Pause zwischen zwei Meldungen; läuft eine Sperre, wird dabei alle HELD_CHECK Sekunden lokal nachgesehen (ohne den Server
+    öfter anzusprechen)."""
+    global STREAMS
+    end, checked = time.monotonic() + seconds, False
+    while HELD and LINK and end - time.monotonic() > HELD_CHECK:
+        rest(HELD_CHECK)
+        if CHANNEL is not None and CHANNEL.inbox:
+            return
+        STREAMS = [x for x in LINK.sync(STREAMS) if x in STREAMS]
+        restore_held()
+        checked = True
+    rest(max(end - time.monotonic(), 0) if checked else seconds)
+
+
+def rest(seconds):
+    """Über den Kanal endet die Pause früher, sobald der Server einen Auftrag zustellt."""
     if CHANNEL is None:
         time.sleep(seconds)
     elif not CHANNEL.inbox:
@@ -751,6 +766,72 @@ def remember(job_id):
     return True
 
 
+# Laufende Sperren (C17-019). Der Sitzungs-Agent läuft im Schülerkonto und kann beendet werden; sein Nachfolger weiß nichts von der
+# Sperre. Deshalb merkt sich dieser Agent (außerhalb des Schülerkontos) Ende und Text und verhängt sie erneut.
+HELD = {}  # Aktion -> {"at": Beginn, "until": Ende (Unix-Zeit), "params": geprüfte Parameter}
+HELD_REPORT = {"screen-lock": "screen_lock", "input-lock": "input_lock"}
+HELD_ENDS = {"screen-unlock": "screen-lock", "input-unlock": "input-lock"}
+HELD_CHECK = 3  # Sekunden zwischen zwei lokalen Prüfungen, solange eine Sperre läuft
+EMERGENCY = Path("/run/schullinux-unlock")  # Notfallfreigabe (client/schullinux-unlock, nur root)
+
+
+def save_held():
+    try:
+        write("held.json", json.dumps(HELD))
+    except OSError:
+        pass  # ohne beschreibbaren Zustand bleibt die Sperre bis zum Neustart dieses Agenten gemerkt
+
+
+def load_held():
+    try:
+        values = json.loads((STATE / "held.json").read_text())
+        for action, entry in values.items():
+            if action in HELD_REPORT:
+                HELD[action] = {"at": float(entry["at"]), "until": float(entry["until"]),
+                                "params": clean_params(action, entry["params"])}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return
+
+
+def hold(action, params, result):
+    if action in HELD_REPORT and result["ok"]:
+        now = time.time()
+        HELD[action] = {"at": now, "until": now + params["seconds"], "params": params}
+        save_held()
+
+
+def forget_held(action):
+    """Die Lehrkraft beendet die Sperre (auch mit Abmelden, Neustart, Herunterfahren). Das gilt schon beim Auftrag, nicht erst beim
+    Erfolg: Sonst käme eine Sperre zurück, deren Aufhebung das Gerät gerade nicht ausführen konnte."""
+    ended = list(HELD) if action in POWER_ACTIONS else [HELD_ENDS.get(action)]
+    if [HELD.pop(name, None) for name in ended if name in HELD]:
+        save_held()
+
+
+def released_locally(since):
+    try:
+        return EMERGENCY.stat().st_mtime >= since
+    except OSError:
+        return False
+
+
+def restore_held():
+    """Nach jedem Abgleich: Meldet der Sitzungs-Agent eine gemerkte Sperre nicht mehr, wird sie mit der Restdauer neu verhängt."""
+    for action, entry in list(HELD.items()):
+        left = int(entry["until"] - time.time())
+        if left < 10 or released_locally(entry["at"]):
+            del HELD[action]
+            save_held()
+            continue
+        key = HELD_REPORT[action]
+        if not (LINK and LINK.connected() and SESSION_NEEDS[action] in LINK.caps) or LINK.report[key]:
+            continue
+        answer = LINK.request({"op": SESSION_OPS[action], "id": os.urandom(16).hex(), **entry["params"], "seconds": left}, JOB_TIMEOUT)
+        if answer and answer.get("ok") is True:
+            LINK.report[key] = True
+            print(f"Sperre ({action}) war aufgehoben, ohne dass sie beendet wurde, und ist wiederhergestellt", file=sys.stderr, flush=True)
+
+
 def job_answer(job_id, answer):
     """Übersetzt die Antwort von Sitzungs-Agent oder Helfer in eine Rückmeldung; beide gelten als unzuverlässig."""
     ok = answer.get("ok") is True
@@ -826,6 +907,7 @@ def job(command, received=None):
         params = clean_params(action, command.get("params"))
     except ValueError as error:
         return outcome(job_id, False, str(error), "invalid", False)
+    forget_held(action)
     if action in POWER_ACTIONS:
         if not os.path.exists(HELPER):
             return outcome(job_id, False, "Aktion nicht verfügbar", "unsupported", False)
@@ -847,6 +929,7 @@ def job(command, received=None):
     if answer is None:
         return outcome(job_id, False, "Sitzungs-Agent antwortet nicht", "failed")  # ausgeführt: unbekannt
     result = job_answer(job_id, answer)
+    hold(action, params, result)
     if action == "message" and params["confirm"] and result["ok"] and result.get("running"):
         WAITING[job_id] = time.monotonic()
     return result
@@ -1431,6 +1514,8 @@ def step(result, wait=25):
         del WAITING[job_id]
     if WAITING:
         wait = min(wait, 3)  # Ein Klick auf "Gelesen" soll nicht bis zu 25 s auf die Meldung warten.
+    if HELD and CHANNEL is None:
+        wait = min(wait, HELD_CHECK)  # ohne Kanal blockiert die Langabfrage die lokale Prüfung der Sperre
     if session_pending():
         wait = min(wait, 3)  # Startphase: eine offene Langabfrage würde die nach dem Abgleich geänderten Fähigkeiten aufhalten.
     renewal_tick()
@@ -1447,6 +1532,7 @@ def step(result, wait=25):
         keep = live if CONTROL_FILE.is_file() else [x for x in live if MODES.get(x) in ("ansehen", "vorschau")]
         # Nur bekannte Sitzungen melden: erfundene ließen den Server ständig sofort antworten.
         STREAMS = [x for x in LINK.sync(keep) if x in keep]
+        restore_held()
     commands = answer.get("commands") or []
     if commands:
         result = execute(commands[0], received)
@@ -1472,6 +1558,7 @@ def run():
     except OSError as error:
         print("Live-Ansicht nicht verfügbar:", error, file=sys.stderr, flush=True)
     load_seen()
+    load_held()
     result, delay, last_error = None, 5, None
     while True:
         try:
