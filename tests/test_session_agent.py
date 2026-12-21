@@ -915,16 +915,24 @@ class X11LayerTest(unittest.TestCase):
         previous = session.X_ERROR_HANDLER(lambda display, event: forwarded.append(display) or 0)
         library = Library({'XOpenDisplay': 0x7f0000001000, 'XDefaultRootWindow': 0x123, 'XTestQueryExtension': 1,
                            'XSetErrorHandler': ctypes.cast(previous, ctypes.c_void_p).value,
-                           'XKeysymToKeycode': 38, 'XPending': 0})
-        loaded = []
-        x = session.X11(load=lambda name: loaded.append(name) or library)
+                           'XKeysymToKeycode': 38, 'XPending': 0, 'XGetWindowAttributes': 1, 'XQueryTree': 1})
+        loaded, libraries = [], {}  # je Bibliothek eigene Funktionen: ein Aufruf über die falsche fällt auf
+
+        def load(name):
+            loaded.append(name)
+            libraries[name] = Library(library.results)
+            return libraries[name]
+        x = session.X11(load=load)
         self.assertEqual(loaded, ['libX11.so.6', 'libXtst.so.6', 'libXext.so.6'])
         x.size(), x.keycode(0x61), x.key(38, True), x.button(1, False), x.motion(3, 4), x.modifiers()
         x.caps_lock(True), x.mapping(), x.map_keycode(200, 0x010020ac), x.click_through(0x400001), x.sync(), x.refresh()
-        for function in library.functions.values():
-            self.assertIn('argtypes', vars(function), function.name)
-        self.assertIs(library.functions['XOpenDisplay'].restype, ctypes.c_void_p)
-        self.assertIs(library.functions['XDefaultRootWindow'].restype, ctypes.c_ulong)
+        x.window_state(0x400001)
+        for each in libraries.values():
+            for function in each.functions.values():
+                self.assertIn('argtypes', vars(function), function.name)
+        x11 = libraries['libX11.so.6']
+        self.assertIs(x11.functions['XOpenDisplay'].restype, ctypes.c_void_p)
+        self.assertIs(x11.functions['XDefaultRootWindow'].restype, ctypes.c_ulong)
         event = session.XErrorEvent(error_code=2, request_code=132)  # BadValue
         messages = []
         with patch.object(session, 'log', messages.append):
@@ -1015,6 +1023,7 @@ class FakeUI:
     def __init__(self):
         self.lock_text, self.notice, self.grabbed, self.grab_ok = None, False, [], True
         self.shown, self.refreshed, self.log = {}, 0, []
+        self.tampered = set()
         self.fail_lock = self.fail_message = False
 
     def set_lock(self, text):
@@ -1045,6 +1054,10 @@ class FakeUI:
 
     def refresh(self):
         self.refreshed += 1
+
+    def repair(self):
+        found, self.tampered = self.tampered, set()
+        return found
 
 
 class ClassroomCase(unittest.TestCase):
@@ -1461,6 +1474,29 @@ class ClassroomWiringTest(ClassroomCase):
         self.assertIn((1000, streams.classroom.tick), [call.args for call in glib.timeout_add.call_args_list])
 
 
+class TamperedLockTest(ClassroomCase):
+    """C17-022: Ein von außen verändertes Sperrfenster wird neu gegriffen und bis dahin nicht als gesperrt gemeldet."""
+
+    def test_a_tampered_screen_lock_is_grabbed_again_and_reported_only_when_it_held(self):
+        self.op('lock', text='', seconds=60)
+        self.ui.log.clear()
+        self.ui.tampered = {'lock'}
+        self.tick(1)
+        self.assertEqual(self.ui.log, [('ungrab',), ('grab', 'lock')])
+        self.assertFalse(self.classroom.report()['screen_lock'])
+        self.tick(1)
+        self.assertTrue(self.classroom.report()['screen_lock'])
+        self.assertEqual(self.ui.log, [('ungrab',), ('grab', 'lock')])
+
+    def test_a_tampered_input_lock_is_grabbed_again(self):
+        self.op('input-lock', seconds=60)
+        self.ui.log.clear()
+        self.ui.tampered = {'input'}
+        self.tick(1)
+        self.assertEqual(self.ui.log, [('ungrab',), ('grab', 'input')])
+        self.assertFalse(self.classroom.report()['input_lock'])
+
+
 class ClassroomUITest(unittest.TestCase):
     """GTK und GDK als Attrappen: Texte gehen nur über set_text, je Monitor ein Fenster, Grab und Aufräumen."""
 
@@ -1525,6 +1561,67 @@ class ClassroomUITest(unittest.TestCase):
         self.assertFalse(session.ClassroomUI(self.gtk, self.gdk).grab('lock'))  # kein Fenster
         with patch.object(session, 'log', lambda text: None):
             self.ui.ungrab()
+
+
+class RepairTest(unittest.TestCase):
+    """C17-022: Prüfung der Fenster gegen den X-Server."""
+
+    def setUp(self):
+        patcher = patch.object(session, 'log', lambda text: None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.gtk, self.gdk, self.x = MagicMock(), MagicMock(), MagicMock()
+        self.windows = []
+
+        def window(**kwargs):
+            item = MagicMock()
+            item.get_window.return_value.get_xid.return_value = len(self.windows) + 1
+            item.get_window.return_value.get_scale_factor.return_value = 1
+            self.windows.append(item)
+            return item
+        self.gtk.Window.side_effect = window
+        display = self.gdk.Display.get_default.return_value
+        display.get_n_monitors.return_value = 1
+        display.get_monitor.return_value.get_geometry.return_value = types.SimpleNamespace(x=0, y=0, width=1280, height=800)
+        self.ui = session.ClassroomUI(self.gtk, self.gdk, x=self.x)
+        self.states = {}
+        self.x.window_state.side_effect = lambda xid: self.states.get(xid, self.state())
+
+    def state(self, **changes):
+        return types.SimpleNamespace(**{'viewable': True, 'top': True, 'shaped': False, 'translucent': False,
+                                        'area': (0, 0, 1280, 800), **changes})
+
+    def test_untouched_windows_stay(self):
+        self.ui.set_lock('x')
+        self.ui.set_notice(True)
+        self.assertEqual((self.ui.repair(), len(self.windows)), (set(), 2))
+
+    def test_every_change_from_outside_replaces_the_lock_window(self):
+        self.ui.set_lock('x')
+        for change in ({'viewable': False}, {'top': False}, {'shaped': True}, {'translucent': True},
+                       {'area': (1280, 0, 1280, 800)}, {'area': (0, 0, 10, 10)}, None):
+            old = self.ui.locks[(0, 0, 1280, 800)][0]
+            self.states[len(self.windows)] = None if change is None else self.state(**change)
+            self.assertEqual(self.ui.repair(), {'lock'}, change)
+            old.destroy.assert_called_once()
+            self.assertIsNot(self.ui.locks[(0, 0, 1280, 800)][0], old)
+
+    def test_a_hidden_notice_of_the_input_lock_is_replaced(self):
+        self.ui.set_notice(True)
+        self.states[1] = self.state(viewable=False)
+        self.assertEqual(self.ui.repair(), {'input'})
+        self.assertIs(self.ui.notice, self.windows[1])
+
+    def test_scaled_screens_count_device_pixels(self):
+        self.ui.set_lock('x')
+        self.windows[0].get_window.return_value.get_scale_factor.return_value = 2
+        self.states[1] = self.state(area=(0, 0, 2560, 1600))
+        self.assertEqual(self.ui.repair(), set())
+
+    def test_without_an_x_connection_nothing_is_checked(self):
+        ui = session.ClassroomUI(self.gtk, self.gdk)
+        ui.set_lock('x')
+        self.assertEqual(ui.repair(), set())
 
 
 class ScreensaverGrabTest(unittest.TestCase):

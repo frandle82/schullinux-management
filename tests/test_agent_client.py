@@ -20,6 +20,14 @@ class Link:
         self.apps, self.answer, self.requests, self.up = list(apps), answer or {'ok': True, 'executed': True}, [], True
         self.preview = self.control = False
         self.events = []
+        self.tampered = False  # ein Programm der Sitzung blendet das Sperrfenster gleich wieder aus
+
+    def sync(self, sessions):
+        for message, _ in self.requests:
+            key = {'lock': 'screen_lock', 'input-lock': 'input_lock'}.get(message.get('op'))
+            if key and not self.tampered:
+                self.report[key] = True
+        return sessions
 
     def connected(self):
         return self.up
@@ -63,7 +71,7 @@ class AgentCase(unittest.TestCase):
 
 class VersionAndCapabilityTest(AgentCase):
     def test_version_and_protocol(self):
-        self.assertEqual((agent.VERSION, agent.PROTOCOL), ('0.9.3', 1))
+        self.assertEqual((agent.VERSION, agent.PROTOCOL), ('0.9.4', 1))
 
     def test_the_agent_needs_no_veyon(self):
         self.assertNotIn('veyon', (ROOT / 'client/schullinux-agent').read_text().lower())
@@ -312,6 +320,14 @@ class HeldLockTest(AgentCase):
         self.assertTrue(590 <= message['seconds'] <= 600)
         agent.restore_held()
         self.assertEqual(len(link.requests), 1, 'wiederhergestellt: nicht noch einmal')
+
+    def test_a_lock_that_does_not_hold_is_not_reported_as_active(self):
+        link = self.locked()
+        link.tampered = True
+        agent.restore_held()
+        self.assertFalse(link.report['screen_lock'])
+        agent.restore_held()
+        self.assertEqual(len(link.requests), 2, 'weiter versuchen')
 
     def test_input_lock_is_restored_too(self):
         link = self.link()

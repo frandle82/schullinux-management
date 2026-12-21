@@ -164,6 +164,16 @@ class XErrorEvent(ctypes.Structure):
 X_ERROR_HANDLER = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(XErrorEvent))
 
 
+class XWindowAttributes(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_int) for name in ("x", "y", "width", "height", "border_width", "depth")] + [
+        ("visual", ctypes.c_void_p), ("root", ctypes.c_ulong), ("window_class", ctypes.c_int), ("bit_gravity", ctypes.c_int),
+        ("win_gravity", ctypes.c_int), ("backing_store", ctypes.c_int), ("backing_planes", ctypes.c_ulong),
+        ("backing_pixel", ctypes.c_ulong), ("save_under", ctypes.c_int), ("colormap", ctypes.c_ulong),
+        ("map_installed", ctypes.c_int), ("map_state", ctypes.c_int), ("all_event_masks", ctypes.c_long),
+        ("your_event_mask", ctypes.c_long), ("do_not_propagate_mask", ctypes.c_long), ("override_redirect", ctypes.c_int),
+        ("screen", ctypes.c_void_p)]
+
+
 class X11:
     """Dünne ctypes-Schicht über libX11, libXtst und libXext: eigene Display-Verbindung, nur im Hauptthread.
     Ohne argtypes/restype schnitte ctypes 64-Bit-Zeiger ab."""
@@ -193,6 +203,13 @@ class X11:
                 (xtst, "XTestFakeKeyEvent", int_, [display, uint, int_, ctypes.c_ulong]),
                 (xtst, "XTestFakeButtonEvent", int_, [display, uint, int_, ctypes.c_ulong]),
                 (xtst, "XTestFakeMotionEvent", int_, [display, int_, int_, int_, ctypes.c_ulong]),
+                (x11, "XGetWindowAttributes", int_, [display, xid, ctypes.POINTER(XWindowAttributes)]),
+                (x11, "XQueryTree", int_, [display, xid, xids, xids, ctypes.POINTER(xids), uints]),
+                (x11, "XInternAtom", xid, [display, ctypes.c_char_p, int_]),
+                (x11, "XGetWindowProperty", int_, [display, xid, xid, ctypes.c_long, ctypes.c_long, int_, xid,
+                                                   xids, ints, ctypes.POINTER(ctypes.c_ulong), ctypes.POINTER(ctypes.c_ulong),
+                                                   ctypes.POINTER(ctypes.c_void_p)]),
+                (xext, "XShapeQueryExtents", int_, [display, xid, ints, ints, ints, uints, uints, ints, ints, ints, uints, uints]),
                 (xext, "XShapeCombineRectangles", None,
                  [display, xid, int_, int_, int_, ctypes.c_void_p, int_, int_, int_])):
             function = getattr(library, name)
@@ -279,6 +296,32 @@ class X11:
 
     def sync(self):
         self.x11.XSync(self.display, 0)
+
+    def window_state(self, window):
+        """Zustand eines eigenen Fensters aus Sicht des X-Servers; None, wenn es das Fenster nicht mehr gibt.
+        Jedes Programm der Sitzung darf ihn ändern (C17-022)."""
+        attributes = XWindowAttributes()
+        if not self.x11.XGetWindowAttributes(self.display, window, ctypes.byref(attributes)):
+            return None
+        root, parent, count = ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_uint()
+        children = ctypes.POINTER(ctypes.c_ulong)()
+        if not self.x11.XQueryTree(self.display, window, ctypes.byref(root), ctypes.byref(parent),
+                                   ctypes.byref(children), ctypes.byref(count)):
+            return None
+        if children:
+            self.x11.XFree(children)
+        shaped, ignored, size = ctypes.c_int(), ctypes.c_int(), ctypes.c_uint()
+        self.xext.XShapeQueryExtents(self.display, window, ctypes.byref(shaped),
+                                    *(ctypes.byref(v) for v in (ignored, ignored, size, size, ignored, ignored, ignored, size, size)))
+        kind, form, items, rest, data = (ctypes.c_ulong(), ctypes.c_int(), ctypes.c_ulong(), ctypes.c_ulong(), ctypes.c_void_p())
+        opacity = self.x11.XInternAtom(self.display, b"_NET_WM_WINDOW_OPACITY", 0)
+        self.x11.XGetWindowProperty(self.display, window, opacity, 0, 1, 0, 0,
+                                    *(ctypes.byref(v) for v in (kind, form, items, rest, data)))
+        if data:
+            self.x11.XFree(data)
+        return SimpleNamespace(viewable=attributes.map_state == 2, top=parent.value == self.root,  # 2: IsViewable
+                               area=(attributes.x, attributes.y, attributes.width, attributes.height),
+                               shaped=bool(shaped.value), translucent=bool(kind.value))
 
     def refresh(self):
         """Nach einem Wechsel des Tastaturlayouts kennt Xlib sonst noch die alte Belegung."""
@@ -953,6 +996,7 @@ class Classroom:
         self.x11 = x11  # Eingabesperre über einen X11-Grab; unter Wayland nicht möglich
         self.lock_until = self.input_until = self.grab_kind = None
         self.messages, self.children = {}, []  # Auftrag -> (Handle, Frist)
+        self.broken = frozenset()  # Sperren, deren Fenster beim letzten Takt verändert waren
         self.events, self.events_lock = collections.deque(maxlen=32), threading.Lock()
         self.seen = self.emergency_state()  # eine schon vorhandene Datei löst nichts aus
         self.operations = {"lock": self.start_lock, "unlock": self.stop_lock_op, "input-lock": self.start_input,
@@ -980,8 +1024,9 @@ class Classroom:
         return able + ["user-info"]
 
     def report(self):
-        return {"user": current_user(), "graphical": True, "screen_lock": self.lock_until is not None,
-                "input_lock": self.input_until is not None, "apps": self.available()}
+        return {"user": current_user(), "graphical": True,
+                "screen_lock": self.lock_until is not None and "lock" not in self.broken,
+                "input_lock": self.input_until is not None and "input" not in self.broken, "apps": self.available()}
 
     def sync(self):
         return {"report": self.report(), "events": self.take_events(), "capabilities": self.capabilities()}
@@ -1184,6 +1229,10 @@ class Classroom:
             for job, (handle, deadline) in list(self.messages.items()):
                 if now >= deadline:
                     self.close_message(job)
+            self.broken = frozenset(self.ui.repair())
+            if self.grab_kind in self.broken:  # Mit dem Fenster hat der X-Server auch den Grab gelöst.
+                self.ui.ungrab()
+                self.grab_kind = None
             self.ensure_grab()
             self.children = [c for c in self.children if c.poll() is None]
             self.ui.refresh()
@@ -1203,8 +1252,9 @@ class ClassroomUI:
 
     SAVER = "xfce4-screensaver-command"
 
-    def __init__(self, Gtk, Gdk, run=subprocess.run, which=shutil.which, sleep=time.sleep):
+    def __init__(self, Gtk, Gdk, run=subprocess.run, which=shutil.which, sleep=time.sleep, x=None):
         self.Gtk, self.Gdk = Gtk, Gdk
+        self.x = x  # X11-Abfragen für repair(); unter Wayland kann kein fremdes Programm die Fenster ändern
         self.run, self.which, self.sleep = run, which, sleep
         self.text, self.locks, self.notice, self.messages = None, {}, None, []
         self.grab_reason = None  # warum der letzte Grab scheiterte: "held" (anderer Client hält Tastatur/Zeiger) oder None
@@ -1359,6 +1409,42 @@ class ClassroomUI:
             self.messages.remove(window)
             window.destroy()
 
+    def intact(self, window, shape=None):
+        """Ist das Fenster noch so, wie es angelegt wurde? shape: Monitor, den es vollständig decken muss."""
+        surface = window.get_window()
+        if surface is None:
+            return False
+        surface.get_display().sync()
+        state = self.x.window_state(surface.get_xid())
+        if state is None or not state.viewable or not state.top or state.shaped or state.translucent:
+            return False
+        if shape is None:
+            return True
+        scale = surface.get_scale_factor()
+        left, top, width, height = (value * scale for value in shape)
+        x, y, w, h = state.area
+        return x <= left and y <= top and x + w >= left + width and y + h >= top + height
+
+    def repair(self):
+        """Ausgeblendete, verschobene, umgehängte oder durchsichtig gemachte Sperrfenster neu anlegen (C17-022).
+        Liefert die betroffenen Sperren: "lock" (Bildschirm) und "input" (Hinweisfenster der Eingabesperre)."""
+        found = set()
+        if self.x is None:
+            return found
+        self.x.guard()
+        for shape in [s for s, (window, _) in self.locks.items() if not self.intact(window, s)]:
+            self.locks.pop(shape)[0].destroy()
+            found.add("lock")
+        if "lock" in found:
+            self.set_lock(self.text)
+        if self.notice and not self.intact(self.notice):
+            self.set_notice(False)
+            self.set_notice(True)
+            found.add("input")
+        if found:
+            log("Sperrfenster wurde von außen verändert und neu angelegt: " + ", ".join(sorted(found)))
+        return found
+
     def refresh(self):
         """Monitore können kommen und gehen; Fenster liegen in der Reihenfolge Sperre, Hinweis, Nachricht oben."""
         if self.text is not None:
@@ -1503,7 +1589,16 @@ def remote_control(gi, Gtk, streams, post):
 def build_classroom(gi, Gtk, streams, post, environ=os.environ):
     """Unterrichtsaktionen verdrahten. Ohne Gdk (kein Anzeigeserver) gibt es sie nicht; Ansehen geht auch ohne."""
     from gi.repository import Gdk
-    ui = ClassroomUI(Gtk, Gdk)
+    x = None
+    if environ.get("XDG_SESSION_TYPE") == "x11":
+        try:
+            gi.require_version("GdkX11", "3.0")
+            from gi.repository import GdkX11  # noqa: F401, erst damit haben Fenster get_xid
+            # Dieselbe Verbindung wie die Fernsteuerung: zwei X11-Schichten reichten sich Fehler falsch weiter.
+            x = streams.remote.x if streams.remote else X11()
+        except Exception as error:  # Sperren geht auch ohne Prüfung.
+            log(f"Sperrfenster werden nicht überwacht: {type(error).__name__}")
+    ui = ClassroomUI(Gtk, Gdk, x=x)
     return Classroom(ui, post, busy=lambda: bool(streams.of_mode("steuern")), environ=environ,
                      x11=environ.get("XDG_SESSION_TYPE") == "x11")
 

@@ -10,7 +10,7 @@ import argparse, base64, collections, contextlib, hashlib, hmac, http.client, im
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION, PROTOCOL = "0.9.3", 1
+VERSION, PROTOCOL = "0.9.4", 1
 # Der Sitzungs-Agent darf zum Aushandeln etwa 12 s brauchen; der Server wartet 17 s (LIVE_WAIT).
 START_TIMEOUT = 15
 SESSION_SOCKET = os.getenv("SCHULLINUX_SESSION_SOCKET", "/run/schullinux-agent/session.sock")
@@ -816,7 +816,10 @@ def released_locally(since):
 
 
 def restore_held():
-    """Nach jedem Abgleich: Meldet der Sitzungs-Agent eine gemerkte Sperre nicht mehr, wird sie mit der Restdauer neu verhängt."""
+    """Nach jedem Abgleich: Meldet der Sitzungs-Agent eine gemerkte Sperre nicht mehr, wird sie mit der Restdauer neu verhängt.
+    Ob sie dann wirklich steht, sagt nur er: Der Befehl kann gelingen, während ein Programm das Sperrfenster weiter ausblendet."""
+    global STREAMS
+    restored = False
     for action, entry in list(HELD.items()):
         left = int(entry["until"] - time.time())
         if left < 10 or released_locally(entry["at"]):
@@ -828,8 +831,10 @@ def restore_held():
             continue
         answer = LINK.request({"op": SESSION_OPS[action], "id": os.urandom(16).hex(), **entry["params"], "seconds": left}, JOB_TIMEOUT)
         if answer and answer.get("ok") is True:
-            LINK.report[key] = True
+            restored = True
             print(f"Sperre ({action}) war aufgehoben, ohne dass sie beendet wurde, und ist wiederhergestellt", file=sys.stderr, flush=True)
+    if restored:
+        STREAMS = [x for x in LINK.sync(STREAMS) if x in STREAMS]
 
 
 def job_answer(job_id, answer):
