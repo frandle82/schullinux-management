@@ -9,6 +9,50 @@ import exams_close, transfers
 REAL_AGENT_RESULTS = exams_close._agent_results  # ClosureCase ersetzt sie
 
 
+class StartMessageTest(ApiCase):
+    """C17-028: Die Prüfungskarte liest offene Nachrichtenaufträge nach, statt sie als Fehlschlag zu zeigen."""
+
+    def setUp(self):
+        super().setUp()
+        self.exam = hexid(828)
+        with app.con() as c:
+            c.execute("DELETE FROM exams WHERE id=?", (self.exam,))
+            c.execute("DELETE FROM agent_jobs WHERE id LIKE 'c28-%'")
+
+    def add(self, statuses):
+        now = int(time.time())
+        entries = [{'id': 8280 + i, 'ok': None, 'via': 'agent', 'job': f'c28-{i}', 'status': 'pending'} for i in range(len(statuses))]
+        with app.con() as c:
+            for i, status in enumerate(statuses):
+                c.execute("INSERT INTO agent_jobs(id,batch_id,device_id,action,params,requested_by,created_at,expires_at,status,finished_at) "
+                          "VALUES(?,?,?,?,?,?,?,?,?,?)", (f'c28-{i}', 'b', 8280 + i, 'message', '{}', 'admin', now, now + 120, status,
+                                                        None if status in ('pending', 'delivered', 'running') else now))
+            c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices,results) VALUES(?,?,?,?,?,?,?,?)",
+                      (self.exam, 'C28', 'admin', 'running', now, now + 600, '[]', json.dumps({'start': {'message_results': entries}})))
+
+    def shown(self):
+        with app.con() as c:
+            rows = c.execute("SELECT * FROM exams WHERE id=?", (self.exam,)).fetchall()
+        return [e['ok'] for e in json.loads(app.exam_resolve_messages(rows)[0]['results'])['start']['message_results']]
+
+    def stored(self):
+        with app.con() as c:
+            row = c.execute("SELECT results FROM exams WHERE id=?", (self.exam,)).fetchone()
+        return [e['ok'] for e in json.loads(row[0])['start']['message_results']]
+
+    def test_resolves_from_job_state(self):
+        self.add(['success', 'failed', 'expired', 'pending', 'unknown'])
+        self.assertEqual(self.shown(), [True, False, False, None, False])
+        self.assertEqual(self.stored(), [True, False, False, None, None])  # unklar bleibt nachlesbar
+
+    def test_result_survives_removed_job(self):
+        self.add(['success'])
+        self.shown()
+        with app.con() as c:
+            c.execute("DELETE FROM agent_jobs WHERE id LIKE 'c28-%'")
+        self.assertEqual(self.shown(), [True])
+
+
 def sha(b):
     return hashlib.sha256(b).hexdigest()
 

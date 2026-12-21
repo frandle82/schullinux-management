@@ -115,7 +115,16 @@ try {
   const failed=loads===1&&c.textContent.includes('von Hand beenden');c.remove();
   const start=results=>examCard({id:'s',title:'T',username:'admin',status:'running',started_at:0,ends_at:Math.floor(nowSec())+600,device_ids:[1],results:{start:{submission_results:results}}}).textContent;
   const uncleared=start([{id:1,ok:false}]).includes('Alte Abgaben nicht weggesichert'),cleared=!start([{id:1,ok:true,moved:2}]).includes('Alte Abgaben');
-  return {fields,announced,failed,uncleared,cleared,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
+  const note=message_results=>examCard({id:'s',title:'T',username:'admin',status:'running',started_at:0,ends_at:Math.floor(nowSec())+600,device_ids:[1],results:{start:{message_results}}}).textContent;
+  const open=note([{id:1,ok:null,job:'j'}]),waiting=open.includes('steht noch aus')&&!open.includes('nicht erreicht');
+  const unreached=note([{id:1,ok:false}]).includes('Beim Start nicht erreicht');
+  const reached=!/nicht erreicht|steht noch aus/.test(note([{id:1,ok:true}]));
+  const realApi=api,realExams=exams,pending={id:'p',title:'T',username:'admin',status:'running',started_at:0,ends_at:Math.floor(nowSec())+600,device_ids:[1],results:{start:{message_results:[{id:1,ok:null,job:'j'}]}}};
+  exams=[pending];examState='idle';renderExams();const button=q('#exam-running button');button.focus();
+  api=async p=>p==='/api/exams'?{now:nowSec(),exams:[{...pending,results:{start:{message_results:[{id:1,ok:true}]}}}]}:realApi(p);
+  await new Promise(r=>setTimeout(r,3500));
+  const followed=!q('#exam-running').textContent.includes('steht noch aus')&&document.activeElement===button;api=realApi;exams=realExams;renderExams();
+  return {fields,announced,failed,uncleared,cleared,waiting,unreached,reached,followed,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
  const ev=exam.result?.result?.value;if(!ev||Object.values(ev).some(v=>v!==true))throw Error("Prüfungsende-Anzeige fehlgeschlagen: "+JSON.stringify(ev??exam));
  const net=await evaluate(`(async()=>{const q=s=>document.querySelector(s),pause=ms=>new Promise(r=>setTimeout(r,ms));q('[data-view=internet]').click();await pause(400);
   q('#internet-domains').value='https://Wikipedia.org/wiki';q('#internet-form').requestSubmit();await pause(500);const saved=q('#internet-domains').value==='wikipedia.org';

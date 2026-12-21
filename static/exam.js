@@ -4,7 +4,7 @@ let exams = [], examOffset = 0, examState = "idle", examTicker = null, supervise
 const examNames = ids => ids.map(id => text((devices.find(d => Number(d.id) === Number(id)) || { name: "Gerät " + id }).name)).join(", ");
 const fmtTime = s => { s = Math.max(0, Math.floor(s)); const h = Math.floor(s / 3600), m = Math.floor(s % 3600 / 60), r = s % 60; return (h ? h + ":" + String(m).padStart(2, "0") : String(m)) + ":" + String(r).padStart(2, "0"); };
 const nowSec = () => Date.now() / 1000 + examOffset;
-function failedNames(results) { return (results || []).filter(x => !x.ok).map(x => text((devices.find(d => Number(d.id) === Number(x.id)) || {}).name || x.id)); }
+function failedNames(results) { return (results || []).filter(x => x.ok === false).map(x => text((devices.find(d => Number(d.id) === Number(x.id)) || {}).name || x.id)); }
 async function loadExams() {
   examState = "loading"; renderExams();
   try { const r = await api("/api/exams"); exams = r.exams; examOffset = r.now - Date.now() / 1000; examState = "idle"; }
@@ -18,13 +18,42 @@ function renderExamForm() {
   for (const f of ready) list.append(el("label", { className: "check-row" }, el("input", { type: "checkbox", value: f.id, name: "exam-file" }), " " + f.name));
   renderSelection();
 }
+// Nachrichtenaufträge, auf deren Ergebnis noch gewartet wird (ok ist null, C17-028).
+function waitingIds(x) { return ((x.results.start && x.results.start.message_results) || []).filter(r => r.ok == null).map(r => r.id); }
+function startNotes(x) {
+  const start = x.results.start || {}, notes = [];
+  const warn = [...failedNames(start.file_results), ...failedNames(start.message_results)];
+  if (warn.length) notes.push(el("p", { className: "state error", role: "alert" }, "Beim Start nicht erreicht: " + [...new Set(warn)].join(", ")));
+  if (x.status === "running" && waitingIds(x).length) notes.push(el("p", { className: "hint", role: "status" }, "Rückmeldung zur Startnachricht steht noch aus: " + examNames(waitingIds(x))));
+  return notes;
+}
+// Nur die Hinweiszeilen nachladen, damit Fokus und geöffnete Bereiche der Karten erhalten bleiben.
+let startTimer, startRun = 0;
+function stopStartWatch() { startRun++; clearTimeout(startTimer); }
+function watchStart() {
+  stopStartWatch();
+  if (!exams.some(x => x.status === "running" && waitingIds(x).length)) return;
+  const run = startRun;
+  startTimer = setTimeout(async () => {
+    let fresh = [];
+    try { fresh = (await api("/api/exams")).exams; } catch { /* Zeile bleibt stehen, nächster Versuch folgt */ }
+    if (run !== startRun) return;
+    for (const x of exams) {
+      const n = fresh.find(v => v.id === x.id), box = document.querySelector('[data-start="' + x.id + '"]');
+      if (!n || !box) continue;
+      x.results.start = n.results.start;
+      const notes = startNotes(x);
+      if (box.textContent !== notes.map(p => p.textContent).join("")) box.replaceChildren(...notes);
+    }
+    watchStart();
+  }, 3000);
+}
 function examCard(x) {
   const running = x.status === "running", end = x.results && x.results.end && x.results.end.collection;
   const card = el("article", { className: "exam-card " + x.status });
   const head = el("div", { className: "exam-head" }, el("h3", {}, x.title), running ? el("strong", { className: "mono countdown", "data-ends": x.ends_at }, "") : el("span", { className: "mono" }, new Date(x.started_at * 1000).toLocaleString("de-DE")));
   card.append(head, el("p", { className: "hint" }, (running ? "Läuft seit " + new Date(x.started_at * 1000).toLocaleTimeString("de-DE") + " · " : "Beendet · ") + x.device_ids.length + " Gerät(e): " + examNames(x.device_ids) + " · Lehrkraft: " + text(x.username)));
-  const warn = [...failedNames(x.results.start && x.results.start.file_results), ...failedNames(x.results.start && x.results.start.message_results)];
-  if (warn.length) card.append(el("p", { className: "state error", role: "alert" }, "Beim Start nicht erreicht: " + [...new Set(warn)].join(", ")));
+  const notes = el("div", {}, ...startNotes(x)); notes.dataset.start = x.id; card.append(notes);
   const uncleared = failedNames(x.results.start && x.results.start.submission_results); // C17-026
   if (uncleared.length) card.append(el("p", { className: "state error", role: "alert" }, "Alte Abgaben nicht weggesichert, das Archiv kann Arbeiten von vorher enthalten: " + uncleared.join(", ")));
   const auto = x.results.start && x.results.start.auto_end;
@@ -59,6 +88,7 @@ function renderExams() {
   run.replaceChildren(...(running.length ? running.map(examCard) : [el("p", { className: "state empty" }, "Keine laufende Prüfung.")]));
   done.replaceChildren(...(ended.length ? ended.map(examCard) : [el("p", { className: "state empty" }, "Noch keine beendete Prüfung.")]));
   tick();
+  watchStart();
 }
 function tick() {
   document.querySelectorAll("[data-ends]").forEach(n => { const left = Number(n.dataset.ends) - nowSec(); n.textContent = left >= 0 ? "Restzeit " + fmtTime(left) : "Zeit abgelaufen seit " + fmtTime(-left); n.classList.toggle("overdue", left < 0); });
@@ -72,11 +102,11 @@ function tick() {
 }
 const autoChecked = new Set();
 function showExam(view, fresh) {
-  if (view !== "exam") { clearInterval(examTicker); return; }
+  if (view !== "exam") { clearInterval(examTicker); stopStartWatch(); return; }
   clearInterval(examTicker); examTicker = setInterval(tick, 1000);
   if (fresh) loadExams(); else renderExams();
 }
-function resetExam() { closures.clear(); closureOpen.clear(); closureChosen.clear(); clearInterval(examTicker); exams = []; superviseId = null; examState = "idle"; $("#exam-running").replaceChildren(); $("#exam-ended").replaceChildren(); }
+function resetExam() { stopStartWatch(); closures.clear(); closureOpen.clear(); closureChosen.clear(); clearInterval(examTicker); exams = []; superviseId = null; examState = "idle"; $("#exam-running").replaceChildren(); $("#exam-ended").replaceChildren(); }
 $("#exam-form").addEventListener("submit", async e => {
   e.preventDefault(); const form = e.target, button = $("#exam-start"); $("#exam-error").textContent = "";
   const ids = selectedActiveDevices().map(d => Number(d.id));
@@ -91,7 +121,7 @@ function openNote(x) { examEnding = x; $("#exam-note-error").textContent = ""; $
 $("#exam-note-cancel").addEventListener("click", () => $("#exam-note-dialog").close());
 $("#exam-note-form").addEventListener("submit", async e => {
   e.preventDefault(); const b = $("#exam-note-submit"); b.disabled = true;
-  try { const r = await api("/api/action", { method: "POST", body: JSON.stringify({ action: "nachricht", device_ids: examEnding.device_ids, text: $("#exam-note-text").value.trim() }) }); $("#exam-note-dialog").close(); message("Hinweis gesendet an " + r.results.filter(x => x.ok).length + " von " + r.results.length + " Geräten", r.results.some(x => !x.ok)); }
+  try { const r = await api("/api/action", { method: "POST", body: JSON.stringify({ action: "nachricht", device_ids: examEnding.device_ids, text: $("#exam-note-text").value.trim() }) }); $("#exam-note-dialog").close(); const failed = r.results.filter(x => x.ok === false).length; message("Hinweis an " + (r.results.length - failed) + " von " + r.results.length + " Geräten " + (r.results.some(x => x.ok == null) ? "übergeben" : "gesendet"), failed > 0); }
   catch (err) { $("#exam-note-error").textContent = err.message; } finally { b.disabled = false; }
 });
 function openEnd(x) { examEnding = x; $("#exam-end-title").textContent = "Prüfung „" + x.title + "“ beenden"; $("#exam-end-error").textContent = ""; $("#exam-end-dialog").showModal(); checkEndTransfer(); }

@@ -1000,6 +1000,27 @@ def _distribute_files(devices,files):
    try:future.result();results.append({"id":x["id"],"ok":True})
    except Exception as e:results.append({"id":x["id"],"ok":False,"error":str(e)})
  return results
+def exam_resolve_messages(rows):
+ """Beim Start offene Nachrichtenaufträge nachlesen und endgültige Ergebnisse festhalten (C17-028). ok bleibt None, solange der Auftrag offen ist."""
+ opened=lambda results:[e for e in results.get("start",{}).get("message_results",[]) if e.get("ok") is None and e.get("job")]
+ rows=[dict(r) for r in rows]
+ if not any(opened(json.loads(r["results"])) for r in rows):return rows
+ with con() as c:
+  c.execute("BEGIN IMMEDIATE");agent_server.sweep_due(c)
+  for r in rows:
+   # innerhalb der Schreibsperre neu lesen, damit ein gleichzeitiges Prüfungsende nicht überschrieben wird
+   current=c.execute("SELECT results FROM exams WHERE id=?",(r["id"],)).fetchone()
+   if not current:continue
+   results=json.loads(current["results"]);changed=False;unknown=[]
+   for e in opened(results):
+    job=c.execute("SELECT status FROM agent_jobs WHERE id=?",(e["job"],)).fetchone()
+    status=job["status"] if job else None
+    if status in ("success","failed","expired","cancelled"):e.update(ok=status=="success",status=status);changed=True
+    elif status=="unknown":unknown.append(e)
+   if changed:c.execute("UPDATE exams SET results=? WHERE id=?",(json.dumps(results),r["id"]))
+   for e in unknown:e.update(ok=False,status="unknown")  # nicht festhalten: ein spätes Ergebnis kann noch eintreffen
+   r["results"]=json.dumps(results)
+ return rows
 def exam_row(r,full=False):
  d={"id":r["id"],"title":r["title"],"username":r["username"],"status":r["status"],"started_at":r["started_at"],"ends_at":r["ends_at"],"ended_at":r["ended_at"],"device_ids":json.loads(r["devices"])}
  if full:d["results"]=json.loads(r["results"])
@@ -2259,7 +2280,8 @@ def api(env,start):
   u=protect_read(env)
   with con() as c:
    rows=c.execute("SELECT * FROM exams ORDER BY (status='running') DESC,started_at DESC LIMIT 30").fetchall()
-  return respond(start,"200 OK",{"now":int(time.time()),"exams":[exam_row(r,True) for r in rows if u["role"]=="administrator" or r["username"]==u["username"]]})
+  rows=exam_resolve_messages([r for r in rows if u["role"]=="administrator" or r["username"]==u["username"]])
+  return respond(start,"200 OK",{"now":int(time.time()),"exams":[exam_row(r,True) for r in rows]})
  if path=="/api/exams" and method=="POST":
   u=protect(env);title=str(d.get("title","")).strip()
   if not re.fullmatch(r"[\w äöüÄÖÜß.()/:,-]{1,80}",title):raise ValueError("Titel ungültig")
