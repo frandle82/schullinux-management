@@ -800,6 +800,10 @@ Aufbau: 23 simulierte Geräte (echter Agentenkanal mit mTLS, eigener SFTP-Endpun
 
 Zurückgebaut (21.12.2026): simulierte Geräte, Testkonten, Testadmin, Hosteinträge, SSH-Konfiguration, `known_hosts`-Einträge, `per_address`, Testuploads, `/root/qa`, Lastgenerator auf Gerät 3. Datenbank `integrity_check` ok. Testprüfungen „LAST *“ samt Archiven bleiben auf dem Server. `app.py` auf dem Server entspricht jetzt dem Branch; Sicherung unter `/var/backups/last-20261221`.
 
+## Nachtrag: C17-036 behoben (21.12.2026)
+
+Korrektur im Entwicklungszweig (`fix(files): verteilte Uploads ohne Speichercode im Dateinamen`): `exec_distribute` (Dateiverteilung) und `_distribute_files` (Dateien beim Prüfungsbeginn) übergeben dem Gerät den Dateinamen ohne den 32-stelligen Speichercode. Zwei Tests (Verteilung und Prüfungsablauf) schlagen ohne die Korrektur fehl und bestehen mit ihr; der alte Prüfungstest erwartete den Namen mit Code. Vollständiger Lauf: 1310 Tests (236 übersprungen) und Browsertest erfolgreich. Am Testserver und auf einem Gerät nicht nachgeprüft; bereits verteilte Dateien behalten ihren Namen.
+
 ## Nachtrag 21.12.2026: Nachprüfung C17-019 und C17-020
 
 Stand `406564d`. Server: `app.py` als Patch eingespielt (Sicherung `/var/backups/c17-019-fix-20261221`). Agent 0.9.3 (Entwicklungsschlüssel) über den Server an Gerät 3 und 4 verteilt, beide `success`, Fähigkeiten vollständig nach 15 s.
@@ -878,7 +882,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-033 | P2 | Erneutes Einsammeln nach einer späteren Prüfung ordnet deren Abgaben der älteren zu (aus dem Quelltext) | behoben (`f673294`), am Testserver nachgeprüft |
 | C17-034 | P3 | Nach einem Adresswechsel zeigt der Server den Agenten rund eine Minute weiter als „verbunden“; Aufträge in dieser Zeit enden `unknown` und werden nicht wiederholt, ein Prüfungsabschluss dauert dann 3 min und wird `unvollstaendig` | offen |
 | C17-035 | P3 | Einsammeln und Verteilen nutzen die eingetragene Geräteadresse; bekommt das Gerät eine neue, scheitern sie, während Liveaktionen weiter funktionieren. Voraussetzung (feste Adresse oder Name) ist nicht dokumentiert, die Oberfläche weist nicht darauf hin | offen |
-| C17-036 | P2 | Über Hochladen verteilte Dateien heißen auf dem Gerät `<32 Zeichen>-Name` (Schülerordner `~/Unterricht`); gleiches Verhalten auf `main`, Bibliotheksverteilung nicht betroffen | offen |
+| C17-036 | P2 | Über Hochladen verteilte Dateien heißen auf dem Gerät `<32 Zeichen>-Name` (Schülerordner `~/Unterricht`); gleiches Verhalten auf `main`, Bibliotheksverteilung nicht betroffen | behoben (siehe Nachtrag), am Testserver nicht nachgeprüft |
 | C17-037 | offen | Unter Last (25 Geräte, 3 Lehrkräfte) `database is locked`: HTTP 500 bei Aktionen und Auftragsabfragen, Agentenkanäle werden getrennt, Aufträge `unknown`; in beiden Läufen auf der Laptop-VM reproduziert, Ursache offen | offen |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
