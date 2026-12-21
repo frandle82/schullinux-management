@@ -636,7 +636,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-016 | P3 | Navigation auf 390 px kaum bedienbar, Titel/Dateifeld überlappen | offen |
 | C17-017 | P3 | Inline-Style von der CSP blockiert | offen |
 | C17-018 | P3 | `/favicon.ico` liefert 404 | offen |
-| C17-019 | P2 | Beenden des Sitzungsagenten hebt die Bildschirmsperre auf | Sperre wird wiederhergestellt (Agent 0.9.3), praktisch nachgewiesen; Meldung an die Lehrkraft offen (Restpunkt, Auflage) |
+| C17-019 | P2 | Beenden des Sitzungsagenten hebt die Bildschirmsperre auf | behoben: Sperre wird wiederhergestellt, Sitzungsagent neu gestartet und die Lehrkraft gewarnt (Agent 0.9.6), praktisch nachgewiesen |
 | C17-020 | P2 | Nachgeholtes automatisches Ende ohne Nachricht und Sperre (Agenten noch nicht verbunden) | behoben, praktisch nachgewiesen |
 | C17-021 | P3 | Falsche Warnung „Beim Start nicht erreicht“ | offen |
 | C17-022 | P2 | Ausgeblendetes Sperrfenster bleibt weg, Server meldet weiter gesperrt | behoben (Agent 0.9.4), nach Rollout auf Gerät 3 und 4 praktisch nachgewiesen |
@@ -645,7 +645,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
 1. Die Korrekturen (`fix/c17-007-delivered-at`) sind geprüft im Hauptzweig; Server und Agent 0.9.1 (oder höher) mit dem **Release-Schlüssel** gebaut und signiert (`check --release` und `debcheck --release` fehlerfrei; heute meldet `check --release` das Paket 0.9.1 erwartungsgemäß als mit dem Entwicklungsschlüssel signiert).
-2. Die offenen Sicherheits- und Datenpflichtprüfungen sind ausgeführt: Prüfungsabschluss (Neustart beim Einsammeln, Dateiverteilung), Agent-Update (Kompatibilitätsverstoß, voller Datenträger, widerrufener Schlüssel), Prozessabbruch während eines laufenden Auftrags, Stromunterbrechung des Servers. Die fehlende Meldung an die Lehrkraft bei abgebrochenem Sitzungsagenten (C17-019) ist ergänzt oder ausdrücklich als Auflage angenommen.
+2. Die offenen Sicherheits- und Datenpflichtprüfungen sind ausgeführt: Prüfungsabschluss (Neustart beim Einsammeln, Dateiverteilung), Agent-Update (Kompatibilitätsverstoß, voller Datenträger, widerrufener Schlüssel), Prozessabbruch während eines laufenden Auftrags, Stromunterbrechung des Servers.
 3. C17-003 am echten Server mit belegten Übertragungsplätzen bestätigt und mindestens ein Lasttest mit 25 Geräten (oder dem tatsächlichen Schulbetrieb) bestanden.
 4. Safari (Mac und iPad) und Firefox sind geprüft; C17-016 ist für Tablets bewertet (820 px war ohne Befund).
 5. Der Upload ist mindestens einmal mit 100 MiB in 8-MiB-Teilen auf einem schnellen Netz geprüft (Hinweis: Auflage zum Zeitlimit der Oberfläche, C17-006).
