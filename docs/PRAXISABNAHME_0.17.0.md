@@ -742,7 +742,19 @@ Je ein Durchlauf. Erneutes Einsammeln eines beschädigten Archivs ist nur durch 
 
 Korrektur `f673294`: Der Server merkt sich vor dem Wegsichern je Gerät die zuletzt begonnene Prüfung. Hat auf einem Gerät inzwischen eine andere Prüfung begonnen, lehnt „erneut einsammeln“ es ab und nennt den Grund; beginnt die neue Prüfung während des Abholens, werden die geholten Dateien verworfen und das Gerät als `fehler` gewertet. Auch ein abgebrochener oder das Gerät nicht erreichender Start sperrt (bewusst vorsichtig).
 
-Nachweis nur automatisiert: 1309 Tests (236 übersprungen) und Browsertest erfolgreich. Am Testserver und auf den Geräten nicht geprüft.
+Automatisiert: 1309 Tests (236 übersprungen) und Browsertest erfolgreich.
+
+Praktisch (Testserver, Gerät 3 und 4; der Fehlschlag auf Gerät 3 wurde durch kurzzeitiges Entfernen des Transferschlüssels erzwungen):
+
+| Fall | Ergebnis |
+| --- | --- |
+| Alte Prüfung erneut einsammeln, während die neue läuft | nur Gerät 4 eingesammelt, Gerät 3 ausgenommen |
+| Dasselbe nach Ende der neuen Prüfung | ebenso |
+| Ausschließlich Gerät 3 wählen | 400 mit Name der neueren Prüfung und Hinweis `sudo schulprofil abgaben`; derselbe Hinweis in der Gerätezeile |
+| Neue Prüfung beginnt während des Abholens (Übertragung 30 s angehalten) | Gerät 3 `fehler`, kein neues Archiv |
+| Alte Abgabe am Gerät | in der Root-Sicherung auf Gerät 3 vorhanden, Inhalt stimmt |
+
+Die Archive der alten Prüfungen enthielten keine Datei der neuen. Je ein Durchlauf; die Anzeige im Dashboard wurde nicht angesehen.
 
 ## Nachtrag 21.12.2026: Nachprüfung C17-019 und C17-020
 
@@ -764,7 +776,7 @@ Nicht wiederholt: Abbruch auch des Aufsehers (unverändert: kein Sitzungsagent b
 
 ### Gesamtbewertung
 
-**Urteil (Stand 21.12.2026): BLOCKIERT.** Kein P0 und kein P1 ist offen; C17-032 (leere Sammelarchive nach Stromausfall) ist behoben und nachgeprüft. C17-033 (P2) ist im Code behoben, aber noch nicht am Testserver geprüft. C17-024 ist behoben und auf Gerät 3 nachgeprüft. Die beiden fehlgeschlagenen Teilfälle (C17-019, C17-020) sind behoben und nachgeprüft. Die Freigabe wird trotzdem nicht erteilt, weil mehrere sicherheitsrelevante Pflichtprüfungen noch nicht oder nur teilweise ausgeführt sind und die Korrekturen noch nicht im Hauptzweig und nicht mit dem Release-Schlüssel signiert vorliegen. „Nicht ausgeführt“ zählt nicht als bestanden. Das Urteil wechselt auf **FREIGABEFÄHIG MIT AUFLAGEN**, sobald die Bedingungen unten erfüllt sind; ein Befund P2 oder höher bleibt dann nicht offen.
+**Urteil (Stand 21.12.2026): BLOCKIERT.** Kein P0 und kein P1 ist offen; C17-032 (leere Sammelarchive nach Stromausfall) ist behoben und nachgeprüft. C17-033 (P2) ist behoben und nachgeprüft. C17-024 ist behoben und auf Gerät 3 nachgeprüft. Die beiden fehlgeschlagenen Teilfälle (C17-019, C17-020) sind behoben und nachgeprüft. Die Freigabe wird trotzdem nicht erteilt, weil mehrere sicherheitsrelevante Pflichtprüfungen noch nicht oder nur teilweise ausgeführt sind und die Korrekturen noch nicht im Hauptzweig und nicht mit dem Release-Schlüssel signiert vorliegen. „Nicht ausgeführt“ zählt nicht als bestanden. Das Urteil wechselt auf **FREIGABEFÄHIG MIT AUFLAGEN**, sobald die Bedingungen unten erfüllt sind; ein Befund P2 oder höher bleibt dann nicht offen.
 
 Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrekturen aus `fix/c17-007-delivered-at`, Commits `9b37b52` bis `406564d`, nicht gepusht und nicht gemergt), Agent 0.9.3 (Paket mit dem Entwicklungsschlüssel `5ea374e86d65911c` signiert, Testartefakt), Testserver Debian 13, zwei Ubuntu-26.04-Testclients, Netz zum Server 28 KiB/s.
 
@@ -819,16 +831,16 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-030 | P3 | Voller Datenträger beim Update meldet `failed` mit Systemmeldung | offen |
 | C17-031 | P3 | Server-Widerruf hängt am Verbleib des widerrufenden Pakets | offen |
 | C17-032 | P1 | Sammelarchive nach Stromausfall leer, gelten weiter als gesichert | behoben (`930e899`), auf dem Testserver praktisch nachgewiesen |
-| C17-033 | P2 | Erneutes Einsammeln nach einer späteren Prüfung ordnet deren Abgaben der älteren zu (aus dem Quelltext) | behoben (`f673294`), nur automatisiert geprüft |
+| C17-033 | P2 | Erneutes Einsammeln nach einer späteren Prüfung ordnet deren Abgaben der älteren zu (aus dem Quelltext) | behoben (`f673294`), am Testserver nachgeprüft |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
 1. Die Korrekturen (`fix/c17-007-delivered-at`) sind geprüft im Hauptzweig; Server und Agent 0.9.1 (oder höher) mit dem **Release-Schlüssel** gebaut und signiert (`check --release` und `debcheck --release` fehlerfrei; heute meldet `check --release` das Paket 0.9.1 erwartungsgemäß als mit dem Entwicklungsschlüssel signiert).
-2. Die offenen Sicherheits- und Datenpflichtprüfungen sind ausgeführt: Prüfungsabschluss (C17-026 behoben; Client-Rollout auf alle Geräte nachgewiesen), C17-033 am Testserver nachgeprüft (im Code behoben) oder ausdrücklich als Auflage angenommen.
+2. Die offenen Sicherheits- und Datenpflichtprüfungen sind ausgeführt: Prüfungsabschluss (C17-026 behoben; Client-Rollout auf alle Geräte nachgewiesen), C17-033 behoben und nachgeprüft (erfüllt).
 3. C17-003 am echten Server mit belegten Übertragungsplätzen bestätigt und mindestens ein Lasttest mit 25 Geräten (oder dem tatsächlichen Schulbetrieb) bestanden.
 4. Safari (Mac und iPad) und Firefox sind geprüft; C17-016 ist für Tablets bewertet (820 px war ohne Befund).
 5. Der Upload ist mindestens einmal mit 100 MiB in 8-MiB-Teilen auf einem schnellen Netz geprüft (Hinweis: Auflage zum Zeitlimit der Oberfläche, C17-006).
 
 **Auflagen nach der Freigabe (P3, nicht blockierend):** C17-009 bis C17-018 und die genannten Kleinbefunde, davon zuerst C17-015 (Hinweis an Clients, 409 `state` zu wiederholen).
 
-**Korrekturaufträge an Claude (Entwicklung):** C17-033 ist im Code erledigt (Nachprüfung am Testserver steht aus); danach (0) C17-024 erledigt, (1) C17-014 erledigt, (2) C17-009 und C17-010 erledigt (bis `6490200`, Server, Installer und Dashboard; praktisch nachgewiesen), (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten, (5) C17-019 und C17-020 im Code behoben (bis `406564d`, praktisch nachgewiesen), danach C17-021, C17-025, C17-027 und C17-029 bis C17-031. C17-028 ist erledigt. C17-026 ist auf Gerät 3 erledigt, der Client-Rollout steht aus. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
+**Korrekturaufträge an Claude (Entwicklung):** C17-033 ist erledigt; danach (0) C17-024 erledigt, (1) C17-014 erledigt, (2) C17-009 und C17-010 erledigt (bis `6490200`, Server, Installer und Dashboard; praktisch nachgewiesen), (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten, (5) C17-019 und C17-020 im Code behoben (bis `406564d`, praktisch nachgewiesen), danach C17-021, C17-025, C17-027 und C17-029 bis C17-031. C17-028 ist erledigt. C17-026 ist auf Gerät 3 erledigt, der Client-Rollout steht aus. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
