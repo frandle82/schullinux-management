@@ -446,9 +446,45 @@ Beobachtungen:
 - Der Serverstand wich vor dem Einspielen vom Repository ab: `VERSION="0.17.0"` und `UPLOAD_CHUNK_WAIT=2` (Repository: 8). Die zweite Abweichung stammt aus der C17-006-Untersuchung und steht in keinem Commit. Beide wurden belassen; vor der Freigabe ist zu entscheiden, welcher Wert gilt.
 - Die Seitenleiste zeigt „Management Center 0.15.0“.
 
+## Nachtrag 21.12.2026: Prozessabbruch, Rückstufungsschutz, automatisches Prüfungsende
+
+Server 0.17.0 mit Stand `6490200`, Geräte 3 und 4 mit Agent 0.9.2. Der Sitzungsagent lief in diesem Test als vorübergehende systemd-Einheit, nicht aus der Anmeldung.
+
+### Prozessabbruch (Gerät 3)
+
+| Fall | Ergebnis |
+|---|---|
+| `kill -9` Root-Agent, unmittelbar danach Auftrag „Nachricht“ | BESTANDEN. Neustart durch systemd nach 10 s, Auftrag nach 13,7 s `success` |
+| `kill -9` Sitzungsagent (Kindprozess, mit Schülerrechten) bei aktiver Bildschirmsperre | NICHT BESTANDEN (C17-019). Aufseher startet in wenigen Sekunden neu, das Vollbild-Sperrfenster ist aber weg und wird nicht wiederhergestellt. Der Sperrauftrag bleibt `success`, eine Meldung an die Lehrkraft gibt es nicht |
+| `kill -9` Aufseher und Kindprozess | Kein Neustart (bis zur nächsten Anmeldung). Sperr- und Eingabesperraufträge werden sofort als `agent-unsupported` abgewiesen: kein falscher Erfolg |
+
+### Rückstufungsschutz (Gerät 4)
+
+| Fall | Ergebnis |
+|---|---|
+| Server: Verteilung 0.9.1 und 0.9.2 an Geräte mit 0.9.2 | BESTANDEN, beide „Bereits aktuell“, kein Auftrag |
+| Server: Wiederherstellung ohne Sicherung | BESTANDEN, `failed` / `no-backup` |
+| Client als root: signiertes Paket 0.9.1 und 0.9.2 | BESTANDEN, beide `not-newer` |
+| Client als root: Untergrenze 0.9.2, Versionsangabe der installierten Datei vorübergehend 0.9.0, Paket 0.9.1 | BESTANDEN, `downgrade` |
+| Nachbedingungen | Agentendatei (Prüfsumme), Prozess, Untergrenze unverändert; keine Sicherung angelegt; Agentenkonto kann die Untergrenze nicht schreiben |
+
+### Automatisches Prüfungsende (Dauer 5 Minuten, Einsammeln und Sperren)
+
+| Fall | Ergebnis |
+|---|---|
+| Ohne Störung | BESTANDEN. Ende 84 s nach Ablauf, Nachricht, Sperre und Abschluss-ID `success`, Gerät 3 `ok`, Gerät 4 `unverifiziert` (ohne `exam-close/1`, erwartet), Archiv |
+| Server von vor dem Ablauf bis 3,5 Minuten danach angehalten | NICHT BESTANDEN (C17-020). Ende wird 1 s nach dem Start nachgeholt, die Agenten verbinden sich erst 78 s später. Nachricht und Sperre bei beiden Geräten abgewiesen und nie wiederholt, keine Abschluss-ID (Gerät 3 deshalb `unvollstaendig`). Prüfung `ended`, Dateien sind im Archiv |
+| SFTP-Schlüssel für den Dienst gesperrt | BESTANDEN. Prüfung bleibt `running`, kein Archiv, Nachricht und Sperre genau einmal, keine Wiederholung in 3 Minuten. Karte zeigt „Das automatische Ende wurde nicht ausgeführt“; nach Wiederherstellung von Hand beendet, Gerät 3 `ok` |
+
+### Neue Befunde
+
+- **C17-019 (P2, Sicherheit):** Der Sitzungsagent läuft mit Schülerrechten und hält die Bildschirmsperre nur im Speicher. Wer ihn beendet, hebt die Sperre auf. Während der Sperre ist die Eingabe blockiert; nötig ist also ein vorher vorbereiteter Befehl (zum Beispiel zeitverzögertes `pkill`), dieser Weg selbst wurde nicht mit einer echten Schülereingabe nachgestellt. Korrekturauftrag: aktive Sperre außerhalb des Prozesses festhalten und nach dem Neustart wiederherstellen; Abbruch während einer Sperre an Server und Lehrkraft melden. Die Einstufung P2 ist ein Vorschlag des Prüfers.
+- **C17-020 (P2):** Nachgeholtes automatisches Ende läuft vor der Wiederverbindung der Agenten. Korrekturauftrag: nach dem Serverstart auf die Agentenkanäle der Prüfungsgeräte warten (begrenzt) oder Nachricht und Sperre nachholen; Test dafür.
+- **C17-021 (P3):** Die Prüfungskarte zeigt „Beim Start nicht erreicht“ für Geräte, deren Auftrag nur noch nicht bestätigt war (`ok: null`), obwohl die Nachricht ankam (`static/exam.js`, `failedNames`).
+
 ### Gesamtbewertung
 
-**Urteil (Stand 20.12.2026): BLOCKIERT.** Es ist kein P0 und kein P1 mehr offen, und keine Pflichtprüfung ist fehlgeschlagen. Die Freigabe wird trotzdem nicht erteilt, weil mehrere sicherheitsrelevante Pflichtprüfungen noch nicht oder nur teilweise ausgeführt sind und die Korrekturen noch nicht im Hauptzweig und nicht mit dem Release-Schlüssel signiert vorliegen. „Nicht ausgeführt“ zählt nicht als bestanden. Das Urteil wechselt auf **FREIGABEFÄHIG MIT AUFLAGEN**, sobald die Bedingungen unten erfüllt sind; ein Befund P2 oder höher bleibt dann nicht offen.
+**Urteil (Stand 21.12.2026): BLOCKIERT.** Es ist kein P0 und kein P1 mehr offen. Zwei Teilfälle von Pflichtprüfungen sind aber fehlgeschlagen (C17-019, C17-020, beide P2). Die Freigabe wird trotzdem nicht erteilt, weil mehrere sicherheitsrelevante Pflichtprüfungen noch nicht oder nur teilweise ausgeführt sind und die Korrekturen noch nicht im Hauptzweig und nicht mit dem Release-Schlüssel signiert vorliegen. „Nicht ausgeführt“ zählt nicht als bestanden. Das Urteil wechselt auf **FREIGABEFÄHIG MIT AUFLAGEN**, sobald die Bedingungen unten erfüllt sind; ein Befund P2 oder höher bleibt dann nicht offen.
 
 Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrekturen aus `fix/c17-007-delivered-at`, Commits `9b37b52` bis `745c762`, nicht gepusht und nicht gemergt), Agent 0.9.2 (Paket mit dem Entwicklungsschlüssel `5ea374e86d65911c` signiert, Testartefakt), Testserver Debian 13, zwei Ubuntu-26.04-Testclients, Netz zum Server 28 KiB/s.
 
@@ -459,9 +495,9 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | HTTPS-Upload, Wiederaufnahme, SHA-256 | **bestanden, eingeschränkt** | Mit 3 MiB in 1-MiB-Teilen statt 100 MiB in 8-MiB-Teilen (Netz zu langsam, C17-006). Falsche SHA-256, falscher Offset und Fremdzugriff abgewiesen. |
 | Dateiübertragung, Bibliothek, Kontingente | **teilweise** | Bibliothek (Version, Suche, Besitzerrechte, Download-SHA-256), Quote 507, Einzelgrenze 413, Reservierungen bestanden. Verteilung an viele Geräte, Abbruch/Wiederholen laufender Aufträge und Gesamtgrenze nicht geprüft. |
 | Zertifikatserneuerung, Widerruf, Wiederanmeldung | **teilweise** | Grundablauf und sieben Abbruchfälle bestanden. Offen: Serverabsturz mitten in der Bestätigung, vollständiger Neustart des Clients, abgelaufenes Zertifikat mit Registrierungscode. |
-| Prüfungsabschluss, Archiv, Datensicherheit | **teilweise** | Mischbetrieb (Gerät mit und ohne `exam-close/1`), Archiv, Nachsammeln, Archivbestätigung bestanden; kein falsches „ok“. Offen: automatisches Ende, Ende mit Dateiverteilung, Neustart während des Einsammelns, viele Geräte. |
-| Agent-Update, Rückstufung, Mischbetrieb | **teilweise** | Update und Rückstufung, Fehlerpfade (Manipulation, Signatur, Gesundheitsprüfung, Abbruch), Rollout 0.9.1 über den Server bestanden. Offen: Rückstufungsschutz, Kompatibilitätsverstoß, voller Datenträger, Stromverlust, widerrufener Signaturschlüssel. |
-| Serverneustart, Netzunterbrechung, Prozessabbruch | **teilweise** | Upload: Verbindungsabbruch, Serverneustart, `kill -9`, Sitzungsablauf bestanden. Offen: Abbruch des Agenten (`kill -9`) während eines Auftrags, Stromunterbrechung des Servers, WLAN-Wechsel. |
+| Prüfungsabschluss, Archiv, Datensicherheit | **teilweise** | Mischbetrieb (Gerät mit und ohne `exam-close/1`), Archiv, Nachsammeln, Archivbestätigung bestanden; kein falsches „ok“. Automatisches Ende im Normalbetrieb und bei Einsammelfehler bestanden, nach Serverausfall über das Ende **nicht bestanden** (C17-020). Offen: Ende mit Dateiverteilung, Neustart während des Einsammelns, viele Geräte. |
+| Agent-Update, Rückstufung, Mischbetrieb | **teilweise** | Update und Rückstufung, Fehlerpfade (Manipulation, Signatur, Gesundheitsprüfung, Abbruch), Rollout 0.9.1 über den Server bestanden. Rückstufungsschutz bestanden (21.12.2026). Offen: Kompatibilitätsverstoß, voller Datenträger, Stromverlust, widerrufener Signaturschlüssel. |
+| Serverneustart, Netzunterbrechung, Prozessabbruch | **teilweise** | Upload: Verbindungsabbruch, Serverneustart, `kill -9`, Sitzungsablauf bestanden. Abbruch des Agenten (`kill -9`) geprüft: Root-Agent bestanden, Sitzungsagent bei aktiver Sperre **nicht bestanden** (C17-019). Offen: Abbruch während eines laufenden Auftrags, Stromunterbrechung des Servers, WLAN-Wechsel. |
 | Browserkompatibilität, Lasttest | **teilweise / offen** | Chrome (1280/820/390 px) bestanden, nur kosmetische Befunde. Safari (Mac, iPad), Firefox, Edge nicht geprüft. Lasttest nicht ausgeführt. |
 | Kompatibilität mit v0.16.0 | **bestanden** | Server 0.16.0 mit Agent 0.8.0/0.9.0 und Rückkehr zu 0.17.0 verlustfrei; Server 0.17.0 mit Agent 0.7.2/0.8.0/0.9.0. |
 | Async-Server als künftiger Standard | **nicht bewertet** | Entscheidungsgrundlage fehlt (Lasttest, Dauerbetrieb). Empfehlung: Thread-Server bleibt Standard. |
@@ -489,15 +525,18 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-016 | P3 | Navigation auf 390 px kaum bedienbar, Titel/Dateifeld überlappen | offen |
 | C17-017 | P3 | Inline-Style von der CSP blockiert | offen |
 | C17-018 | P3 | `/favicon.ico` liefert 404 | offen |
+| C17-019 | P2 | Beenden des Sitzungsagenten hebt die Bildschirmsperre auf | offen |
+| C17-020 | P2 | Nachgeholtes automatisches Ende ohne Nachricht und Sperre (Agenten noch nicht verbunden) | offen |
+| C17-021 | P3 | Falsche Warnung „Beim Start nicht erreicht“ | offen |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
 1. Die Korrekturen (`fix/c17-007-delivered-at`) sind geprüft im Hauptzweig; Server und Agent 0.9.1 (oder höher) mit dem **Release-Schlüssel** gebaut und signiert (`check --release` und `debcheck --release` fehlerfrei; heute meldet `check --release` das Paket 0.9.1 erwartungsgemäß als mit dem Entwicklungsschlüssel signiert).
-2. Die offenen Sicherheits- und Datenpflichtprüfungen sind ausgeführt: Zertifikat (Serverabsturz in der Bestätigung, Client-Neustart, abgelaufenes Zertifikat), Prüfungsabschluss (automatisches Ende, Neustart beim Einsammeln, Dateiverteilung), Agent-Update (Rückstufungsschutz, Kompatibilitätsverstoß, voller Datenträger, widerrufener Schlüssel), Prozessabbruch des Agenten, Stromunterbrechung des Servers.
+2. Die offenen Sicherheits- und Datenpflichtprüfungen sind ausgeführt: Zertifikat (Serverabsturz in der Bestätigung, Client-Neustart, abgelaufenes Zertifikat), Prüfungsabschluss (Neustart beim Einsammeln, Dateiverteilung), Agent-Update (Kompatibilitätsverstoß, voller Datenträger, widerrufener Schlüssel), Prozessabbruch während eines laufenden Auftrags, Stromunterbrechung des Servers. C17-019 und C17-020 sind behoben und nachgeprüft oder ausdrücklich als Auflage angenommen.
 3. C17-003 am echten Server mit belegten Übertragungsplätzen bestätigt und mindestens ein Lasttest mit 25 Geräten (oder dem tatsächlichen Schulbetrieb) bestanden.
 4. Safari (Mac und iPad) und Firefox sind geprüft; C17-016 ist für Tablets bewertet (820 px war ohne Befund).
 5. Der Upload ist mindestens einmal mit 100 MiB in 8-MiB-Teilen auf einem schnellen Netz geprüft (Hinweis: Auflage zum Zeitlimit der Oberfläche, C17-006).
 
 **Auflagen nach der Freigabe (P3, nicht blockierend):** C17-009 bis C17-018 und die genannten Kleinbefunde, davon zuerst C17-015 (Hinweis an Clients, 409 `state` zu wiederholen).
 
-**Korrekturaufträge an Claude (Entwicklung):** (1) C17-014 erledigt, (2) C17-009 und C17-010 erledigt (bis `6490200`, Server, Installer und Dashboard; praktisch nachgewiesen), (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
+**Korrekturaufträge an Claude (Entwicklung):** (1) C17-014 erledigt, (2) C17-009 und C17-010 erledigt (bis `6490200`, Server, Installer und Dashboard; praktisch nachgewiesen), (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten, (5) C17-019 und C17-020 beheben, danach C17-021. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
