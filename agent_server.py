@@ -810,6 +810,31 @@ def sweep(c):
               (now - KEEP_FINISHED,))
 
 
+def sweep_needed(c, now=None):
+    """Lesend prüfen, ob sweep() etwas ändern würde (C17-037): Lesepfade (Auftragsliste, Statusabfrage) nehmen die Schreibsperre sonst bei
+    jedem Abruf, obwohl nichts abgelaufen ist. Deckt die Bedingungen von sweep() ab; im Zweifel True."""
+    now = int(clock() if now is None else now)
+    queries = (
+        ("SELECT 1 FROM agent_jobs WHERE status='pending' AND expires_at<=? LIMIT 1", (now,)),
+        ("SELECT 1 FROM agent_jobs WHERE status='delivered' AND delivered_at<=? LIMIT 1", (now - DELIVER_TIMEOUT,)),
+        ("SELECT 1 FROM agent_jobs WHERE action='abgabe-abschluss' AND status NOT IN ('pending','delivered','running') AND params<>'{}' LIMIT 1", ()),
+        ("SELECT 1 FROM agent_jobs j JOIN agents a ON a.device_id=j.device_id WHERE j.status='success' AND j.action IN ('reboot','shutdown') "
+         "AND j.finished_at>? AND a.last_seen_at IS NOT NULL AND a.last_seen_at<=? AND j.result NOT LIKE '%offline_at%' LIMIT 1", (now - COMPLETION_WINDOW, now - ONLINE_AFTER)),
+        ("SELECT 1 FROM agent_jobs WHERE status NOT IN ('pending','delivered','running') AND finished_at<? LIMIT 1", (now - KEEP_FINISHED,)),
+    )
+    if any(c.execute(sql, args).fetchone() for sql, args in queries):
+        return True
+    for row in c.execute("SELECT result,delivered_at FROM agent_jobs WHERE status='running'").fetchall():
+        if result_of(row).get("running_at", row["delivered_at"] or now) <= now - RUNNING_TIMEOUT:
+            return True
+    return False
+
+
+def sweep_if_needed(c):
+    if sweep_needed(c):
+        sweep(c)
+
+
 SWEEP_EVERY, SWEEP_LAST, SWEEP_LOCK = 2, [None], threading.Lock()
 
 
@@ -923,7 +948,7 @@ def job_view(row, now, names=None):
 
 
 def list_jobs(c, username, admin, batch=None):
-    sweep(c)
+    sweep_if_needed(c)
     sql, args = "SELECT * FROM agent_jobs", []
     where = []
     if batch:

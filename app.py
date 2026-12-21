@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """SchulLinux Management Center – sichere WSGI-Anwendung für Veyon 4.11.7."""
-import fcntl, http.client, ipaddress, threading, tempfile, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, shutil, socket, sqlite3, ssl, subprocess, time, unicodedata, uuid, zipfile
+import fcntl, traceback, http.client, ipaddress, threading, tempfile, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, shutil, socket, sqlite3, ssl, subprocess, time, unicodedata, uuid, zipfile
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -60,8 +60,25 @@ EXAM_STARTING=set()  # Beenden wird seit 0.17.0 über die Zeile exam_closures (e
 EXAM_AUTO_GRACE,EXAM_AUTO_LATEST=75,15*60
 def now(): return datetime.now(timezone.utc).isoformat()
 SYNCHRONOUS=os.getenv("SCHULLINUX_SQLITE_SYNCHRONOUS","FULL").upper() if os.getenv("SCHULLINUX_SQLITE_SYNCHRONOUS","FULL").upper() in ("FULL","NORMAL") else "FULL"
+LOCK_WAIT_LOG=float(os.environ.get("SCHULLINUX_LOCK_WAIT_LOG","1"))  # Sekunden; 0 schaltet die Diagnose ab
+_WRITE_WORDS=("BEGIN","INSERT","UPDATE","DELETE","REPLACE")
 class Connection(sqlite3.Connection):
- """Der with-Block beendet auch die Verbindung; sonst sammeln sich mit vielen Agenten offene Dateien bis zum Systemlimit."""
+ """Der with-Block beendet auch die Verbindung; sonst sammeln sich mit vielen Agenten offene Dateien bis zum Systemlimit.
+ Diagnose C17-037: ein Schreibvorgang, der länger als LOCK_WAIT_LOG auf die Datenbanksperre wartet (oder daran scheitert), wird mit
+ Wartezeit, Anweisungsanfang und aufrufender Stelle protokolliert; ohne SQL-Parameter, also ohne personenbezogene Daten."""
+ def execute(self,sql,*a):
+  if not LOCK_WAIT_LOG or not sql.lstrip()[:7].upper().startswith(_WRITE_WORDS):return super().execute(sql,*a)
+  start=time.monotonic()
+  try:result=super().execute(sql,*a)
+  except sqlite3.OperationalError as e:
+   if "locked" in str(e) or "busy" in str(e):self._lock_report(sql,start,"gescheitert")
+   raise
+  if time.monotonic()-start>=LOCK_WAIT_LOG:self._lock_report(sql,start,"gewartet")
+  return result
+ @staticmethod
+ def _lock_report(sql,start,outcome):
+  where=" < ".join(f"{os.path.basename(f.filename)}:{f.lineno}:{f.name}" for f in reversed(traceback.extract_stack(limit=8)[:-2]))
+  LOG.warning("Datenbanksperre %s: %.1f s bei \"%s\" (%s) [Thread %s]",outcome,time.monotonic()-start," ".join(sql.split())[:60],where,threading.current_thread().name)
  def __exit__(self,*error):
   try: return super().__exit__(*error)
   finally: self.close()
@@ -1387,7 +1404,7 @@ def retry_via_veyon(u,d,act,ids):
  devices=selected_devices(ids)
  if not devices:raise ValueError("Gerät nicht gefunden oder deaktiviert")
  with con() as c:
-  agent_server.sweep(c);row=c.execute("SELECT * FROM agent_jobs WHERE id=?",(job_id,)).fetchone()
+  agent_server.sweep_if_needed(c);row=c.execute("SELECT * FROM agent_jobs WHERE id=?",(job_id,)).fetchone()
   if not row or (u["role"]!="administrator" and row["requested_by"]!=u["username"]) or row["device_id"]!=ids[0] or row["action"]!=JOB_MAP.get(act):raise ValueError("Auftrag nicht gefunden")
   stored=agent_server.result_of(row)
   if stored.get("veyon_retry") or not (row["status"] in ("expired","cancelled") or row["status"]=="failed" and stored.get("executed") is False):raise ValueError("Der Auftrag darf nicht über Veyon wiederholt werden (nur nach 'nichts ausgeführt', Ablauf oder Abbruch, und nur einmal)")
