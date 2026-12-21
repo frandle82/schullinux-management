@@ -5,7 +5,7 @@ Vor der ersten fachlichen Anfrage die Skill-Prüfung gemäß `docs/SKILL_PREFLIG
 Start: Repository und Branch prüfen, AGENTS.md lesen, docs/CURRENT_STATE.md und ROADMAP.md abgleichen. Keine Installation oder Veröffentlichung ohne Freigabe.
 
 ## Nächster Schritt
-C17-026 (21.12.2026, lokal): Prüfungsstart sichert alte Abgaben weg (Agent 0.9.7, `exam-start/1`). Automatisierte Tests und Browsertest grün, auf dem Testserver und Gerät 3 nachgeprüft (Gerät 4 nicht aktualisiert). C17-028 (Prüfungskarte zeigt offene Nachrichtenaufträge als „nicht erreicht“) ist im Code behoben, automatisierte Tests grün, am Testserver noch nicht nachgeprüft. Rollout: Server, Agentenupdate 0.9.7 und je Client der Transfer-Installer.
+C17-026 (21.12.2026, lokal): Prüfungsstart sichert alte Abgaben weg (Agent 0.9.7, `exam-start/1`). Automatisierte Tests und Browsertest grün, auf dem Testserver und Gerät 3 nachgeprüft (Gerät 4 nicht aktualisiert). C17-028 (Prüfungskarte zeigt offene Nachrichtenaufträge als „nicht erreicht“) ist im Code behoben, automatisierte Tests grün, auf dem Testserver nachgeprüft. Rollout: Server, Agentenupdate 0.9.7 und je Client der Transfer-Installer.
 
 C17-024 (21.12.2026, Branch `fix/c17-007-delivered-at`, lokal): leere Abgabe nach Profilreset gilt nicht mehr als vollständig (`reset_at` im Manifest). Automatisierte Tests grün, auf dem Testserver und Gerät 3 nachgeprüft (Gerät 4 nicht aktualisiert). Rollout braucht je Client `setup.sh profil` und danach den Transfer-Installer bzw. das neue Client-Paket.
 
