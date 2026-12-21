@@ -491,7 +491,18 @@ Gerät 3, Agent 0.9.3, Bildschirmsperre vom Server. Ein Programm mit Schülerrec
 | `XUnmapWindow` | NICHT BESTANDEN. Bildschirm nach 1, 5 und 30 s frei, Tastatur frei, Agentenprozess unverändert, Statusbericht meldet weiter `screen_lock: true` |
 | `XDestroyWindow` | BESTANDEN. Der Kindprozess endet, wird neu gestartet, nach 5 s Sperre und Tastaturbindung wieder aktiv |
 
-- **C17-022 (P2, Sicherheit):** `refresh()` in `client/schullinux-session-agent` legt nur fehlende Fenster an und hebt vorhandene an; ob sie noch sichtbar sind und die Eingabe binden, wird nicht geprüft. Die Lehrkraft sieht „gesperrt“, obwohl das Gerät frei ist. Die Wiederherstellung aus C17-019 greift nicht. Wie bei C17-019 ist ein vorher gestarteter, zeitverzögerter Befehl nötig; dieser Weg wurde nicht mit echter Schülereingabe nachgestellt. Korrekturauftrag: Sichtbarkeit, Lage und Eingabebindung laufend prüfen, Sperre wiederherstellen, tatsächlichen Zustand melden. Verschieben, Überdecken und Transparenz sind nicht geprüft. Die Einstufung P2 ist ein Vorschlag des Prüfers.
+- **C17-022 (P2, Sicherheit):** `refresh()` in `client/schullinux-session-agent` legt nur fehlende Fenster an und hebt vorhandene an; ob sie noch sichtbar sind und die Eingabe binden, wird nicht geprüft. Die Lehrkraft sieht „gesperrt“, obwohl das Gerät frei ist. Die Wiederherstellung aus C17-019 greift nicht. Wie bei C17-019 ist ein vorher gestarteter, zeitverzögerter Befehl nötig; dieser Weg wurde nicht mit echter Schülereingabe nachgestellt. Korrekturauftrag: Sichtbarkeit, Lage und Eingabebindung laufend prüfen, Sperre wiederherstellen, tatsächlichen Zustand melden. Verschieben, Überdecken und Transparenz waren dabei noch nicht geprüft. Die Einstufung P2 ist ein Vorschlag des Prüfers.
+
+**Nachprüfung der Korrektur (bis `6eabd80`, Gerät 3, beide Agentendateien vorübergehend eingesetzt, danach wieder 0.9.3):**
+
+| Fall | Ergebnis |
+| --- | --- |
+| 12 s ohne Eingriff | BESTANDEN, Fenster unverändert, Tastatur gesperrt |
+| Ausblenden, Verschieben, Transparenz, fremde Form, Umhängen (einzeln) | BESTANDEN, nach 2,5 s neues Sperrfenster und Tastatur gesperrt, Prozess unverändert |
+| Ausblenden alle 50 ms über 45 s bzw. 30 s | Server meldet „nicht gesperrt“ (BESTANDEN). Die Meldung folgt um bis zu etwa 25 s verzögert, in beide Richtungen. Während des Eingriffs ist der Bildschirm nicht verlässlich gesperrt |
+| Hinweisfenster der Eingabesperre ausblenden | BESTANDEN, Hinweis und Sperre der Tastatur nach 2,5 s wieder da |
+
+Der erste Lauf am Gerät scheiterte (falsche Bibliothek für `XShapeQueryExtents`, von der Test-Attrappe nicht erkannt) und deckte die zu frühe Meldung „gesperrt“ im Root-Agenten auf; beides ist korrigiert. Offen: Rollout des Pakets 0.9.4 über den Server, skalierte Bildschirme und mehrere Monitore am Gerät, dauerhaft darübergelegtes fremdes Fenster.
 
 ## Nachtrag 21.12.2026: Nachprüfung C17-019 und C17-020
 
@@ -557,7 +568,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-019 | P2 | Beenden des Sitzungsagenten hebt die Bildschirmsperre auf | Sperre wird wiederhergestellt (Agent 0.9.3), praktisch nachgewiesen; Meldung an die Lehrkraft offen (Restpunkt, Auflage) |
 | C17-020 | P2 | Nachgeholtes automatisches Ende ohne Nachricht und Sperre (Agenten noch nicht verbunden) | behoben, praktisch nachgewiesen |
 | C17-021 | P3 | Falsche Warnung „Beim Start nicht erreicht“ | offen |
-| C17-022 | P2 | Ausgeblendetes Sperrfenster bleibt weg, Server meldet weiter gesperrt | offen |
+| C17-022 | P2 | Ausgeblendetes Sperrfenster bleibt weg, Server meldet weiter gesperrt | im Code behoben (Agent 0.9.4), am Gerät mit vorübergehend eingesetzten Dateien nachgewiesen; Rollout des signierten Pakets offen |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
