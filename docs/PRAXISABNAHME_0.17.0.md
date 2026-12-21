@@ -626,6 +626,23 @@ Geräte 3 (aktueller Abgleich) und 4 (älterer Client-Stand ohne `Arbeitsdateien
 
 Beobachtung: Die Startnachricht nennt den Abgabeordner nicht; der Hinweis darauf erscheint nur beim Ende mit Speicherphase. Automatisches Ende wurde mit Verteilung nicht gesondert geprüft.
 
+## Nachtrag 21.12.2026: Nachprüfung C17-026
+
+Stand `9245dc3`/`0f455dc`. Server: `app.py`, `agent_server.py`, `static/exam.js` und Agentenpaket 0.9.7 eingespielt (Sicherung `/var/backups/c17-026-20261221`). Gerät 3: Agent 0.9.7 über das zentrale Update, Transfer-Skripte über den Installer. Gerät 4 blieb unverändert. Paket mit Entwicklungsschlüssel signiert (Testartefakt).
+
+| Fall | Ergebnis |
+| --- | --- |
+| Prüfung 1: Start mit zwei alten Dateien in `~/Abgabe` auf Gerät 3 | bestanden: 2 weggesichert, Archiv enthält nur die neue Abgabe |
+| Prüfung 2 ohne Neustart | bestanden: Abgabe aus Prüfung 1 weggesichert (root, 0700), Archiv enthält nur `pruefung2.txt` |
+| Arbeitsdateien und Synchronisation nach dem Start | bestanden: `Arbeitsdateien` unverändert, neue Abgabe wird übertragen |
+| Rückholung der Sicherung (`schulprofil zurueckholen`) | bestanden |
+| Gerät 4 mit altem Stand | wie erwartet: nichts weggesichert, alte Dateien im Archiv, Gerät `unverifiziert`, Warnzeile in der Prüfungskarte |
+| Warnzeile bei 1280×900 und 390×844 (Headless Chrome) | sichtbar, kein horizontales Scrollen |
+
+Grenzen: Sicherungen ohne Profilreset werden nicht automatisch gelöscht. Ein erneuter Start mit denselben Geräten verschiebt auch bereits abgelegte Abgaben. Geräte, die beim Start fehlen oder später dazukommen, werden nicht geleert. Ein Neustart zwischen den Prüfungen und `frueher-…`-Dateien nach einer Rückholung wurden nicht erneut geprüft.
+
+**C17-028 (P3):** Im Agentenbetrieb zeigt die Prüfungskarte dauerhaft „Beim Start nicht erreicht“, obwohl die Nachricht ankam. Beim Start stehen die Aufträge auf `pending`, die Karte wertet das als Fehlschlag und liest das Ergebnis nicht nach. Nachgewiesen an „QA C26 Zweite“: beide Aufträge `success`. Stammt nicht aus der C17-026-Korrektur. Die Fehlwarnung kann dazu führen, dass Lehrkräfte auch die echte Warnung zu alten Abgaben übersehen.
+
 ## Nachtrag 21.12.2026: Nachprüfung C17-019 und C17-020
 
 Stand `406564d`. Server: `app.py` als Patch eingespielt (Sicherung `/var/backups/c17-019-fix-20261221`). Agent 0.9.3 (Entwicklungsschlüssel) über den Server an Gerät 3 und 4 verteilt, beide `success`, Fähigkeiten vollständig nach 15 s.
@@ -657,7 +674,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | HTTPS-Upload, Wiederaufnahme, SHA-256 | **bestanden, eingeschränkt** | Mit 3 MiB in 1-MiB-Teilen statt 100 MiB in 8-MiB-Teilen (Netz zu langsam, C17-006). Falsche SHA-256, falscher Offset und Fremdzugriff abgewiesen. |
 | Dateiübertragung, Bibliothek, Kontingente | **teilweise** | Bibliothek (Version, Suche, Besitzerrechte, Download-SHA-256), Quote 507, Einzelgrenze 413, Reservierungen bestanden. Verteilung an viele Geräte, Abbruch/Wiederholen laufender Aufträge und Gesamtgrenze nicht geprüft. |
 | Zertifikatserneuerung, Widerruf, Wiederanmeldung | **bestanden** | Grundablauf und sieben Abbruchfälle bestanden. Abgelaufenes Zertifikat mit Registrierungscode bestanden (21.12.2026). Serverabsturz während der Bestätigung bestanden (21.12.2026). Client-Neustart an drei Stellen bestanden (21.12.2026). |
-| Prüfungsabschluss, Archiv, Datensicherheit | **teilweise** | Mischbetrieb (Gerät mit und ohne `exam-close/1`), Archiv, Nachsammeln, Archivbestätigung bestanden, in diesen Fällen ohne falsches „ok“. Automatisches Ende im Normalbetrieb und bei Einsammelfehler bestanden, nach Serverausfall über das Ende nach der Korrektur bestanden (C17-020). Ende mit Dateiverteilung geprüft (21.12.2026), dabei C17-026 gefunden. Offen: viele Geräte. Neustart beim Einsammeln geprüft (21.12.2026): Serverneustart bestanden, Client-Neustart zunächst fehlgeschlagen (C17-024), nach Korrektur bestanden. |
+| Prüfungsabschluss, Archiv, Datensicherheit | **teilweise** | Mischbetrieb (Gerät mit und ohne `exam-close/1`), Archiv, Nachsammeln, Archivbestätigung bestanden, in diesen Fällen ohne falsches „ok“. Automatisches Ende im Normalbetrieb und bei Einsammelfehler bestanden, nach Serverausfall über das Ende nach der Korrektur bestanden (C17-020). Ende mit Dateiverteilung geprüft (21.12.2026), dabei C17-026 gefunden; behoben und auf Gerät 3 nachgeprüft. Offen: viele Geräte. Neustart beim Einsammeln geprüft (21.12.2026): Serverneustart bestanden, Client-Neustart zunächst fehlgeschlagen (C17-024), nach Korrektur bestanden. |
 | Agent-Update, Rückstufung, Mischbetrieb | **teilweise** | Update und Rückstufung, Fehlerpfade (Manipulation, Signatur, Gesundheitsprüfung, Abbruch), Rollout 0.9.1 über den Server bestanden. Rückstufungsschutz bestanden (21.12.2026). Offen: Kompatibilitätsverstoß, voller Datenträger, Stromverlust, widerrufener Signaturschlüssel. |
 | Serverneustart, Netzunterbrechung, Prozessabbruch | **teilweise** | Upload: Verbindungsabbruch, Serverneustart, `kill -9`, Sitzungsablauf bestanden. Abbruch des Agenten (`kill -9`) geprüft: Root-Agent bestanden, Sitzungsagent bei aktiver Sperre nach der Korrektur bestanden (C17-019). Offen: Abbruch während eines laufenden Auftrags, Stromunterbrechung des Servers, WLAN-Wechsel. |
 | Browserkompatibilität, Lasttest | **teilweise / offen** | Chrome (1280/820/390 px) bestanden, nur kosmetische Befunde. Safari (Mac, iPad), Firefox, Edge nicht geprüft. Lasttest nicht ausgeführt. |
@@ -694,17 +711,18 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-023 | P3 | Geräteverwaltung zeigt beim Zertifikat den Fehler eines früheren, verworfenen Erneuerungsantrags weiter an | offen |
 | C17-024 | P1 | Nach Client-Neustart (Profilreset) gilt eine leere Abgabe als vollständig | behoben (`b092f9e`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
 | C17-025 | P3 | Gerätezustand des Abschlusses nach Serverneustart bleibt `fetched` | offen |
-| C17-026 | P2 | Abgaben der vorigen Prüfung landen ohne Neustart im Archiv der nächsten | offen |
+| C17-026 | P2 | Abgaben der vorigen Prüfung landen ohne Neustart im Archiv der nächsten | behoben (`9245dc3`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
 | C17-027 | P3 | Verteilte Dateien mit Kennung im Namen, ohne Umlaute, Doppel bei erneuter Verteilung | offen |
+| C17-028 | P3 | Prüfungskarte meldet im Agentenbetrieb erreichte Geräte als „nicht erreicht“ | offen |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
 1. Die Korrekturen (`fix/c17-007-delivered-at`) sind geprüft im Hauptzweig; Server und Agent 0.9.1 (oder höher) mit dem **Release-Schlüssel** gebaut und signiert (`check --release` und `debcheck --release` fehlerfrei; heute meldet `check --release` das Paket 0.9.1 erwartungsgemäß als mit dem Entwicklungsschlüssel signiert).
-2. Die offenen Sicherheits- und Datenpflichtprüfungen sind ausgeführt: Prüfungsabschluss (C17-026 behoben oder ausdrücklich als Auflage angenommen), Agent-Update (Kompatibilitätsverstoß, voller Datenträger, widerrufener Schlüssel), Prozessabbruch während eines laufenden Auftrags, Stromunterbrechung des Servers.
+2. Die offenen Sicherheits- und Datenpflichtprüfungen sind ausgeführt: Prüfungsabschluss (C17-026 behoben; Client-Rollout auf alle Geräte nachgewiesen), Agent-Update (Kompatibilitätsverstoß, voller Datenträger, widerrufener Schlüssel), Prozessabbruch während eines laufenden Auftrags, Stromunterbrechung des Servers.
 3. C17-003 am echten Server mit belegten Übertragungsplätzen bestätigt und mindestens ein Lasttest mit 25 Geräten (oder dem tatsächlichen Schulbetrieb) bestanden.
 4. Safari (Mac und iPad) und Firefox sind geprüft; C17-016 ist für Tablets bewertet (820 px war ohne Befund).
 5. Der Upload ist mindestens einmal mit 100 MiB in 8-MiB-Teilen auf einem schnellen Netz geprüft (Hinweis: Auflage zum Zeitlimit der Oberfläche, C17-006).
 
 **Auflagen nach der Freigabe (P3, nicht blockierend):** C17-009 bis C17-018 und die genannten Kleinbefunde, davon zuerst C17-015 (Hinweis an Clients, 409 `state` zu wiederholen).
 
-**Korrekturaufträge an Claude (Entwicklung):** (0) C17-024 erledigt, (1) C17-014 erledigt, (2) C17-009 und C17-010 erledigt (bis `6490200`, Server, Installer und Dashboard; praktisch nachgewiesen), (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten, (5) C17-019 und C17-020 im Code behoben (bis `406564d`, praktisch nachgewiesen), danach C17-021. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
+**Korrekturaufträge an Claude (Entwicklung):** (0) C17-024 erledigt, (1) C17-014 erledigt, (2) C17-009 und C17-010 erledigt (bis `6490200`, Server, Installer und Dashboard; praktisch nachgewiesen), (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten, (5) C17-019 und C17-020 im Code behoben (bis `406564d`, praktisch nachgewiesen), danach C17-021, C17-025, C17-027 und C17-028. C17-026 ist auf Gerät 3 erledigt, der Client-Rollout steht aus. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
