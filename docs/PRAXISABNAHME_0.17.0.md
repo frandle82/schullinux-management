@@ -920,12 +920,12 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-015 | P3 | Upload-Sitzung nach Verbindungsabbruch kurz gesperrt (bis 61 s) | offen |
 | C17-016 | P3 | Navigation auf 390 px kaum bedienbar, Titel/Dateifeld überlappen | offen |
 | C17-017 | P3 | Inline-Style von der CSP blockiert | behoben (siehe C17-042, `9dceb91`) |
-| C17-018 | P3 | `/favicon.ico` liefert 404 | behoben im Code (`20ae5a0`), nicht am Testserver nachgeprüft |
+| C17-018 | P3 | `/favicon.ico` liefert 404 | behoben (`20ae5a0`), am Testserver praktisch nachgewiesen |
 | C17-019 | P2 | Beenden des Sitzungsagenten hebt die Bildschirmsperre auf | behoben: Sperre wird wiederhergestellt, Sitzungsagent neu gestartet und die Lehrkraft gewarnt (Agent 0.9.6), praktisch nachgewiesen |
 | C17-020 | P2 | Nachgeholtes automatisches Ende ohne Nachricht und Sperre (Agenten noch nicht verbunden) | behoben, praktisch nachgewiesen |
 | C17-021 | P3 | Falsche Warnung „Beim Start nicht erreicht“ | behoben (`842f36b`), auf dem Testserver nachgewiesen (= C17-028) |
 | C17-022 | P2 | Ausgeblendetes Sperrfenster bleibt weg, Server meldet weiter gesperrt | behoben (Agent 0.9.4), nach Rollout auf Gerät 3 und 4 praktisch nachgewiesen |
-| C17-023 | P3 | Geräteverwaltung zeigt beim Zertifikat den Fehler eines früheren, verworfenen Erneuerungsantrags weiter an | behoben im Code (`20ae5a0`), nicht am Testserver nachgeprüft |
+| C17-023 | P3 | Geräteverwaltung zeigt beim Zertifikat den Fehler eines früheren, verworfenen Erneuerungsantrags weiter an | behoben (`20ae5a0`), am Testserver praktisch nachgewiesen |
 | C17-024 | P1 | Nach Client-Neustart (Profilreset) gilt eine leere Abgabe als vollständig | behoben (`b092f9e`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
 | C17-025 | P3 | Gerätezustand des Abschlusses nach Serverneustart bleibt `fetched` | offen |
 | C17-026 | P2 | Abgaben der vorigen Prüfung landen ohne Neustart im Archiv der nächsten | behoben (`9245dc3`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
@@ -1173,4 +1173,6 @@ Nachprüfung gegen den Entwicklungszweig `fix/c17-007-delivered-at` (`22d268e`) 
 `20ae5a0`: `/favicon.ico` antwortet mit 204 (kein eigenes Symbol, keine Änderung an der Oberfläche). Die Geräteverwaltung zeigt einen gescheiterten Erneuerungsantrag nur, wenn er nach der Aktivierung des jetzigen Zertifikats entstand. Beide Regressionstests schlagen ohne Korrektur fehl; `scripts/test.sh` Exit 0 (1309 Tests, 236 übersprungen). Noch nicht am Testserver nachgeprüft.
 
 **Gesamturteil bleibt BLOCKIERT.**
+
+**Praktische Nachprüfung am Testserver** (`app.py`, `certlife.py` von `20ae5a0`, Sicherung `/var/backups/c23-20261222`). `/favicon.ico` vorher 404, nachher 204 (auch von außen über 8443). Für C17-023 ein simuliertes Gerät mit fast abgelaufenem Zertifikat (nur Datenbankzeilen, danach gelöscht): vor dem Einspielen zeigte `/api/agents` den Fehler auch für den alten Antrag, danach nur noch für einen Antrag nach der Aktivierung. Kein Traceback. Nicht geprüft: die Darstellung im Browser.
 
