@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parent))
 from apiharness import ApiCase, app
-import exams_close, transfers
+import exams_close, storage, transfers
 REAL_AGENT_RESULTS = exams_close._agent_results  # ClosureCase ersetzt sie
 
 
@@ -391,6 +391,17 @@ class ClosureRestartTest(ClosureCase):
         with self.assertRaises(exams_close.ClosureBusy):
             self.end(row)
         self.assertEqual(self.calls, [])
+
+    def test_reconcile_before_recover_leaves_no_open_device_row(self):
+        """C17-025: Der Abgleich läuft beim Start vor exams_close.recover; die Gerätezeile darf nicht auf 'fetched' stehen bleiben."""
+        self.exam()
+        with app.con() as c:
+            c.execute("INSERT INTO exam_closures(id,exam_id,attempt,state,created_at,boot_id) VALUES('o2','0000000000000000000000000000ee01',1,'collecting',1,'alt')")
+            c.execute("INSERT INTO exam_closure_devices(closure_id,seq,device_id,device_name,state) VALUES('o2',0,7001,'PC-7001','fetched')")
+            storage.reconcile(c, transfers.BOOT_ID)
+            exams_close.recover(c)
+            c.commit()
+        self.assertEqual(self.states(), {7001: 'unknown'})
 
     def test_restart_marks_open_closures_unknown_without_retry(self):
         row = self.exam()

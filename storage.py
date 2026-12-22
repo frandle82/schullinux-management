@@ -317,6 +317,9 @@ def reconcile(c, boot_id, now=None, restart=False):
         marks = ",".join("?" * len(OPEN["exam_closures"]))
         counts["unknown"] += c.execute(f"UPDATE exam_closures SET state='unknown',reserved_bytes=0,finished_at=COALESCE(finished_at,?) "
                                        f"WHERE state IN ({marks}) AND boot_id<>?", (now, *OPEN["exam_closures"], boot_id)).rowcount
+        # Die Gerätezeilen im selben Schritt: exams_close.recover sieht diese Abschlüsse danach nicht mehr als offen (C17-025).
+        c.execute("UPDATE exam_closure_devices SET state='unknown' WHERE state IN ('pending','sent','reported','fetched') AND closure_id IN "
+                  "(SELECT id FROM exam_closures WHERE state='unknown')")
     if "upload_sessions" in existing:
         counts["expired"] += c.execute("UPDATE upload_sessions SET state='expired',reserved_bytes=0,updated_at=? "
                                        "WHERE state IN ('open','verifying') AND expires_at<=?", (now, now)).rowcount
