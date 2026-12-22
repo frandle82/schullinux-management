@@ -937,7 +937,8 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-032 | P1 | Sammelarchive nach Stromausfall leer, gelten weiter als gesichert | behoben (`930e899`), auf dem Testserver praktisch nachgewiesen |
 | C17-033 | P2 | Erneutes Einsammeln nach einer späteren Prüfung ordnet deren Abgaben der älteren zu (aus dem Quelltext) | behoben (`f673294`), am Testserver nachgeprüft |
 | C17-034 | P3 | Nach einem Adresswechsel zeigt der Server den Agenten rund eine Minute weiter als „verbunden“; Aufträge in dieser Zeit enden `unknown` und werden nicht wiederholt, ein Prüfungsabschluss dauert dann 3 min und wird `unvollstaendig` | behoben (PING-Prüfung vor Zustellung, 5 s Stille) und auf Gerät 3 verifiziert |
-| C17-035 | P3 | Einsammeln und Verteilen nutzen die eingetragene Geräteadresse; bekommt das Gerät eine neue, scheitern sie, während Liveaktionen weiter funktionieren. Voraussetzung (feste Adresse oder Name) ist nicht dokumentiert, die Oberfläche weist nicht darauf hin | dokumentiert (`docs/FILE_TRANSFER.md`, Abschnitt „Adressen der Geräte“); Oberflächenhinweis nicht umgesetzt |
+| C17-035 | P3 | Einsammeln und Verteilen nutzen die eingetragene Geräteadresse; bekommt das Gerät eine neue, scheitern sie, während Liveaktionen weiter funktionieren. Voraussetzung (feste Adresse oder Name) ist nicht dokumentiert, die Oberfläche weist nicht darauf hin | dokumentiert (`docs/FILE_TRANSFER.md`, Abschnitt „Adressen der Geräte“) und praktisch bestätigt (siehe Nachtrag: Einsammeln scheitert ehrlich, Wiederholung nach Rückkehr der Adresse vollständig); Oberflächenhinweis nicht umgesetzt |
+| C17-041 | Umgebung | Gerät 3: virtuelle Platte meldete unter rund 500 MB Testschreiblast E/A-Fehler, Wurzeldateisystem `emergency_ro`; Produktfehler nicht belegt, nach Neustart wieder in Ordnung | geklärt als Prüfumgebung (keine Wiederholung bei 2 × 40 MiB) |
 | C17-036 | P2 | Über Hochladen verteilte Dateien heißen auf dem Gerät `<32 Zeichen>-Name` (Schülerordner `~/Unterricht`); gleiches Verhalten auf `main`, Bibliotheksverteilung nicht betroffen | behoben und am Testserver nachgeprüft (siehe Nachtrag) |
 | C17-037 | P2 (vorläufig) | Unter Last (25 Geräte, 3 Lehrkräfte) `database is locked`: HTTP 500 bei Aktionen und Auftragsabfragen, Agentenkanäle werden getrennt, Aufträge `unknown`; in beiden Läufen auf der Laptop-VM reproduziert, Ursache offen | Ursache eingegrenzt (Commit-`fsync` unter gleichzeitigen Uploads, siehe Nachtrag), nicht behoben; Zielhardware offen |
 | C17-038 | P3 | Das Dashboard zeigt in der Seitenleiste fest „Management Center 0.15.0“ (`static/index.html`), unabhängig von der Serverversion | offen |
@@ -1009,3 +1010,19 @@ Aufbau: Prüfung auf Gerät 3, nach dem Start Abgabedateien (zufällige Daten, 2
 **Befund C17-041 (Prüfumgebung, kein Produktfehler belegt):** Während der Läufe (rund 500 MB Schreiblast durch meine Testdateien, davon ein Teil zeitgleich zu Synchronisation und Einsammeln) meldete Gerät 3 E/A-Fehler der virtuellen Platte (`I/O error, dev sda`, `Aborting journal on device sda2-8`, danach `emergency_ro`): Das Wurzeldateisystem ist schreibgeschützt, `~/Abgabe` nicht beschreibbar, journald schreibt nicht mehr. Ursache nicht geklärt (Laptop-VM, Plattenspeicher des Hosts), Gerät benötigt Neustart und Dateisystemprüfung. Hinweis für die Zielhardware: Dateisystemfehler schlagen auf einem Gerät hart durch; die Synchronisation (`schullinux-transfer-sync`) sollte dann `complete=false` im Manifest melden (nicht geprüft). Server: zwei bekannte `database is locked`-Fehler in `agent_update.loop` („Updateplanung fehlgeschlagen“, C17-037) in dieser Zeit.
 
 Aufräumen: QA-Administrator und Prüfungen beendet; Testdateien (`qb-*`, `qc-*`, `qd-*`) liegen noch auf Gerät 3 (Dateisystem schreibgeschützt).
+
+### Nachtrag 22.12.2026: Adresswechsel vor dem Einsammeln, Wiederholung mit fester Adresse (Gerät 3, nach Neustart): bestanden
+
+Aufbau: Gerät 3 neu gestartet (Dateisystem wieder `rw`, C17-041 nicht erneut aufgetreten). Prüfung gestartet, zwei Dateien mit Zufallsdaten (2 × 40 MiB) in `~/Abgabe`. Die Adresse wurde dauerhaft gewechselt: `nmcli device modify enp0s3 ipv4.method manual ipv4.addresses 10.1.1.231/24 …`; 10.1.1.100 war danach nicht mehr erreichbar (Ping 8 von 8 Mal ohne Antwort, 10.1.1.231 antwortete). Dann Prüfung mit Einsammeln und Sperre beendet; nach 240 s Rücknahme mit `nmcli device reapply`.
+
+| Schritt | Ergebnis |
+|---|---|
+| Agent während des Wechsels | `verbunden` (neuer Kanal über 10.1.1.231) |
+| Abschluss beenden (Einsammeln, Sperre, Nachricht) | nach 9 s Antwort `502` „Von keinem Gerät konnten Abgaben eingesammelt werden. Es wurde kein Archiv angelegt.“ |
+| Abschlussübersicht | Zustand `failed`, Gerät 3 `fehler` („Connection closed“), kein falsches `ok`, kein leeres Archiv |
+| Aufträge `abgabe-abschluss`, `screen-lock`, `message` | alle `success` nach 1 bis 2 s (Liveaktionen folgen der neuen Adresse, Fix C17-034 wirksam) |
+| Rückkehr der Adresse, erneutes Einsammeln (`closure/recollect`) | nach 57 s `done`, Gerät 3 `ok` (Verifikation `abschluss-id`), Versuch 2 |
+| Inhalt des Archivs | beide Dateien vorhanden, SHA-256 identisch mit den Quelldateien (`3ae8aae0f783…`, `190ab3d4c611…`) |
+| Entsperren nach dem Test | `success` in 0,7 s |
+
+Damit ist C17-035 praktisch bestätigt: Bei geänderter Adresse scheitert das Einsammeln sichtbar und ohne Datenverlust, die Abgaben bleiben auf dem Gerät und lassen sich nach Rückkehr der Adresse vollständig nachholen. Die dokumentierte Voraussetzung (feste Adresse oder Name) bleibt nötig. Offen: Oberflächenhinweis, Adresswechsel mitten in einer laufenden SFTP-Übertragung (der Wechsel wurde vor dem Abschluss ausgelöst, ein Abbruch mitten im Datenstrom blieb mit DHCP/NetworkManager nicht herstellbar; unter dem Fall „Verbindung getrennt“ landet er bei `fehler`). Aufräumen: QA-Administrator entfernt, Testdateien gelöscht (`~/Abgabe` leer), Adresse zurück auf 10.1.1.100, Server ohne Traceback.
