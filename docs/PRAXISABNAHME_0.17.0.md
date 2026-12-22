@@ -944,6 +944,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-044 | Umgebung | Der Testserver (emulierte VM auf dem Mac) liefert nach außen nur rund 0,12 MB/s (TCP, 2,4 MB in 20 s), in Richtung Server rund 8 MB/s; Verteilungen von 20 MiB und Archiv-Downloads scheitern bzw. dauern Minuten | Umgebungsgrenze, kein Produktfehler belegt; Verteilen und Herunterladen auf Zielnetz wiederholen |
 | C17-045 | P1 (nur für ein Release) | Alle Agentenpakete 0.7.0 bis 0.9.7 und beide Installationspakete (0.14.2, 0.16.0) sind ausschließlich mit dem Entwicklungsschlüssel `5ea374e86d65911c` signiert; `deployment/release-keys.txt` ist leer, `deployment/trust/` enthält nur den Entwicklungsschlüssel. `check --release` und `debcheck --release` schlagen fehl (0.9.7, 0.16.0 und Vertrauensanker) | Erwartetes Verhalten der Sperre, aber Release-Blocker: Freigabe durch Andreas, Release-Schlüssel erzeugen und aufbewahren, Übergang gemäß `docs/UPDATE_SECURITY.md`, Pakete neu bauen |
 | C17-046 | P3 | `agentpkg.py check` bricht bei beschädigtem `package.tar.gz` mit Traceback (`tarfile.ReadError`) statt mit einer Fehlermeldung ab (Exit 1, Paket wird abgelehnt) | Fehler abfangen und als `FEHLER 0.9.7: Paket beschädigt` melden |
+| C17-047 | P3 | Nach dem Übergang meldet `check --release` für jedes noch im Ordner liegende, mit dem Entwicklungsschlüssel signierte ältere Paket (hier 0.9.8) "Signatur stimmt mit keinem vertrauenswürdigen Schlüssel überein" und endet mit Exit 1; nur ein Ordner mit dem Release-Paket besteht (Exit 0) | Im Ablauf festhalten: vor `/prepare-release` alte, mit dem Entwicklungsschlüssel signierte Pakete aus `agent-packages/` entfernen, oder `check` auf das aktuelle Paket beschränken |
 | C17-036 | P2 | Über Hochladen verteilte Dateien heißen auf dem Gerät `<32 Zeichen>-Name` (Schülerordner `~/Unterricht`); gleiches Verhalten auf `main`, Bibliotheksverteilung nicht betroffen | behoben und am Testserver nachgeprüft (siehe Nachtrag) |
 | C17-037 | P2 (vorläufig) | Unter Last (25 Geräte, 3 Lehrkräfte) `database is locked`: HTTP 500 bei Aktionen und Auftragsabfragen, Agentenkanäle werden getrennt, Aufträge `unknown`; in beiden Läufen auf der Laptop-VM reproduziert, Ursache offen | Ursache eingegrenzt (Commit-`fsync` unter gleichzeitigen Uploads, siehe Nachtrag), nicht behoben; Zielhardware offen |
 | C17-038 | P3 | Das Dashboard zeigt in der Seitenleiste fest „Management Center 0.15.0“ (`static/index.html`), unabhängig von der Serverversion | offen |
@@ -1104,3 +1105,23 @@ Beobachtung beim Test: Scheitert das Beenden auf **allen** Geräten (502), bleib
 **Auf den Testgeräten** wurde die Signaturprüfung bereits praktisch geprüft (Updates 0.9.x auf Gerät 3 und 4, Rückstufung und Fehlerpfade, siehe frühere Nachträge). Nicht geprüft: Verhalten mit einem echten Release-Schlüssel, Widerruf des Entwicklungsschlüssels auf einem Testgerät, Übergangspaket mit `trust-<id>.pub`.
 
 **Gesamturteil bleibt BLOCKIERT** (C17-045 kommt als Release-Voraussetzung hinzu).
+
+## Nachtrag: Release-Schlüssel-Übergang (22.12.2026)
+
+**Aufbau.** Vollständig in einer Kopie des Repositories im Scratchpad mit einem Wegwerf-Release-Schlüssel (`keygen --role release`, privater Teil außerhalb der Kopie). Das echte Repository, `deployment/release-keys.txt` und `deployment/trust/` blieben unverändert (`git status` sauber); der Entwicklungsschlüssel in `~/.schullinux-signing` wurde nur zum Signieren des Übergangspakets benutzt. Der Client lief mit dem echten Updater im Testmodus (temporäre Wurzel, Attrappen für `systemctl`), Ausgangslage: nur der Entwicklungsschlüssel ist vertraut.
+
+| Schritt | Erwartung | Ergebnis |
+| --- | --- | --- |
+| Release-Bau mit neuem Schlüssel vor Eintrag in die Erlaubnisliste | abgelehnt | abgelehnt ("steht nicht in deployment/release-keys.txt") |
+| Release-Bau mit Entwicklungsschlüssel | abgelehnt | abgelehnt |
+| Übergangspaket 0.9.8 (Entwicklungsschlüssel, enthält `trust-<R>.pub`) | Client vertraut danach beiden Schlüsseln | success; Vertrauen {Dev, R}, nichts widerrufen |
+| Release-Bau mit Widerruf, Dev-`.pub` liegt noch in `deployment/trust/` | abgelehnt | abgelehnt ("zuerst entfernen") |
+| Endpaket 0.9.9 (Release-Schlüssel, `--revoke` Dev, Dev-`.pub` entfernt) | Client vertraut nur R, Dev widerrufen | success; Vertrauen {R}, widerrufen {Dev} |
+| 0.9.8 und das echte Altpaket 0.9.7 (Dev) nach dem Widerruf | abgelehnt | beide `failed signature`, Agent bleibt auf 0.9.9 |
+| Dev-`.pub` wieder in den Vertrauensordner kopiert, Dev-Paket erneut | bleibt abgelehnt | `failed signature`; Widerruf bleibt bestehen |
+| `check --release` im Ordner nur mit 0.9.9 | OK | OK (Exit 0) |
+| Installationspaket mit Release-Schlüssel, `debcheck --release` | OK, nur R als Vertrauensanker | OK; im Paket nur `trust/<R>.pub` |
+
+**Bewertung.** Der Ablauf aus `docs/UPDATE_SECURITY.md` funktioniert technisch von Ende zu Ende, auch der dauerhafte Widerruf und der Schutz vor Rückstufung auf Dev-signierte Pakete. Offene Beobachtung: C17-047 (Prozesshinweis). Nicht geprüft: echter Release-Schlüssel, Aufbewahrung und Signaturstation, Übergang auf einem realen Testgerät (Gerät 3 und 4 würden den Entwicklungsschlüssel verlieren), Serverseitiges Abweisen widerrufener Schlüssel bei der Verteilung.
+
+**C17-045 bleibt offen**, bis Andreas einen echten Release-Schlüssel freigibt. **Gesamturteil bleibt BLOCKIERT.**
