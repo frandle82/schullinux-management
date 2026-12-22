@@ -441,6 +441,36 @@ class HttpTest(unittest.TestCase):
         self.assertEqual((self.app.DATA / 'uploads' / done['file_id']).read_bytes(), data)
         self.assertEqual(self.call(path, 'DELETE', headers={'Cookie': head['Cookie']})[0], '403 Forbidden')  # CSRF
 
+    def test_concurrent_chunk_writes_are_limited_and_excess_gets_429(self):
+        head = self.teacher()
+        data = os.urandom(3000)
+        s, _, up = self.call('/api/uploads', 'POST', {'filename': 'g.bin', 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}, head)
+        path = f"/api/uploads/{up['id']}"
+        put = lambda: self.call(path, 'PUT', headers=head, raw=data[:1000], extra={'HTTP_CONTENT_RANGE': f'bytes 0-999/{len(data)}'})
+        sem = threading.BoundedSemaphore(2)
+        with patch.object(self.app, '_UPLOAD_WRITERS', sem), patch.object(self.app, 'UPLOAD_WRITERS', 2), patch.object(self.app, 'UPLOAD_CHUNK_WAIT', 0.2):
+            sem.acquire(); sem.acquire()  # beide Plätze belegt: der Abschnitt wartet kurz und bekommt dann 429
+            s, _, out = put()
+            self.assertEqual(s, '429 Too Many Requests', out)
+            self.assertIn('Upload-Abschnitte', out['error'])
+            sem.release()
+            self.assertEqual(put()[0], '200 OK')  # ein Platz frei
+            self.assertTrue(sem.acquire(blocking=False), 'der Platz muss nach dem Abschnitt wieder frei sein')
+
+    def test_limit_applies_to_simultaneous_writers(self):
+        running, peak, lock = [0], [0], threading.Lock()
+        def work():
+            with self.app.upload_writer(5):
+                with lock:
+                    running[0] += 1; peak[0] = max(peak[0], running[0])
+                time.sleep(0.05)
+                with lock:
+                    running[0] -= 1
+        with patch.object(self.app, '_UPLOAD_WRITERS', threading.BoundedSemaphore(2)):
+            threads = [threading.Thread(target=work) for _ in range(8)]
+            [t.start() for t in threads]; [t.join() for t in threads]
+        self.assertEqual(peak[0], 2)
+
     def test_http_hash_mismatch_discards_upload(self):
         head = self.teacher()
         s, _, up = self.call('/api/uploads', 'POST', {'filename': 'x.bin', 'size': 4, 'sha256': hashlib.sha256(b'gut!').hexdigest()}, head)
