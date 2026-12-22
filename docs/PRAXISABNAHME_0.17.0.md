@@ -905,7 +905,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | --- | --- | --- | --- |
 | C17-001 | – | Version und Paketidentität | von der Entwicklung behoben; Update und Rückfall am echten Server bestanden (P17-UPDATE-01, P17-ROLLBACK-01) |
 | C17-002 | – | Praktische Pflichtnachweise | Gegenstand dieser Abnahme, siehe oben |
-| C17-003 | P2 | Upload-Zeitlimits bei belegten Plätzen (100/200 Clients) | in der Simulation behoben; Stoßtest auf Laptop-VM bestanden (57 von 57 Uploads bei 8 gleichzeitigen), Zielhardware offen |
+| C17-003 | P2 | Upload-Zeitlimits bei belegten Plätzen (100/200 Clients) | am Testserver nachgeprüft (Nachtrag), Zielhardware offen |
 | C17-004 | – | Versionierte Sperrdatei | behoben |
 | C17-005 | P2 | Wiederherstellungsauftrag meldete `restored` als Fehler | **behoben**, Commit `99f51e2`, Praxis (Gerät 3, Gerät 4) bestanden |
 | C17-006 | war P1, jetzt P3 | HTTPS-Chunk-Upload ohne Antwort | Ursache Messaufbau (langsames Netz); Auflage: Zeitlimit der Oberfläche bei langsamen Strecken |
@@ -940,7 +940,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-035 | P3 | Einsammeln und Verteilen nutzen die eingetragene Geräteadresse; bekommt das Gerät eine neue, scheitern sie, während Liveaktionen weiter funktionieren. Voraussetzung (feste Adresse oder Name) ist nicht dokumentiert, die Oberfläche weist nicht darauf hin | dokumentiert (`docs/FILE_TRANSFER.md`, Abschnitt „Adressen der Geräte“) und praktisch bestätigt (siehe Nachtrag: Einsammeln scheitert ehrlich, Wiederholung nach Rückkehr der Adresse vollständig); Oberflächenhinweis im Gerätedialog, in der Abgabenübersicht und im Dialog „Prüfung beenden“ umgesetzt und am Testserver geprüft (siehe Nachtrag) |
 | C17-041 | Umgebung | Gerät 3: virtuelle Platte meldete unter rund 500 MB Testschreiblast E/A-Fehler, Wurzeldateisystem `emergency_ro`; Produktfehler nicht belegt, nach Neustart wieder in Ordnung | geklärt als Prüfumgebung (keine Wiederholung bei 2 × 40 MiB) |
 | C17-042 | P3 | `static/index.html` enthielt ein Inline-`style`-Attribut (Feld „Gleichzeitig“ der Agentenverwaltung); die eigene CSP (`style-src 'self'`) blockiert es, bei jedem Laden eine Konsolenfehlermeldung, die Breite wurde nicht angewendet | behoben (Klasse `au-narrow`, Test gegen Inline-Stile), am Testserver nachgeprüft (Konsole leer) |
-| C17-043 | Prozess | Der Entwicklungszweig `fix/c17-007-delivered-at` enthält den Abnahmekandidaten `c51f7ea` (C17-001, C17-003, C17-004: Release-Dateien, Platzreservierung für kurze Aufrufe in `transfers.py`) nicht; ein Gesamtabgleich Repository gegen Testserver zeigte, dass der Server bis dahin die Platzreservierung hatte und der Zweig sie nicht | zusammengeführt (lokal, `scripts/test.sh` Exit 0, 1321 Tests); Neuprüfung von C17-003 am Testserver offen |
+| C17-043 | Prozess | Der Entwicklungszweig `fix/c17-007-delivered-at` enthält den Abnahmekandidaten `c51f7ea` (C17-001, C17-003, C17-004: Release-Dateien, Platzreservierung für kurze Aufrufe in `transfers.py`) nicht; ein Gesamtabgleich Repository gegen Testserver zeigte, dass der Server bis dahin die Platzreservierung hatte und der Zweig sie nicht | erledigt: zusammengeführt (`7f79ce9`, 1321 Tests), C17-003 am Testserver neu geprüft |
 | C17-044 | Umgebung | Der Testserver (emulierte VM auf dem Mac) liefert nach außen nur rund 0,12 MB/s (TCP, 2,4 MB in 20 s), in Richtung Server rund 8 MB/s; Verteilungen von 20 MiB und Archiv-Downloads scheitern bzw. dauern Minuten | Umgebungsgrenze, kein Produktfehler belegt; Verteilen und Herunterladen auf Zielnetz wiederholen |
 | C17-045 | P1 (nur für ein Release) | Alle Agentenpakete 0.7.0 bis 0.9.7 und beide Installationspakete (0.14.2, 0.16.0) sind ausschließlich mit dem Entwicklungsschlüssel `5ea374e86d65911c` signiert; `deployment/release-keys.txt` ist leer, `deployment/trust/` enthält nur den Entwicklungsschlüssel. `check --release` und `debcheck --release` schlagen fehl (0.9.7, 0.16.0 und Vertrauensanker) | Erwartetes Verhalten der Sperre, aber Release-Blocker: Freigabe durch Andreas, Release-Schlüssel erzeugen und aufbewahren, Übergang gemäß `docs/UPDATE_SECURITY.md`, Pakete neu bauen |
 | C17-046 | P3 | `agentpkg.py check` bricht bei beschädigtem `package.tar.gz` mit Traceback (`tarfile.ReadError`) statt mit einer Fehlermeldung ab (Exit 1, Paket wird abgelehnt) | behoben im Code |
@@ -1253,4 +1253,15 @@ Der Abgleich entfernt `.part-<12 Hex>`-Dateien im Austauschordner, die seit eine
 | Ersatz nur des Skripts `/usr/local/libexec/schullinux-transfer-sync` unter der Abgleichsperre | alle fünf Reste entfernt, frisch angelegte Kontrolldatei `.part-000000000000` bleibt, Dienst `success`, keine Fehlermeldung |
 
 Nicht geprüft: der Installationsweg selbst bei abgemeldetem Schüler, und das Verhalten während einer laufenden Übertragung am Gerät (nur durch den Test und die Kontrolldatei abgedeckt). Sicherung: `/var/backups/c48-20261222` auf Gerät 3; Kontrolldatei entfernt.
+
+## Nachtrag: C17-003 am Testserver mit zusammengeführtem Stand (22.12.2026)
+
+Drei Verteilaufträge an je 10 nicht erreichbare Testgeräte (10.255.255.x), währenddessen Upload-Abschnitte zu 32 KiB.
+
+| Stand | Aufträge gleichzeitig | Upload-Abschnitt |
+| --- | --- | --- |
+| vorher (`715cca7`, ohne `c51f7ea`) | 3 laufen | 429 „Es laufen bereits 4 Dateiübertragungen“ nach 8,2 s |
+| nachher (`7f79ce9`) | 2 laufen, 1 wartet | 3 von 3 angenommen, je 0,3 s |
+
+Die Aufträge enden erwartungsgemäß `failed` (Geräte nicht erreichbar); kein Traceback. Der Server meldet 0.17.0. Testgeräte, Uploads und Testkonto entfernt; Sicherung `/var/backups/c3-20261222`. Nicht geprüft: Zielhardware, Prüfungsabschluss auf dem reservierten Platz in diesem Lauf.
 
