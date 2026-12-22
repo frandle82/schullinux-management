@@ -931,9 +931,9 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-026 | P2 | Abgaben der vorigen Prüfung landen ohne Neustart im Archiv der nächsten | behoben (`9245dc3`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
 | C17-027 | P3 | Verteilte Dateien mit Kennung im Namen, ohne Umlaute, Doppel bei erneuter Verteilung | offen |
 | C17-028 | P3 | Prüfungskarte meldet im Agentenbetrieb erreichte Geräte als „nicht erreicht“ | behoben (`842f36b`), auf dem Testserver praktisch nachgewiesen |
-| C17-029 | P3 | Nach Agentenabbruch während einer Sperre wird sie nicht festgehalten | behoben im Code (Agent 0.9.8), nicht auf einem Gerät nachgeprüft |
+| C17-029 | P3 | Nach Agentenabbruch während einer Sperre wird sie nicht festgehalten | behoben (`f2bff8d`, Agent 0.9.8), auf Gerät 3 praktisch nachgewiesen |
 | C17-030 | P3 | Voller Datenträger beim Update meldet `failed` mit Systemmeldung | offen |
-| C17-031 | P3 | Server-Widerruf hängt am Verbleib des widerrufenden Pakets | behoben im Code (`c1b9d6a`), nicht praktisch nachgeprüft |
+| C17-031 | P3 | Server-Widerruf hängt am Verbleib des widerrufenden Pakets | behoben (`c1b9d6a`), am Testserver praktisch nachgewiesen |
 | C17-032 | P1 | Sammelarchive nach Stromausfall leer, gelten weiter als gesichert | behoben (`930e899`), auf dem Testserver praktisch nachgewiesen |
 | C17-033 | P2 | Erneutes Einsammeln nach einer späteren Prüfung ordnet deren Abgaben der älteren zu (aus dem Quelltext) | behoben (`f673294`), am Testserver nachgeprüft |
 | C17-034 | P3 | Nach einem Adresswechsel zeigt der Server den Agenten rund eine Minute weiter als „verbunden“; Aufträge in dieser Zeit enden `unknown` und werden nicht wiederholt, ein Prüfungsabschluss dauert dann 3 min und wird `unvollstaendig` | behoben (PING-Prüfung vor Zustellung, 5 s Stille) und auf Gerät 3 verifiziert |
@@ -1157,3 +1157,14 @@ Nachprüfung gegen den Entwicklungszweig `fix/c17-007-delivered-at` (`22d268e`) 
 **Gesamturteil bleibt BLOCKIERT.**
 
 **Ergänzung.** Mit Freigabe von Andreas wurde Agent 0.9.8 als Testpaket gebaut (Entwicklungsschlüssel, nicht für ein Release, C17-045 bleibt offen) und C17-029 committet. `check`, `debcheck` und `scripts/test.sh` (1308 Tests, Exit 0) bestanden.
+
+## Nachtrag: C17-029 und C17-031 praktisch nachgeprüft (22.12.2026)
+
+**C17-031, Testserver** (`agent_update.py` von `c1b9d6a`, Sicherung `/var/backups/c29-20261222`). Mit zwei Wegwerf-Schlüsseln, vorübergehend als Vertrauensanker: 0.9.90 (Schlüssel A) eingelesen; 0.9.91 (Schlüssel B, widerruft A) zieht 0.9.90 zurück, Freigabe HTTP 400. Nach Entfernen von 0.9.91 wird ein neues Paket 0.9.92 (Schlüssel A) abgewiesen, auch nach Dienstneustart. Danach Testpakete, Schlüssel und Datenbankzeilen entfernt; kein Traceback, `integrity_check` ok.
+
+**C17-029, Gerät 3.** Update 0.9.7 auf 0.9.8 über den Server `success`. Ein Wächter hat beim Erscheinen von `pending` in `held.json` den Sitzungs-Agenten angehalten und den Root-Agenten mit `kill -9` beendet. Nach dem Abbruch stand die Sperre vorgemerkt in `held.json`; nach dem Neustart des Agenten war das Sperrfenster da und `pending` entfernt. Anschließend Sitzungs-Agent beendet: Er wurde neu gestartet und die Sperre wiederhergestellt (vor der Korrektur blieb der Bildschirm offen). Entsperren danach `success`, `held.json` leer.
+
+**Einschränkungen.** Ein Durchlauf mit getroffenem Zeitfenster (frühere Versuche trafen es wegen Fehlern im Prüfskript nicht). Der Auftrag stand nach 35 s auf `delivered`; der spätere Endzustand wurde nicht gelesen. Der Fall „Sperre kam nie beim Sitzungs-Agenten an“ ist nur automatisiert geprüft, ebenso die Eingabesperre. Gerät 3 bleibt auf 0.9.8, Gerät 4 auf 0.9.6.
+
+**Gesamturteil bleibt BLOCKIERT.**
+
