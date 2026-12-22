@@ -79,6 +79,22 @@ class DamagedPackageTest(unittest.TestCase):
             self.assertIn('FEHLER ' + source.name, out.getvalue())
 
 
+class OldPackageHintTest(unittest.TestCase):
+    def test_release_check_names_the_way_out_for_an_old_unverifiable_package(self):
+        """C17-047."""
+        source = ROOT / 'agent-packages' / '0.9.7'
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / source.name
+            target.mkdir()
+            for part in source.iterdir():
+                (target / part.name).write_bytes(part.read_bytes())
+            (target / 'manifest.sig').write_bytes(b'ungueltig')
+            out = io.StringIO()
+            with unittest.mock.patch('sys.stdout', out):
+                self.assertEqual(agentpkg.cmd_check(unittest.mock.Mock(out=directory, release=True)), 1)
+            self.assertIn('aus agent-packages/ entfernen', out.getvalue())
+
+
 class SignedPackagesTest(unittest.TestCase):
     """Die im Repository liegenden, signierten Pakete sind echt gültig und entsprechen client/."""
 

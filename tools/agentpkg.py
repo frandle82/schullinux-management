@@ -297,7 +297,8 @@ def cmd_check(args):
             print(f"OK  {directory.name} (Schlüssel {identifier})")
         except (updater.UpdateError, OSError) as error:
             problems += 1
-            print(f"FEHLER {directory.name}: {error}")
+            old = getattr(args, "release", False) is True and directory.name != agent_version() and getattr(error, "code", "") == "signature"
+            print(f"FEHLER {directory.name}: {error}" + (" (altes Paket: vor dem Release aus agent-packages/ entfernen, docs/RELEASING.md)" if old else ""))
         except (tarfile.TarError, zlib.error, EOFError, ValueError, KeyError) as error:  # beschädigtes Archiv oder Manifest (C17-046)
             problems += 1
             print(f"FEHLER {directory.name}: Paket beschädigt ({error})")

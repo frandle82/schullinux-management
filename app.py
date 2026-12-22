@@ -571,7 +571,7 @@ def audit(u,act,ids,result):
  with con() as c:c.execute("INSERT INTO audit(at,username,action,targets,result) VALUES(?,?,?,?,?)",(now(),u["username"],act,json.dumps(ids),json.dumps(result)))
 def safe_filename(value):
  value=Path(str(value)).name
- if not value or value in (".","..") or not re.fullmatch(r"[A-Za-z0-9._ -]{1,120}",value):raise ValueError("Unsicherer Dateiname")
+ if not uploads.valid_name(value):raise ValueError("Unsicherer Dateiname")
  return value
 def allowed_char(c):
  kind=unicodedata.category(c)
@@ -828,7 +828,7 @@ def _collect_archive(user,devices):
 # ---- Aufbewahrung (0.16.0): Fristen, Löschlauf, Ablaufliste ----
 RETENTION_KEYS=("uploads_days","collections_days","exams_days");RETENTION_DEFAULTS={"uploads_days":30,"collections_days":30,"exams_days":90}
 RETENTION_MIN,RETENTION_MAX,RETENTION_WARN_DAYS,RETENTION_INTERVAL,LEFTOVER_AGE=1,3650,7,86400,86400
-UPLOAD_RE=re.compile(r"[0-9a-f]{32}-[A-Za-z0-9._ -]{1,120}");ARCHIVE_RE=re.compile(r"[0-9a-f]{32}\.zip");LEFTOVER_RE=re.compile(r"[0-9a-f]{32}(\.zip\.part)?")
+ARCHIVE_RE=re.compile(r"[0-9a-f]{32}\.zip");LEFTOVER_RE=re.compile(r"[0-9a-f]{32}(\.zip\.part)?")
 def retention_config(c):
  values={}
  for key,default in RETENTION_DEFAULTS.items():
@@ -896,7 +896,7 @@ def retention_items(c,now_ts):
   if root.is_symlink() or not root.is_dir():return []
   with os.scandir(root) as it:return list(it)
  for e in scan(DATA/"uploads"):
-  if UPLOAD_RE.fullmatch(e.name) and e.is_file(follow_symlinks=False):
+  if uploads.valid_file_id(e.name) and e.is_file(follow_symlinks=False):
    st=e.stat(follow_symlinks=False)
    items.append({"id":e.name,"category":"uploads","kind":"upload","path":Path(e.path),"size":st.st_size,"created":int(st.st_mtime),"expires_at":int(st.st_mtime)+cfg["uploads_days"]*day,"exam_id":None,"owner":None,"downloaded":False,"protected":"laufende_pruefung" if e.name.split("-",1)[1] in running_files else None})
  for e in scan(DATA/"collections"):
@@ -989,10 +989,10 @@ def library_source(ref):
 def exec_distribute(job,items,ctl):
  """Ausführer der Warteschlange (eigener Thread je Platz): je Gerät Teilauftrag, Abbruch nur an Teilauftragsgrenzen. Größe + SHA-256 per Rücklesen im Chroot geprüft."""
  owner={"username":job["owner_name"]};fname=None
- if items[0]["source_kind"]=="library":local,fname,size,sha=library_source(items[0]["source_ref"]);results=[]
+ if items[0]["source_kind"]=="library":local,fname,size,sha=library_source(items[0]["source_ref"]);fname=uploads.clean_name(fname);results=[]  # Bibliotheksnamen dürfen Zeichen tragen, die sftp nicht bekommt
  else:
   file_id=items[0]["source_ref"];root=(DATA/"uploads").resolve();local=(root/file_id).resolve()
-  if not re.fullmatch(r"[0-9a-f]{32}-[A-Za-z0-9._ -]{1,120}",file_id) or root not in local.parents or local.is_symlink() or not local.is_file():raise ValueError("Upload nicht gefunden")
+  if not uploads.valid_file_id(file_id) or root not in local.parents or local.is_symlink() or not local.is_file():raise ValueError("Upload nicht gefunden")
   size=local.stat().st_size;sha=file_sha256(local);results=[]
   fname=safe_filename(local.name.split("-",1)[1])  # der Speichername trägt einen Code; das Gerät bekommt den Namen der Datei (C17-036)
  def one(item):
@@ -2009,7 +2009,7 @@ def api(env,start):
   return respond(start,"201 Created",{"file_id":stored.name,"filename":filename,"bytes":stored.stat().st_size})
  if path=="/api/files/distribute" and method=="POST":
   d=body(env);user=protect(env);file_id=str(d.get("file_id",""));ids=device_ids(d.get("device_ids",[]))
-  if not re.fullmatch(r"[0-9a-f]{32}-[A-Za-z0-9._ -]{1,120}",file_id):raise ValueError("Datei ungültig")
+  if not uploads.valid_file_id(file_id):raise ValueError("Datei ungültig")
   local=(DATA/"uploads"/file_id).resolve();root=(DATA/"uploads").resolve()
   if root not in local.parents or not local.is_file():raise ValueError("Upload nicht gefunden")
   devices=selected_devices(ids)
@@ -2346,7 +2346,7 @@ def api(env,start):
   if not isinstance(file_ids,list) or len(file_ids)>10:raise ValueError("Dateiauswahl ungültig")
   files=[];root=(DATA/"uploads").resolve()
   for fid in file_ids:
-   if not isinstance(fid,str) or not re.fullmatch(r"[0-9a-f]{32}-[A-Za-z0-9._ -]{1,120}",fid):raise ValueError("Datei ungültig")
+   if not uploads.valid_file_id(fid):raise ValueError("Datei ungültig")
    local=(DATA/"uploads"/fid).resolve()
    if root not in local.parents or not local.is_file():raise ValueError("Upload nicht gefunden")
    files.append(local)

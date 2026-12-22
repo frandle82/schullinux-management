@@ -11,7 +11,7 @@ import storage
 DATA = Path(os.getenv("SCHULLINUX_DATA_DIR", "/var/lib/schullinux"))
 READ_BLOCK = 64 * 1024
 ORPHAN_AGE = 24 * 3600
-NAME_OK = re.compile(r"[A-Za-z0-9._ -]")  # deckt sich mit UPLOAD_RE der Aufbewahrung (0.16.0)
+NAME_BYTES = 220  # mit der 32-stelligen Kennung davor unter der Grenze von 255 Bytes je Dateiname
 SHA_RE = re.compile(r"[0-9a-f]{64}")
 _BUSY, _BUSY_LOCK = set(), threading.Lock()
 
@@ -59,10 +59,31 @@ def part_path(upload_id):
     return session_dir() / f"{upload_id}.part"
 
 
+def allowed_char(c):
+    """Buchstaben (auch Umlaute), Ziffern und wenige Zeichen; keine Pfad-, Glob- oder Quoting-Zeichen von sftp."""
+    kind = unicodedata.category(c)
+    return c in " ._-()+," or kind[0] in "LM" or kind == "Nd"
+
+
+def valid_name(value):
+    return 0 < len(value) <= 120 and value not in (".", "..") and all(map(allowed_char, value)) and len(value.encode()) <= NAME_BYTES
+
+
+def valid_file_id(value):
+    """Speichername eines Uploads: Kennung, Bindestrich, Dateiname (auch Grundlage der Aufbewahrung)."""
+    return isinstance(value, str) and bool(re.fullmatch(r"[0-9a-f]{32}-.+", value, re.S)) and valid_name(value[33:])
+
+
 def clean_name(value):
-    """Strenge Bereinigung: NFC, nur Basisname, nur [A-Za-z0-9._ -], keine führenden Punkte, höchstens 120 Zeichen."""
+    """Strenge Bereinigung: NFC, nur Basisname, nur erlaubte Zeichen (C17-027: Umlaute bleiben), keine führenden Punkte, höchstens 120 Zeichen und 220 Bytes."""
     text = unicodedata.normalize("NFC", str(value or "")).replace("\\", "/").rsplit("/", 1)[-1]
-    text = "".join(ch if NAME_OK.fullmatch(ch) else "_" for ch in text).strip(" .")[:120].strip(" .")
+    text = "".join(ch if allowed_char(ch) else "_" for ch in text).strip(" .")
+    stem, dot, ext = text.rpartition(".")
+    if not (dot and stem and len(ext) <= 16):
+        stem, dot, ext = text, "", ""
+    while stem and (len(stem + dot + ext) > 120 or len((stem + dot + ext).encode()) > NAME_BYTES):  # Endung bleibt erhalten
+        stem = stem[:-1]
+    text = (stem + dot + ext).strip(" .")
     if not text:
         raise UploadError("Dateiname ungültig")
     return text

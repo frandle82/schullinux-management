@@ -26,6 +26,8 @@ class AppTest(unittest.TestCase):
   self.assertNotRegex(index,r'(?i)<[^>]+\sstyle\s*=');self.assertNotRegex(index,r'(?i)<style[\s>]')  # C17-042: style-src 'self' blockiert Inline-Stile, das Dashboard darf keine enthalten
   status,h,_=self.call('/static/style.css'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'text/css; charset=utf-8');self.assertEqual(h['X-Content-Type-Options'],'nosniff')
   self.assertEqual(app.application({'PATH_INFO':'/favicon.ico','REQUEST_METHOD':'GET'},lambda s,h:self.assertEqual(s,'204 No Content')),[b''])  # C17-018
+  self.assertEqual(app.safe_filename('Übung 1 (Teil A).txt'),'Übung 1 (Teil A).txt')  # C17-027
+  for bad in ('a*b','a?b','x\ny','..',"a'b"): self.assertRaises(ValueError,app.safe_filename,bad)
   status,h,_=self.call('/static/app.js'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'application/javascript; charset=utf-8')
  def test_login_and_inventory(self):
   status,h,x=self.call('/api/login','POST',{'username':'admin','password':'SicheresTestpasswort!'}); self.assertEqual(status,'200 OK'); self.assertIn('Secure',h['Set-Cookie']); self.assertEqual(self.call('/api/inventory',headers={'Cookie':h['Set-Cookie']})[0],'200 OK')

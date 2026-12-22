@@ -232,7 +232,13 @@ class UploadTest(unittest.TestCase):
 
     def test_filename_sanitised(self):
         self.assertEqual(uploads.clean_name("../../etc/passwd"), "passwd")
-        self.assertEqual(uploads.clean_name("Üb ung.txt"), "_b ung.txt")
+        self.assertEqual(uploads.clean_name("Üb ung (Teil A).txt"), "Üb ung (Teil A).txt")  # C17-027
+        self.assertEqual(uploads.clean_name("a*b?.txt"), "a_b_.txt")
+        long = uploads.clean_name("ä" * 200 + ".pdf")
+        self.assertTrue(long.endswith(".pdf") and uploads.valid_name(long) and len(long.encode()) <= 220)
+        self.assertTrue(uploads.valid_file_id("0" * 32 + "-Übung.txt"))
+        for bad in ("0" * 32 + "-a/b", "0" * 32 + "-*", "0" * 32 + "-..", "x-a"):
+            self.assertFalse(uploads.valid_file_id(bad), bad)
         with self.assertRaises(uploads.UploadError):
             uploads.clean_name("..")
 
