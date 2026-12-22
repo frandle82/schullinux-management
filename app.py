@@ -2526,6 +2526,7 @@ def static_file(path,start):
 def application(env,start):
  try:
   if env["PATH_INFO"].startswith("/api/"):return api(env,start)
+  if env["PATH_INFO"]=="/favicon.ico":start("204 No Content",[("Cache-Control","max-age=86400")]);return [b""]  # kein Symbol: ohne Antwort meldet jeder Browser einen Konsolenfehler (C17-018)
   if env["PATH_INFO"].startswith("/static/"): return static_file(env["PATH_INFO"],start)
   if env["PATH_INFO"].startswith("/client/") and env["REQUEST_METHOD"] in ("GET","HEAD"):return client_download(env["PATH_INFO"],start)
   if (env["PATH_INFO"]=="/setup" or env["PATH_INFO"].startswith("/setup/")) and env["REQUEST_METHOD"] in ("GET","HEAD"):return setup_public(env,start,env["PATH_INFO"])

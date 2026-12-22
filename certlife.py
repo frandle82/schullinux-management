@@ -314,7 +314,7 @@ def status(c, device_id, now=None, supports=None, window=RENEW_WINDOW):
     not_after = active[0]
     last = c.execute("SELECT MAX(activated_at) FROM agent_certs WHERE device_id=? AND renewed_from IS NOT NULL AND state IN ('active','retiring','revoked') "
                      "AND activated_at IS NOT NULL", (device_id,)).fetchone()[0]
-    failed = c.execute("SELECT revoke_reason FROM agent_certs WHERE device_id=? AND renewal_id IS NOT NULL AND state='revoked' AND activated_at IS NULL "
+    failed = c.execute("SELECT revoke_reason,created_at FROM agent_certs WHERE device_id=? AND renewal_id IS NOT NULL AND state='revoked' AND activated_at IS NULL "
                        "ORDER BY created_at DESC LIMIT 1", (device_id,)).fetchone()
     pending = c.execute("SELECT 1 FROM agent_certs WHERE device_id=? AND state='pending'", (device_id,)).fetchone()
     remaining_ok = not_after is None or not_after - now > window
@@ -327,6 +327,7 @@ def status(c, device_id, now=None, supports=None, window=RENEW_WINDOW):
     else:
         state = "ok" if remaining_ok else "bald"
     error = ""
-    if failed and active[2] is not None and not remaining_ok:
+    # Nur ein Fehlschlag nach der Aktivierung des jetzigen Zertifikats zählt; ältere Anträge sind erledigt (C17-023).
+    if failed and active[2] is not None and failed[1] >= active[2] and not remaining_ok:
         error = {"expired": "Erneuerung nicht bestätigt", "replaced": "Antrag ersetzt", "revoked": "Antrag widerrufen"}.get(failed[0], "Erneuerung fehlgeschlagen")
     return {"state": state, "not_after": not_after, "not_after_source": active[1], "last_renewal": last, "error": error, "warn": not remaining_ok}

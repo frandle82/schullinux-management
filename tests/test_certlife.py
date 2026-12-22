@@ -241,6 +241,16 @@ class LifeTest(unittest.TestCase):
         self.assertEqual((s['state'], s['last_renewal']), ('ok', NOW + 1))
         self.assertEqual(certlife.status(self.c, 1, NOW + 900 * DAY)['state'], 'abgelaufen')
 
+    def test_status_shows_only_failures_of_the_current_certificate(self):
+        """C17-023: Ein verworfener Antrag vor dem jetzigen Zertifikat ist erledigt, einer danach nicht."""
+        self.due()
+        self.renew()
+        certlife.reenroll(self.c, 1, 'fp-neu', NOW + 10)
+        status = lambda: certlife.status(self.c, 1, NOW + 20, window=10**10)['error']
+        self.assertEqual(status(), '')
+        self.c.execute("UPDATE agent_certs SET created_at=? WHERE fingerprint='new1'", (NOW + 15,))
+        self.assertEqual(status(), 'Erneuerung fehlgeschlagen')
+
     def test_state_of_distinguishes_revoked_from_superseded(self):
         self.due()
         p = self.renew()
