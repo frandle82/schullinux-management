@@ -834,6 +834,10 @@ Prüfung am Testserver im Browser (Übersicht „✉ Nachricht“ und Prüfung �
 
 Nicht geprüft: Schülerbestätigung (kein Eingabegerät an der VM), Lehrkraftrolle und Rechte, Safari/Firefox, Bedienung per Tastatur und Screenreader. Testkonto und Prüfung wurden zurückgebaut; der Sitzungsagent von Gerät 3 wurde beendet, um das Fenster zu schließen.
 
+## Nachtrag: C17-038 und C17-040 behoben (22.12.2026)
+
+Änderung im Entwicklungszweig: Die Version in der Seitenleiste wird von `/api/health` geladen; der Prüfungshinweis nennt nicht erreichte Geräte. Browsertest und Gesamtlauf erfolgreich (1303 Unittests, 236 übersprungen). Am Testserver (Dateien eingespielt, Sicherung `/var/backups/ui-20261222`): Anzeige „Management Center 0.17.0“; Hinweis bei laufender Prüfung: „Hinweis an 0 von 2 Geräten gesendet. Nicht erreicht: Terra-Test-02, Terra-Test-1“, rot dargestellt. Gerät 3 war dabei nicht erreichbar, weil ich zuvor dessen Sitzungsagenten beendet hatte und die grafische Sitzung danach fehlte (`graphical: false`); nach Neustart von LightDM waren die Sitzungsagenten wieder da. Beobachtung: Ein beendeter Sitzungsagent, dessen Anmeldesitzung verschwindet, wird erst mit der nächsten Anmeldung ersetzt (bekanntes Verhalten, siehe C17-019/020). Testkonto und Prüfung zurückgebaut.
+
 ## Nachtrag: C17-037, Upload-Abschnitte begrenzt (22.12.2026)
 
 Änderung im Entwicklungszweig: höchstens zwei Upload-Abschnitte schreiben gleichzeitig (`SCHULLINUX_UPLOAD_WRITERS`); weitere warten bis 8 s, dann 429. Vierter Stoßtest (8 min, Laptop-VM): Tracebacks `database is locked` 7, HTTP 500 5, wegen Datenbankfehler geschlossene Kanäle 10 (vorher 9–14, 6–11, 18–37), Sperren über 1 s gehalten 6 (vorher 15–19), alle Uploads am Ende erfolgreich, kein 429 bei Upload-Abschnitten; `PUT /api/uploads` p95 0,75 s (vorher 1,5 s), Maximum 9,3 s (vorher 20 s). `POST /api/action` weiter bis 17,9 s, zwei HTTP 500, fünf Aufträge `unknown`, keiner doppelt ausgeführt. Haltezeiten (bis 8,4 s) bestehen weiter aus dem Commit, jetzt bei Anmeldung, Audit und Heartbeat. **Bewertung:** gemildert, nicht beseitigt; ein Lauf, Streuung groß. Der Testaufbau hat deutlich schlechtere Netzwerk- und Datenträgerleistung als der Live-Betrieb; C17-037 bleibt bis zur Messung auf Zielhardware P2 (vorläufig). Testserver und Gerät 3 danach zurückgebaut (sechs offene Upload-Sitzungen aus abgebrochenen Testuploads bleiben bis zur 24-h-Bereinigung).
@@ -934,7 +938,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-037 | P2 (vorläufig) | Unter Last (25 Geräte, 3 Lehrkräfte) `database is locked`: HTTP 500 bei Aktionen und Auftragsabfragen, Agentenkanäle werden getrennt, Aufträge `unknown`; in beiden Läufen auf der Laptop-VM reproduziert, Ursache offen | Ursache eingegrenzt (Commit-`fsync` unter gleichzeitigen Uploads, siehe Nachtrag), nicht behoben; Zielhardware offen |
 | C17-038 | P3 | Das Dashboard zeigt in der Seitenleiste fest „Management Center 0.15.0“ (`static/index.html`), unabhängig von der Serverversion | offen |
 | C17-039 | P3 | Nachricht mit „Bestätigung der Schüler verlangen“: Ohne Bestätigung am Gerät wird der Auftrag nach 10 Minuten `unknown` („Kein eindeutiges Ergebnis“), obwohl das Fenster angezeigt wurde (`executed: true`); für die Lehrkraft nicht von einem Fehler zu unterscheiden | offen |
-| C17-040 | P3 | Hinweis an Prüflinge: Ergebnis „Hinweis an 1 von 2 Geräten übergeben“ nennt das nicht erreichte Gerät nicht (der Prüfungsstart nennt es) | offen |
+| C17-040 | P3 | Hinweis an Prüflinge: Ergebnis „Hinweis an 1 von 2 Geräten übergeben“ nennt das nicht erreichte Gerät nicht (der Prüfungsstart nennt es) | behoben, am Testserver nachgeprüft |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
