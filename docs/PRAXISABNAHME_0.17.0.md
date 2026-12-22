@@ -917,7 +917,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-012 | P3 | Rückstufung nur einstufig | offen |
 | C17-013 | P3 | Fähigkeiten `/`-Block nach Serverwechsel bis zu 1 h | offen |
 | C17-014 | P3 | Update startet den laufenden Session-Agenten nicht neu | **behoben**, Commit `d220978`, Agent 0.9.2; Praxis (Update, Sperre, Wiederherstellung) bestanden; erste Sitzung nach 0.9.2 braucht noch eine Anmeldung |
-| C17-015 | P3 | Upload-Sitzung nach Verbindungsabbruch kurz gesperrt (bis 61 s) | offen |
+| C17-015 | P3 | Upload-Sitzung nach Verbindungsabbruch kurz gesperrt (bis 61 s) | behoben im Code, nicht am Testserver nachgeprüft |
 | C17-016 | P3 | Navigation auf 390 px kaum bedienbar, Titel/Dateifeld überlappen | offen |
 | C17-017 | P3 | Inline-Style von der CSP blockiert | behoben (siehe C17-042, `9dceb91`) |
 | C17-018 | P3 | `/favicon.ico` liefert 404 | behoben (`20ae5a0`), am Testserver praktisch nachgewiesen |
@@ -943,7 +943,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-043 | Prozess | Der Entwicklungszweig `fix/c17-007-delivered-at` enthält den Abnahmekandidaten `c51f7ea` (C17-001, C17-003, C17-004: Release-Dateien, Platzreservierung für kurze Aufrufe in `transfers.py`) nicht; ein Gesamtabgleich Repository gegen Testserver zeigte, dass der Server bis dahin die Platzreservierung hatte und der Zweig sie nicht | offen: Zusammenführung der Zweige und Neuprüfung von C17-003 nötig (keine Zusammenführung ohne Freigabe vorgenommen) |
 | C17-044 | Umgebung | Der Testserver (emulierte VM auf dem Mac) liefert nach außen nur rund 0,12 MB/s (TCP, 2,4 MB in 20 s), in Richtung Server rund 8 MB/s; Verteilungen von 20 MiB und Archiv-Downloads scheitern bzw. dauern Minuten | Umgebungsgrenze, kein Produktfehler belegt; Verteilen und Herunterladen auf Zielnetz wiederholen |
 | C17-045 | P1 (nur für ein Release) | Alle Agentenpakete 0.7.0 bis 0.9.7 und beide Installationspakete (0.14.2, 0.16.0) sind ausschließlich mit dem Entwicklungsschlüssel `5ea374e86d65911c` signiert; `deployment/release-keys.txt` ist leer, `deployment/trust/` enthält nur den Entwicklungsschlüssel. `check --release` und `debcheck --release` schlagen fehl (0.9.7, 0.16.0 und Vertrauensanker) | Erwartetes Verhalten der Sperre, aber Release-Blocker: Freigabe durch Andreas, Release-Schlüssel erzeugen und aufbewahren, Übergang gemäß `docs/UPDATE_SECURITY.md`, Pakete neu bauen |
-| C17-046 | P3 | `agentpkg.py check` bricht bei beschädigtem `package.tar.gz` mit Traceback (`tarfile.ReadError`) statt mit einer Fehlermeldung ab (Exit 1, Paket wird abgelehnt) | Fehler abfangen und als `FEHLER 0.9.7: Paket beschädigt` melden |
+| C17-046 | P3 | `agentpkg.py check` bricht bei beschädigtem `package.tar.gz` mit Traceback (`tarfile.ReadError`) statt mit einer Fehlermeldung ab (Exit 1, Paket wird abgelehnt) | behoben im Code |
 | C17-047 | P3 | Nach dem Übergang meldet `check --release` für jedes noch im Ordner liegende, mit dem Entwicklungsschlüssel signierte ältere Paket (hier 0.9.8) "Signatur stimmt mit keinem vertrauenswürdigen Schlüssel überein" und endet mit Exit 1; nur ein Ordner mit dem Release-Paket besteht (Exit 0) | Im Ablauf festhalten: vor `/prepare-release` alte, mit dem Entwicklungsschlüssel signierte Pakete aus `agent-packages/` entfernen, oder `check` auf das aktuelle Paket beschränken |
 | C17-036 | P2 | Über Hochladen verteilte Dateien heißen auf dem Gerät `<32 Zeichen>-Name` (Schülerordner `~/Unterricht`); gleiches Verhalten auf `main`, Bibliotheksverteilung nicht betroffen | behoben und am Testserver nachgeprüft (siehe Nachtrag) |
 | C17-037 | P2 (vorläufig) | Unter Last (25 Geräte, 3 Lehrkräfte) `database is locked`: HTTP 500 bei Aktionen und Auftragsabfragen, Agentenkanäle werden getrennt, Aufträge `unknown`; in beiden Läufen auf der Laptop-VM reproduziert, Ursache offen | Ursache eingegrenzt (Commit-`fsync` unter gleichzeitigen Uploads, siehe Nachtrag), nicht behoben; Zielhardware offen |
@@ -1209,4 +1209,12 @@ Update 0.9.9 auf 0.9.12 über den Server `success`. Updater direkt aufgerufen, P
 Der Weg bis zur Anzeige bei der Lehrkraft wurde nicht geprüft (bei voller Platte kann der Agent das Paket schon nicht laden). Agent danach aktiv, 40 GiB frei.
 
 **Beobachtung zur Testumgebung.** Der erste Versuch des Updates auf 0.9.12 scheiterte mit `Permission denied`: ein abgebrochener früherer Prüflauf (zur C17-030-Messung) hatte unter `update/` einen Ordner mit Eigentümer `root` zurückgelassen, den der Agent nicht löschen kann. Ordner entfernt, danach `success`. Im Produktbetrieb legt nur der Agent selbst dort Ordner an; ein fremder, nicht löschbarer Eintrag blockiert aber jedes weitere Update (Härtung möglich: Fehler beim Aufräumen alter Reste nicht abbrechen).
+
+## Nachtrag: C17-015 und C17-046 behoben (22.12.2026)
+
+**C17-015.** Ein zweiter Abschnitt während eines laufenden erhält 429 `upload_busy` statt 409 `state`. Bei der Analyse zeigte sich, dass der Browser 409 ohne `received` als endgültig behandelt und den Upload verwirft (`static/files.js`); 429 wiederholt er. Die Wiederholungen des Browsers dauern zusammen rund 31 s, die Sperre im ungünstigsten Fall rund 61 s: dann endet der Upload fortsetzbar (Datei erneut wählen), ohne verworfen zu werden. Die Sperrdauer selbst ist unverändert. Nicht am Testserver nachgeprüft.
+
+**C17-046.** `agentpkg.py check` meldet beschädigte Pakete als `FEHLER … Paket beschädigt` (Exit 1).
+
+Regressionstests schlagen ohne Korrektur fehl; `scripts/test.sh` Exit 0. Ein erster Lauf hatte einen zufälligen Fehlschlag in `test_config_contains_no_secrets` (sucht „csrf“ auch in zufälligen Base64-Werten), Wiederholung bestanden.
 
