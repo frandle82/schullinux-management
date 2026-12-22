@@ -196,6 +196,8 @@ function closureView(x, d) {
     view.append(el("div", { className: "table-wrap" }, el("table", { className: "grid-table fb-table" }, el("caption", { className: "sr-only" }, "Ergebnis je Gerät"),
       el("thead", {}, el("tr", {}, el("th", { scope: "col" }, el("span", { className: "sr-only" }, "Auswahl")), ...["Gerät", "Ergebnis", "Prüfung", "Hinweis"].map(h => el("th", { scope: "col" }, h)))), el("tbody", {}, ...body))));
   }
+  const netDevs = devs.filter(v => clKey(v.state) === "fehler" && /connection (closed|refused|reset|timed out)|no route|zeitüberschreitung|nicht mehr abgerufen/i.test(String(v.error || "")));
+  if (netDevs.length) view.append(el("p", { className: "hint cl-address-hint", role: "note" }, "Verbindungsfehler bei " + netDevs.map(v => text(v.name || "Gerät " + v.device_id)).join(", ") + ": Das Einsammeln nutzt die unter Verwaltung, Geräte eingetragene Adresse. Hat das Gerät eine neue Adresse bekommen, den Eintrag anpassen und danach erneut einsammeln. Die Abgaben liegen weiter auf dem Gerät."));
   const failedIds = devs.filter(v => clKey(v.state) !== "ok").map(v => Number(v.device_id)), chosenIds = [...chosen].filter(id => devs.some(v => Number(v.device_id) === id));
   view.append(el("div", { className: "tr-actions" },
     el("button", { type: "button", "data-fk": "cl-sel:" + x.id, disabled: !chosenIds.length, onclick: () => closureRecollect(x, chosenIds) }, "Ausgewählte erneut einsammeln" + (chosenIds.length ? " (" + chosenIds.length + ")" : "")),

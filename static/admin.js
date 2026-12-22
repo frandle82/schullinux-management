@@ -21,7 +21,7 @@ const kinds = {
     ] : [],
     fields: item => [
       { name: "name", label: "Name", required: true, maxlength: 80 },
-      { name: "host", label: "Hostname oder IP-Adresse", required: true, maxlength: 253, mono: true },
+      { name: "host", label: "Hostname oder IP-Adresse", required: true, maxlength: 253, mono: true, hint: "Einsammeln und Verteilen von Dateien nutzen genau diese Adresse. Eine feste Adresse (DHCP-Reservierung) oder einen stabilen Namen eintragen; bekommt das Gerät eine neue Adresse, schlagen diese Übertragungen fehl, bis der Eintrag angepasst ist." },
       { name: "room_id", label: "Raum", type: "select", options: [["", "Ohne Raum"], ...rooms.map(r => [String(r.id), text(r.name)])] },
       { name: "mac", label: "MAC-Adresse für „Einschalten“ (optional, 00:11:22:33:44:55)", maxlength: 17, mono: true },
       ...(item ? [{ name: "enabled", label: "Gerät aktiv (Steuerung und Dateiübertragung erlaubt)", type: "checkbox" }] : [])
@@ -161,6 +161,7 @@ function openForm(kind, item) {
     else if (f.type === "checkbox") { control = el("input", { type: "checkbox", name: f.name, checked: !!value }); }
     else { control = el("input", { type: f.type || "text", name: f.name, required: !!f.required, maxLength: f.maxlength || 200, value: f.type === "password" ? "" : (value ?? ""), autocomplete: f.autocomplete || "off", className: f.mono ? "mono" : "" }); if (f.minlength) control.minLength = f.minlength; }
     holder.append(el("label", { className: f.type === "checkbox" ? "check-row" : "" }, ...(f.type === "checkbox" ? [control, " " + f.label] : [f.label, control])));
+    if (f.hint) { const note = el("p", { className: "hint", id: "admin-hint-" + f.name }, f.hint); control.setAttribute("aria-describedby", note.id); holder.append(note); }
   }
   $("#admin-dialog").showModal(); holder.querySelector("input:not([type=checkbox]),select")?.focus();
 }
