@@ -817,6 +817,23 @@ Die Entlastung von `sweep` hat die Fehlerzahl nicht verringert (Schwankung zwisc
 
 Der Testserver läuft nach dem Test mit dem Entwicklungsstand von `app.py` und `agent_server.py` (Sicherung: `/var/backups/last2-20261221`); Lasttestgeräte, Konten, Hosts, `qamon`, `/root/qa` und `~/qalast` auf Gerät 3 sind zurückgebaut. Sechs offene Upload-Sitzungen aus abgebrochenen Testuploads bleiben bis zur 24-h-Bereinigung.
 
+## Nachtrag: Hinweise der Lehrkraft im Dashboard (22.12.2026)
+
+Prüfung am Testserver im Browser (Übersicht „✉ Nachricht“ und Prüfung „Hinweis senden“) mit Gerät 3 (online) und Gerät 4 (ausgeschaltet); Anmeldung als Administrator (Lehrkraftrolle nicht gesondert geprüft).
+
+| Fall | Ergebnis |
+|---|---|
+| Nachricht an Gerät 3 und 4 (Sonderzeichen, `<b>`, Anführungszeichen, Umlaute) | BESTANDEN. Ergebnis „1 erfolgreich angezeigt, 1 Gerät offline“; Auftrag `success` nach 1 s; Text unverändert im Auftrag, Absender = Konto; Audit-Eintrag vorhanden |
+| Mit „Bestätigung verlangen“ | BESTANDEN mit Einschränkung: „angezeigt, wartet auf Bestätigung“, Auftrag `running`; am Gerät ein Fenster des Sitzungsagenten (560×146) vorhanden. Nach 10 min `unknown` (C17-039) |
+| Prüfung: „Hinweis senden“ (Eingabefeld 200 Zeichen) | BESTANDEN. Auftrag `success`, Meldung „Hinweis an 1 von 2 Geräten übergeben“ ohne Namen (C17-040) |
+| Server: leer, nur Leerzeichen, Text fehlt oder keine Zeichenkette | BESTANDEN. HTTP 400 „Nachricht fehlt“ |
+| 1000 Zeichen / 1001 Zeichen | BESTANDEN. angenommen / 400 „höchstens 1000 Zeichen“ |
+| Steuerzeichen (BEL, NUL, CR LF) | BESTANDEN. 400 „enthält Steuerzeichen“; Zeilenumbruch und Tabulator sind erlaubt |
+| Unbekannte Gerätekennung | Hinweis: HTTP 200 mit leerer Ergebnisliste, kein Fehler |
+| Darstellung des Fensters am Gerät | NICHT BEURTEILT. Bildschirmaufnahmen der Test-VM (Dashboard und `xwd`) sind schwarz; nur das Vorhandensein des Fensters wurde bestätigt |
+
+Nicht geprüft: Schülerbestätigung (kein Eingabegerät an der VM), Lehrkraftrolle und Rechte, Safari/Firefox, Bedienung per Tastatur und Screenreader. Testkonto und Prüfung wurden zurückgebaut; der Sitzungsagent von Gerät 3 wurde beendet, um das Fenster zu schließen.
+
 ## Nachtrag: C17-037, Upload-Abschnitte begrenzt (22.12.2026)
 
 Änderung im Entwicklungszweig: höchstens zwei Upload-Abschnitte schreiben gleichzeitig (`SCHULLINUX_UPLOAD_WRITERS`); weitere warten bis 8 s, dann 429. Vierter Stoßtest (8 min, Laptop-VM): Tracebacks `database is locked` 7, HTTP 500 5, wegen Datenbankfehler geschlossene Kanäle 10 (vorher 9–14, 6–11, 18–37), Sperren über 1 s gehalten 6 (vorher 15–19), alle Uploads am Ende erfolgreich, kein 429 bei Upload-Abschnitten; `PUT /api/uploads` p95 0,75 s (vorher 1,5 s), Maximum 9,3 s (vorher 20 s). `POST /api/action` weiter bis 17,9 s, zwei HTTP 500, fünf Aufträge `unknown`, keiner doppelt ausgeführt. Haltezeiten (bis 8,4 s) bestehen weiter aus dem Commit, jetzt bei Anmeldung, Audit und Heartbeat. **Bewertung:** gemildert, nicht beseitigt; ein Lauf, Streuung groß. Der Testaufbau hat deutlich schlechtere Netzwerk- und Datenträgerleistung als der Live-Betrieb; C17-037 bleibt bis zur Messung auf Zielhardware P2 (vorläufig). Testserver und Gerät 3 danach zurückgebaut (sechs offene Upload-Sitzungen aus abgebrochenen Testuploads bleiben bis zur 24-h-Bereinigung).
@@ -915,6 +932,9 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-035 | P3 | Einsammeln und Verteilen nutzen die eingetragene Geräteadresse; bekommt das Gerät eine neue, scheitern sie, während Liveaktionen weiter funktionieren. Voraussetzung (feste Adresse oder Name) ist nicht dokumentiert, die Oberfläche weist nicht darauf hin | offen |
 | C17-036 | P2 | Über Hochladen verteilte Dateien heißen auf dem Gerät `<32 Zeichen>-Name` (Schülerordner `~/Unterricht`); gleiches Verhalten auf `main`, Bibliotheksverteilung nicht betroffen | behoben und am Testserver nachgeprüft (siehe Nachtrag) |
 | C17-037 | P2 (vorläufig) | Unter Last (25 Geräte, 3 Lehrkräfte) `database is locked`: HTTP 500 bei Aktionen und Auftragsabfragen, Agentenkanäle werden getrennt, Aufträge `unknown`; in beiden Läufen auf der Laptop-VM reproduziert, Ursache offen | Ursache eingegrenzt (Commit-`fsync` unter gleichzeitigen Uploads, siehe Nachtrag), nicht behoben; Zielhardware offen |
+| C17-038 | P3 | Das Dashboard zeigt in der Seitenleiste fest „Management Center 0.15.0“ (`static/index.html`), unabhängig von der Serverversion | offen |
+| C17-039 | P3 | Nachricht mit „Bestätigung der Schüler verlangen“: Ohne Bestätigung am Gerät wird der Auftrag nach 10 Minuten `unknown` („Kein eindeutiges Ergebnis“), obwohl das Fenster angezeigt wurde (`executed: true`); für die Lehrkraft nicht von einem Fehler zu unterscheiden | offen |
+| C17-040 | P3 | Hinweis an Prüflinge: Ergebnis „Hinweis an 1 von 2 Geräten übergeben“ nennt das nicht erreichte Gerät nicht (der Prüfungsstart nennt es) | offen |
 | – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
