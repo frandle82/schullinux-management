@@ -228,6 +228,20 @@ class VerifyTest(Base):
         self.assertIn('"0.6.0"', self.installed())
 
 
+    def test_a_full_disk_while_copying_is_reported_as_space(self):
+        """C17-030: Ist der Datenträger ganz voll, scheitert schon das Schreiben, nicht erst die Vorprüfung."""
+        self.package()
+        original = self.up.Path.write_bytes
+
+        def full(path, data):
+            raise OSError(28, "No space left on device", str(path))
+        self.up.Path.write_bytes = full
+        self.addCleanup(lambda: setattr(self.up.Path, "write_bytes", original))
+        result = self.apply()
+        self.assertEqual((result["code"], result["error"]), ("space", "Nicht genug freier Speicherplatz"))
+        self.assertIn('"0.6.0"', self.installed())
+
+
 class RollbackTest(Base):
     def test_a_new_agent_that_never_reports_is_rolled_back(self):
         self.package()

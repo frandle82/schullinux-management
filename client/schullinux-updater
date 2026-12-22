@@ -11,7 +11,7 @@ keine Paketinstallation, keine Pfade oder Befehle aus dem Paket: Ziele stehen in
 
 Vertrag und Ablauf: docs/AGENT_UPDATE.md und docs/UPDATE_SECURITY.md. Die Signatur ist ECDSA P-256 mit SHA-256 (openssl).
 """
-import hashlib, json, os, re, shutil, stat, subprocess, sys, tarfile, tempfile, time
+import errno, hashlib, json, os, re, shutil, stat, subprocess, sys, tarfile, tempfile, time
 from pathlib import Path
 
 ROOT = Path(os.getenv("SCHULLINUX_UPDATER_ROOT", "/")) if os.getenv("SCHULLINUX_UPDATER_TEST") == "1" else Path("/")
@@ -583,6 +583,8 @@ def apply(job, version, server_version, key_dirs=None):
     except (UpdateError, OSError, tarfile.TarError, ValueError, KeyError, EOFError) as error:
         code = error.code if isinstance(error, UpdateError) else "failed"
         message = str(error)[:200]
+        if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):  # ganz voll: schon das Kopieren scheitert (C17-030)
+            code, message = "space", "Nicht genug freier Speicherplatz"
         if backup is not None:
             state.write(state="rollback", error=message, code=code)
             try:
