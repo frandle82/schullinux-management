@@ -126,8 +126,11 @@ try {
   const followed=!q('#exam-running').textContent.includes('steht noch aus')&&document.activeElement===button;api=realApi;exams=realExams;renderExams();
   const realMessage=message;let said=[];message=(t,bad)=>said=[t,bad];
   api=async()=>({results:[{id:1,ok:null},{id:2,ok:true}]});openNote({device_ids:[1,2]});q('#exam-note-text').value='x';q('#exam-note-submit').click();
-  await new Promise(r=>setTimeout(r,200));const noteSent=said[0]==='Hinweis an 2 von 2 Geräten übergeben'&&said[1]===false&&!q('#exam-note-dialog').open;message=realMessage;api=realApi;
-  return {fields,announced,failed,uncleared,cleared,waiting,unreached,reached,followed,noteSent,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
+  await new Promise(r=>setTimeout(r,200));const noteSent=said[0]==='Hinweis an 2 von 2 Geräten übergeben'&&said[1]===false&&!q('#exam-note-dialog').open;said=[];api=async()=>({results:[{id:1,ok:null},{id:2,ok:false}]});openNote({device_ids:[1,2]});q('#exam-note-text').value='y';q('#exam-note-submit').click();
+  await new Promise(r=>setTimeout(r,200));const noteMissed=said[0]?.startsWith('Hinweis an 1 von 2 Geräten übergeben. Nicht erreicht: ')&&said[0].length>'Hinweis an 1 von 2 Geräten übergeben. Nicht erreicht: '.length&&said[1]===true;
+  message=realMessage;api=realApi;
+  const brandVersion=/^Management Center( [0-9]+([.][0-9]+)+)?$/.test(q('#app-version').textContent.trim());
+  return {fields,announced,failed,uncleared,cleared,waiting,unreached,reached,followed,noteSent,noteMissed,brandVersion,noOverflow:document.documentElement.scrollWidth<=window.innerWidth+1};})()`);
  const ev=exam.result?.result?.value;if(!ev||Object.values(ev).some(v=>v!==true))throw Error("Prüfungsende-Anzeige fehlgeschlagen: "+JSON.stringify(ev??exam));
  const net=await evaluate(`(async()=>{const q=s=>document.querySelector(s),pause=ms=>new Promise(r=>setTimeout(r,ms));q('[data-view=internet]').click();await pause(400);
   q('#internet-domains').value='https://Wikipedia.org/wiki';q('#internet-form').requestSubmit();await pause(500);const saved=q('#internet-domains').value==='wikipedia.org';
@@ -461,7 +464,7 @@ try {
   status=new Map(devices.map(d=>[d.id,d.id!==2005]));agentsEnabled=true;controlMode='agent-first';
   agents=new Map(devices.map(d=>[d.id,{state:'verbunden',capabilities:['message','launch','screen-lock','input-lock'],report:null}]));
   q('[data-view=dashboard]').click();render();J.select(devices.map(d=>d.id));
-  return {defaults,nav:q('[data-view=steuerung]').classList.contains('admin'),power:['neustarten','herunterfahren'].every(a=>q('[data-action='+a+']').classList.contains('admin')),version:q('.brand small').textContent==='Management Center 0.15.0'};})()`);
+  return {defaults,nav:q('[data-view=steuerung]').classList.contains('admin'),power:['neustarten','herunterfahren'].every(a=>q('[data-action='+a+']').classList.contains('admin')),version:q('.brand small').textContent==='Management Center 0.16.0'};})()`);
  must("Auftragsansicht, Vorbereitung",jobSetup);
  // Ergebnisansicht: kein Erfolg vor "success", Zwischenzustände, Wiederholung über Veyon, Ende der Abfrage.
  const jobsA=await evaluate(`(async()=>{const {q,pause,until,evil}=J,J_=J;

@@ -121,7 +121,7 @@ function openNote(x) { examEnding = x; $("#exam-note-error").textContent = ""; $
 $("#exam-note-cancel").addEventListener("click", () => $("#exam-note-dialog").close());
 $("#exam-note-form").addEventListener("submit", async e => {
   e.preventDefault(); const b = $("#exam-note-submit"); b.disabled = true;
-  try { const r = await api("/api/action", { method: "POST", body: JSON.stringify({ action: "nachricht", device_ids: examEnding.device_ids, text: $("#exam-note-text").value.trim() }) }); $("#exam-note-dialog").close(); const failed = r.results.filter(x => x.ok === false).length; message("Hinweis an " + (r.results.length - failed) + " von " + r.results.length + " Geräten " + (r.results.some(x => x.ok == null) ? "übergeben" : "gesendet"), failed > 0); }
+  try { const r = await api("/api/action", { method: "POST", body: JSON.stringify({ action: "nachricht", device_ids: examEnding.device_ids, text: $("#exam-note-text").value.trim() }) }); $("#exam-note-dialog").close(); const failed = r.results.filter(x => x.ok === false).length; const missed = failedNames(r.results); message("Hinweis an " + (r.results.length - failed) + " von " + r.results.length + " Geräten " + (r.results.some(x => x.ok == null) ? "übergeben" : "gesendet") + (missed.length ? ". Nicht erreicht: " + missed.join(", ") : ""), failed > 0); }  // C17-040: nicht erreichte Geräte beim Namen nennen
   catch (err) { $("#exam-note-error").textContent = err.message; } finally { b.disabled = false; }
 });
 function openEnd(x) { examEnding = x; $("#exam-end-title").textContent = "Prüfung „" + x.title + "“ beenden"; $("#exam-end-error").textContent = ""; $("#exam-end-dialog").showModal(); checkEndTransfer(); }

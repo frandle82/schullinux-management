@@ -24,6 +24,8 @@ async function load(){try{const data=await api("/api/inventory");await loadAgent
 async function screenBlob(id,{preview=false,signal}={}){const r=await fetch(screenUrl(id,preview),{headers:{"X-CSRF-Token":csrf},cache:"no-store",credentials:"same-origin",signal});if(!r.ok){let detail="Bildschirmabruf fehlgeschlagen (HTTP "+r.status+")";try{detail=(await r.json()).error||detail;}catch(_){}throw Error(detail);}return r.blob();}
 function imageDataUrl(blob){return new Promise((ok,no)=>{const reader=new FileReader();reader.onload=()=>ok(reader.result);reader.onerror=()=>no(reader.error);reader.readAsDataURL(blob);});}
 async function loadStatus(){if(document.hidden||!csrf)return;try{const r=await api("/api/devices/status"),next=new Map(Object.entries(r.devices).map(([id,v])=>[Number(id),!!v.online])),changed=JSON.stringify([...next])!==JSON.stringify([...status]);for(const [id,online] of next)if(status.get(id)!==online)previewForget(id);status=next;if(await loadAgents()||changed){render();if(typeof showAdmin==="function")showAdmin(currentView);}syncControlButton();}catch(e){message("Statusabfrage fehlgeschlagen: "+e.message,true);}}
+// C17-038: die Version kommt vom Server (öffentlicher Endpunkt), nicht fest aus dem HTML; ohne Antwort bleibt nur „Management Center“.
+fetch("/api/health").then(r=>r.ok?r.json():null).then(d=>{if(d&&/^\d+(\.\d+){1,3}$/.test(d.version))$("#app-version").textContent="Management Center "+d.version;}).catch(()=>{});
 function startStatus(){clearInterval(statusTimer);statusTimer=setInterval(loadStatus,20000);}
 // action() (Aktionen, Bestätigung, Ergebnisansicht) steht in jobs.js.
 // Namen, die beim Einsammeln nicht abgeholt werden konnten; der Server kürzt nach 200 Einträgen mit "… und N weitere".
