@@ -963,3 +963,17 @@ Fix: Vor einer ungefragten Zustellung sendet der Server ein PING, wenn der Kanal
 ### Nachtrag 22.12.2026: Prüfungsabschluss beim Adresswechsel (nach dem Fix C17-034)
 
 Aufbau: laufende Prüfung auf Gerät 3, Adresse zur Laufzeit von 10.1.1.100 auf 10.1.1.231 gewechselt (automatische Rücknahme nach 150 s); der Abschluss mit Einsammeln und Sperre wurde ausgelöst, sobald 10.1.1.100 nicht mehr antwortete. Ergebnis: Abschluss in 7 s angenommen, Abschlussvorgang `done` nach 6 s, Gerät `ok` (Abgabe-Abschluss mit Manifest verifiziert), Aufträge `abgabe-abschluss` (4 s), `screen-lock` (2 s) und Nachricht (1 s) `success`, Bildschirm gesperrt. Vor dem Fix: drei Aufträge `unknown`, Dauer 3 min, `unvollstaendig`. Nach der Rücknahme der Adresse Gerät wieder verbunden, Entsperren erfolgreich, keine Tracebacks. Nicht geprüft: mehrere Geräte gleichzeitig, Adresswechsel mitten im Einsammeln (Dateiübertragung per SFTP nutzt die eingetragene Adresse, siehe C17-035). Der erste Versuch scheiterte am Prüfaufbau (Skript auf dem Gerät gelöscht, Einheit `qa-sw` blieb als fehlgeschlagen stehen), nicht am Produkt.
+
+### Nachtrag 22.12.2026: mehrere Geräte gleichzeitig beim Adresswechsel (simuliert)
+
+Es steht nur ein echtes Gerät zur Verfügung (Gerät 4 ausgeschaltet); der Fall wurde deshalb mit simulierten Agentenkanälen gegen den echten Server (`manage.py serve`, temporäre Datenbank, echtes mTLS, Loopback) geprüft. **Simulation, keine echte Netzumstellung.** Aufbau: 12 Kanäle verbunden und 9 s still; 8 davon verstummen (lesen und senden nichts mehr, Verbindung bleibt offen, wie bei einem Adresswechsel ohne Verbindungsabbau) und bauen nach 12 s eine neue Verbindung auf; sofort danach eine Sammelaktion „Nachricht“ an alle 12.
+
+| | ohne Prüfung (`PROBE_AFTER` 9999) | mit Fix (5 s) |
+|---|---|---|
+| Dauer bis alle Aufträge abgeschlossen | 89,8 s | 12,2 s |
+| Aufträge | 4 `success`, 8 `unknown` | 12 `success` |
+| Zustellung an die 4 gesunden Geräte | sofort | 0,1 s |
+| Zustellung an die 8 verstummten Geräte | an tote Verbindung, nie empfangen | nach der Neuverbindung (11,9 s) |
+| Empfang je Gerät | 0 (stumm), 1 (gesund) | genau 1 |
+
+Keine Doppelzustellung, gesunde Geräte werden durch die Prüfung nicht verzögert. Nicht geprüft: echte Funkumgebung, Prüfungsabschluss mit mehreren Geräten im Adresswechsel, mehr als 12 Kanäle. Prüfskript: Scratchpad der Sitzung (nicht im Repository).
