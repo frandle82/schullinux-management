@@ -977,3 +977,19 @@ Es steht nur ein echtes Gerät zur Verfügung (Gerät 4 ausgeschaltet); der Fall
 | Empfang je Gerät | 0 (stumm), 1 (gesund) | genau 1 |
 
 Keine Doppelzustellung, gesunde Geräte werden durch die Prüfung nicht verzögert. Nicht geprüft: echte Funkumgebung, Prüfungsabschluss mit mehreren Geräten im Adresswechsel, mehr als 12 Kanäle. Prüfskript: Scratchpad der Sitzung (nicht im Repository).
+
+### Nachtrag 22.12.2026: Prüfungsabschluss mit mehreren Geräten im Adresswechsel (simuliert)
+
+Wie beim vorigen Nachtrag mit 12 simulierten Agentenkanälen gegen den echten Server (`manage.py serve`, temporäre Datenbank, echtes mTLS, Loopback; **Simulation**, nur ein echtes Gerät vorhanden). Ablauf: Prüfung mit 12 Geräten gestartet; 12 s später verstummen 8 Kanäle (Verbindung offen, keine Lese- oder Sendeaktivität), sie verbinden sich nach 14 s neu; sofort danach Abschluss mit Einsammeln und Sperre. Die Simulationsgeräte beantworten `abgabe-abschluss` wie der Agent (Manifest mit Abschluss-ID). Die SFTP-Dateiübertragung ist in dieser Umgebung nicht eingerichtet, daher scheitert das Einsammeln erwartungsgemäß für alle Geräte („Dateiübertragung ist nicht konfiguriert“); geprüft wird der Teil über den Agentenkanal.
+
+| | ohne Prüfung (`PROBE_AFTER` 9999) | mit Fix (5 s) |
+|---|---|---|
+| Anfrage „Prüfung beenden“ kehrt zurück nach | 90,6 s | 14,7 s |
+| alle Aufträge abgeschlossen nach | 100,7 s | 14,7 s |
+| `abgabe-abschluss` (12) | 9 `success`, 3 `unknown` | 12 `success` |
+| `screen-lock` (12) | 4 `success`, 8 `unknown` | 12 `success` |
+| Nachrichten (24) | 16 `success`, 8 `unknown` | 24 `success` |
+| `abgabe-beginn` (12) | 4 `success`, 8 `unknown` | 12 `success` |
+| doppelt zugestellt | 0 | 0 |
+
+Mit dem Fix erreichen alle Aufträge ihr Gerät genau einmal; die Wartezeit entspricht der Neuverbindung der verstummten Geräte (14 s). Offen/nicht geprüft: Einsammeln über SFTP bei geänderter Adresse (C17-035, dokumentierte Voraussetzung feste Adresse), echte Funkumgebung, mehr als 12 Geräte. Auffällig: Im Lauf ohne Fix endeten auch acht `abgabe-beginn`-Aufträge als `unknown`; die Ursache dafür wurde nicht weiter untersucht (der Lauf ohne Fix dient nur dem Vergleich). Prüfskript: Scratchpad der Sitzung (nicht im Repository).
