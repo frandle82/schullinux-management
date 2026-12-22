@@ -1265,3 +1265,5 @@ Drei Verteilaufträge an je 10 nicht erreichbare Testgeräte (10.255.255.x), wä
 
 Die Aufträge enden erwartungsgemäß `failed` (Geräte nicht erreichbar); kein Traceback. Der Server meldet 0.17.0. Testgeräte, Uploads und Testkonto entfernt; Sicherung `/var/backups/c3-20261222`. Nicht geprüft: Zielhardware, Prüfungsabschluss auf dem reservierten Platz in diesem Lauf.
 
+
+Manifest Agent 0.9.0: Der Testserver hat die Fassung aus `c51f7ea` eingetragen und liegen (`9688f4e5b992`), der Zweig behält die ältere (`2d078443a256`). Wird der Paketordner des Zweigs dort eingespielt, ist laut Code für 0.9.0 „Manifest weicht von der bereits freigegebenen Version ab“ zu erwarten; neuere Pakete sind nicht betroffen.
