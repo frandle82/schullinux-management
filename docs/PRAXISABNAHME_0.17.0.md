@@ -931,7 +931,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-026 | P2 | Abgaben der vorigen Prüfung landen ohne Neustart im Archiv der nächsten | behoben (`9245dc3`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
 | C17-027 | P3 | Verteilte Dateien mit Kennung im Namen, ohne Umlaute, Doppel bei erneuter Verteilung | offen |
 | C17-028 | P3 | Prüfungskarte meldet im Agentenbetrieb erreichte Geräte als „nicht erreicht“ | behoben (`842f36b`), auf dem Testserver praktisch nachgewiesen |
-| C17-029 | P3 | Nach Agentenabbruch während einer Sperre wird sie nicht festgehalten | Korrektur vorbereitet, noch nicht committet (Agentenpaket fehlt) |
+| C17-029 | P3 | Nach Agentenabbruch während einer Sperre wird sie nicht festgehalten | behoben im Code (Agent 0.9.8), nicht auf einem Gerät nachgeprüft |
 | C17-030 | P3 | Voller Datenträger beim Update meldet `failed` mit Systemmeldung | offen |
 | C17-031 | P3 | Server-Widerruf hängt am Verbleib des widerrufenden Pakets | behoben im Code (`c1b9d6a`), nicht praktisch nachgeprüft |
 | C17-032 | P1 | Sammelarchive nach Stromausfall leer, gelten weiter als gesichert | behoben (`930e899`), auf dem Testserver praktisch nachgewiesen |
@@ -1155,3 +1155,5 @@ Nachprüfung gegen den Entwicklungszweig `fix/c17-007-delivered-at` (`22d268e`) 
 **C17-029:** Der Agent hält Bildschirm- und Eingabesperre vor der Übergabe an den Sitzungs-Agenten fest und stellt sie nach einem Abbruch wieder her, ohne „unterbrochen“ zu melden. Regressionstest (ohne Korrektur rot), Agententests grün. Die Korrektur ist noch nicht committet: `scripts/test.sh` verlangt, dass das signierte Agentenpaket zu `client/` passt; dafür braucht es ein neues Testpaket (Entwicklungsschlüssel) und die Freigabe von Andreas. Nicht auf einem Testgerät nachgeprüft.
 
 **Gesamturteil bleibt BLOCKIERT.**
+
+**Ergänzung.** Mit Freigabe von Andreas wurde Agent 0.9.8 als Testpaket gebaut (Entwicklungsschlüssel, nicht für ein Release, C17-045 bleibt offen) und C17-029 committet. `check`, `debcheck` und `scripts/test.sh` (1308 Tests, Exit 0) bestanden.
