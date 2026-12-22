@@ -993,3 +993,19 @@ Wie beim vorigen Nachtrag mit 12 simulierten Agentenkanälen gegen den echten Se
 | doppelt zugestellt | 0 | 0 |
 
 Mit dem Fix erreichen alle Aufträge ihr Gerät genau einmal; die Wartezeit entspricht der Neuverbindung der verstummten Geräte (14 s). Offen/nicht geprüft: Einsammeln über SFTP bei geänderter Adresse (C17-035, dokumentierte Voraussetzung feste Adresse), echte Funkumgebung, mehr als 12 Geräte. Auffällig: Im Lauf ohne Fix endeten auch acht `abgabe-beginn`-Aufträge als `unknown`; die Ursache dafür wurde nicht weiter untersucht (der Lauf ohne Fix dient nur dem Vergleich). Prüfskript: Scratchpad der Sitzung (nicht im Repository).
+
+### Nachtrag 22.12.2026: Adresswechsel mitten im Einsammeln (Gerät 3): teilweise geprüft, Gerät danach ausgefallen
+
+Aufbau: Prüfung auf Gerät 3, nach dem Start Abgabedateien (zufällige Daten, 240 bis 490 MB in `~/Abgabe`, bis in den SFTP-Chroot synchronisiert), Abschluss mit Einsammeln und Sperre. Ein Beobachter auf dem Gerät erkannte die erste SFTP-Verbindung des Servers und entfernte 3 bis 6 s später per `ip addr del` die Adresse 10.1.1.100 (zusätzlich 10.1.1.231).
+
+| Lauf | Dateien | Dauer des Abschlusses | Ergebnis |
+|---|---|---|---|
+| 1 | 3 × 80 MiB | 17 s | `ok`, Archiv mit allen drei Dateien |
+| 2 | 4 × 95 MiB + 1 × 90 MiB | 151 s | `ok`, Archiv mit allen fünf Dateien, SHA-256 aller Dateien identisch mit den Quelldateien |
+| 3 | 3 × 90 MiB | 45 s | `ok`, vollständig |
+
+**Einschränkung:** Der Test hat den beabsichtigten Fall (Adresse dauerhaft weg, Einsammeln scheitert) **nicht** hergestellt. Gerät 3 bezieht die Adresse per DHCP (Profil `netplan-enp0s3`, Methode `auto`); NetworkManager setzte 10.1.1.100 nach kurzer Zeit wieder, auch nach 150 s und 420 s Sollausfall war 10.1.1.100 neben 10.1.1.231 vorhanden (Lauf 3: Ping auf 10.1.1.100 beim Nachprüfen erfolgreich). Gesichert ist daher nur: Bei kurzer Unterbrechung der Adresse während der Übertragung wird das Einsammeln verzögert (Lauf 2: 151 s), schließt aber vollständig und prüfsummengleich ab; keine Teilarchive, kein falsches `ok`, keine Löschung auf dem Gerät. Die dauerhafte Adressänderung (C17-035) bleibt unter diesem Aufbau ungeprüft. Auch die Messungen zu C17-034 oben beruhen auf einer Adresse, die für einige Sekunden bis Minuten fehlte; die Aussage für den Kanal (verstummter Kanal wird erkannt, Auftrag bleibt `pending`) bleibt davon unberührt.
+
+**Befund C17-041 (Prüfumgebung, kein Produktfehler belegt):** Während der Läufe (rund 500 MB Schreiblast durch meine Testdateien, davon ein Teil zeitgleich zu Synchronisation und Einsammeln) meldete Gerät 3 E/A-Fehler der virtuellen Platte (`I/O error, dev sda`, `Aborting journal on device sda2-8`, danach `emergency_ro`): Das Wurzeldateisystem ist schreibgeschützt, `~/Abgabe` nicht beschreibbar, journald schreibt nicht mehr. Ursache nicht geklärt (Laptop-VM, Plattenspeicher des Hosts), Gerät benötigt Neustart und Dateisystemprüfung. Hinweis für die Zielhardware: Dateisystemfehler schlagen auf einem Gerät hart durch; die Synchronisation (`schullinux-transfer-sync`) sollte dann `complete=false` im Manifest melden (nicht geprüft). Server: zwei bekannte `database is locked`-Fehler in `agent_update.loop` („Updateplanung fehlgeschlagen“, C17-037) in dieser Zeit.
+
+Aufräumen: QA-Administrator und Prüfungen beendet; Testdateien (`qb-*`, `qc-*`, `qd-*`) liegen noch auf Gerät 3 (Dateisystem schreibgeschützt).
