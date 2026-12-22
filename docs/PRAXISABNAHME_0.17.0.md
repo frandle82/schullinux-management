@@ -927,12 +927,12 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-022 | P2 | Ausgeblendetes Sperrfenster bleibt weg, Server meldet weiter gesperrt | behoben (Agent 0.9.4), nach Rollout auf Gerät 3 und 4 praktisch nachgewiesen |
 | C17-023 | P3 | Geräteverwaltung zeigt beim Zertifikat den Fehler eines früheren, verworfenen Erneuerungsantrags weiter an | behoben (`20ae5a0`), am Testserver praktisch nachgewiesen |
 | C17-024 | P1 | Nach Client-Neustart (Profilreset) gilt eine leere Abgabe als vollständig | behoben (`b092f9e`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
-| C17-025 | P3 | Gerätezustand des Abschlusses nach Serverneustart bleibt `fetched` | behoben im Code (`cb8ce1f`), nicht am Testserver nachgeprüft |
+| C17-025 | P3 | Gerätezustand des Abschlusses nach Serverneustart bleibt `fetched` | behoben (`cb8ce1f`), am Testserver praktisch nachgewiesen |
 | C17-026 | P2 | Abgaben der vorigen Prüfung landen ohne Neustart im Archiv der nächsten | behoben (`9245dc3`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
 | C17-027 | P3 | Verteilte Dateien mit Kennung im Namen, ohne Umlaute, Doppel bei erneuter Verteilung | offen |
 | C17-028 | P3 | Prüfungskarte meldet im Agentenbetrieb erreichte Geräte als „nicht erreicht“ | behoben (`842f36b`), auf dem Testserver praktisch nachgewiesen |
 | C17-029 | P3 | Nach Agentenabbruch während einer Sperre wird sie nicht festgehalten | behoben (`f2bff8d`, Agent 0.9.8), auf Gerät 3 praktisch nachgewiesen |
-| C17-030 | P3 | Voller Datenträger beim Update meldet `failed` mit Systemmeldung | behoben im Code (Agent 0.9.9, Testpaket), nicht auf einem Gerät nachgeprüft |
+| C17-030 | P3 | Voller Datenträger beim Update meldet `failed` mit Systemmeldung | teilweise behoben (Agent 0.9.9): ab etwa 24 KiB freiem Platz `space`, darunter unverändert |
 | C17-031 | P3 | Server-Widerruf hängt am Verbleib des widerrufenden Pakets | behoben (`c1b9d6a`), am Testserver praktisch nachgewiesen |
 | C17-032 | P1 | Sammelarchive nach Stromausfall leer, gelten weiter als gesichert | behoben (`930e899`), auf dem Testserver praktisch nachgewiesen |
 | C17-033 | P2 | Erneutes Einsammeln nach einer späteren Prüfung ordnet deren Abgaben der älteren zu (aus dem Quelltext) | behoben (`f673294`), am Testserver nachgeprüft |
@@ -1175,4 +1175,22 @@ Nachprüfung gegen den Entwicklungszweig `fix/c17-007-delivered-at` (`22d268e`) 
 **Gesamturteil bleibt BLOCKIERT.**
 
 **Praktische Nachprüfung am Testserver** (`app.py`, `certlife.py` von `20ae5a0`, Sicherung `/var/backups/c23-20261222`). `/favicon.ico` vorher 404, nachher 204 (auch von außen über 8443). Für C17-023 ein simuliertes Gerät mit fast abgelaufenem Zertifikat (nur Datenbankzeilen, danach gelöscht): vor dem Einspielen zeigte `/api/agents` den Fehler auch für den alten Antrag, danach nur noch für einen Antrag nach der Aktivierung. Kein Traceback. Nicht geprüft: die Darstellung im Browser.
+
+## Nachtrag: C17-025 und C17-030 praktisch nachgeprüft (22.12.2026)
+
+**C17-025, Testserver.** Simulierte Zeilen (Abschluss `collecting` mit fremder Dienstlaufkennung, Gerätezeile `fetched`), dann echter Dienstneustart; kein laufendes Einsammeln, keine echte Prüfung. Vor dem Einspielen: Abschluss `unknown`, Gerät `fetched`. Mit `storage.py` von `cb8ce1f`: beide `unknown`. Zeilen danach gelöscht, Sicherung `/var/backups/c25-20261222`, kein Traceback.
+
+**C17-030, Gerät 3.** Update auf 0.9.9 über den Server `success`. Danach Updater direkt aufgerufen, Wurzeldateisystem bis auf einen festen Rest gefüllt (einschließlich Root-Reserve), Wegwerfpakete 0.9.10 und 0.9.11 (nicht im Repository); alter Updater (0.9.8) und neuer (0.9.9, im ersten Durchlauf; danach 0.9.10 mit gleichem Updater) im Wechsel.
+
+| Frei | alter Updater | neuer Updater |
+| --- | --- | --- |
+| 0 bis 16 KiB | Abbruch vor dem geschützten Abschnitt: `failed` mit `[Errno 28]`, ohne Code, Status nicht geschrieben | gleich |
+| 24, 32, 40 KiB | `failed`, Code `failed`, `[Errno 28] …` | `failed`, Code `space`, „Nicht genug freier Speicherplatz“ |
+| 48 KiB | `failed`, Code `failed` | Update gelang (`success`) |
+
+**Bewertung.** C17-030 ist nur teilweise behoben: Bei ganz voller Platte scheitern schon `State()` beziehungsweise `mkdtemp` außerhalb des `try`, dort wirkt die Korrektur nicht. Welche Meldung die Lehrkraft in diesem Fall über den Server sieht, wurde nicht geprüft. Vorschlag: den frühen Fehler in `main` ebenfalls auf `space` abbilden und Platz für die Statusmeldung vorhalten.
+
+Gerät 3 wurde mit `restore` auf 0.9.9 zurückgestellt (verbunden, 40 GiB frei). Gerät 4 unverändert 0.9.6.
+
+**Gesamturteil bleibt BLOCKIERT.**
 
