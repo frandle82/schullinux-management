@@ -205,9 +205,27 @@ class JobTest(unittest.TestCase):
         self.beat(1, events=[{'id': job, 'event': 'acknowledged'}])  # doppelt: ändert nichts
         self.assertEqual(self.job(job)['status'], 'success')
 
-    def test_running_ohne_klick_wird_nach_zehn_minuten_unknown(self):
+    def test_nachricht_ohne_klick_wird_nach_zehn_minuten_angezeigt_nicht_bestaetigt(self):
+        """C17-039: ein angezeigtes Fenster ohne Klick ist kein unklares Ergebnis."""
         self.agent(1)
         job = self.queue('nachricht', text='Hallo', confirm_read=True)
+        self.deliver()
+        self.beat(1, result={'id': job, 'ok': True, 'running': True, 'executed': True})
+        self.offset = agent_server.RUNNING_TIMEOUT + 5
+        self.beat(1)
+        row = self.job(job)
+        self.assertEqual((row['status'], row['error_code']), ('success', ''))
+        view = self.call('/api/jobs?batch=' + row['batch_id'], headers=self.teacher)[2]['jobs'][0]
+        self.assertEqual((view['status'], view['unconfirmed']), ('success', True))
+        self.beat(1, events=[{'id': job, 'event': 'acknowledged'}])  # später Klick: zählt noch
+        row = self.job(job)
+        self.assertIsNotNone(row['ack_at'])
+        view = self.call('/api/jobs?batch=' + row['batch_id'], headers=self.teacher)[2]['jobs'][0]
+        self.assertEqual((view['status'], view['unconfirmed']), ('success', False))
+
+    def test_anderer_laufender_auftrag_ohne_ergebnis_wird_nach_zehn_minuten_unknown(self):
+        self.agent(1)
+        job = self.queue('programm', app='firefox')
         self.deliver()
         self.beat(1, result={'id': job, 'ok': True, 'running': True})
         self.offset = agent_server.RUNNING_TIMEOUT + 5

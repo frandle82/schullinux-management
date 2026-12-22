@@ -21,7 +21,7 @@ const STATUS_LABELS = {
 // Die Zeichen sind Zusatz; der Zustand steht immer auch als Wort da.
 const STATUS_MARKS = { pending: "…", delivered: "…", running: "…", success: "✓", failed: "✕", expired: "✕", cancelled: "–", unknown: "?", offline: "✕", agentless: "✕" };
 const WAITING = new Set(["pending", "delivered", "running"]);
-const PART_ORDER = ["success", "confirm", "processing", "offline", "agentless", "failed", "expired", "cancelled", "unknown"];
+const PART_ORDER = ["success", "confirm", "unconfirmed", "processing", "offline", "agentless", "failed", "expired", "cancelled", "unknown"];
 // Abschluss, ab dem die Beobachtung von Neustart und Herunterfahren endet (Lebenszeichen des Agenten, siehe AGENT_JOBS.md); "unknown" meldet der Server nach 10 Minuten.
 const FINAL_COMPLETION = { neustarten: ["wieder erreichbar", "unknown"], herunterfahren: ["abgeschaltet", "unknown"] };
 // Ablehnungen vor dem Anlegen eines Auftrags (kein Auftrag, kein Weg); der Servertext hat Vorrang.
@@ -264,7 +264,7 @@ function applyJobs(view, jobs) {
     const j = e.job && byId.get(e.job);
     if (!j) continue;
     e.status = STATUS_LABELS[j.status] ? j.status : "unknown";
-    e.error = text(j.error); e.code = text(j.error_code); e.completion = j.completion || null; e.executed = typeof j.executed === "boolean" ? j.executed : null;
+    e.error = text(j.error); e.code = text(j.error_code); e.completion = j.completion || null; e.unconfirmed = j.unconfirmed === true; e.executed = typeof j.executed === "boolean" ? j.executed : null;
   }
 }
 async function pollJobs(view) {
@@ -341,6 +341,7 @@ async function retryViaVeyon(view, ids) {
 
 function categoryOf(view, e) {
   if (e.status === "running" && view.action === "nachricht" && view.params.confirm_read) return "confirm";
+  if (e.status === "success" && e.unconfirmed) return "unconfirmed"; // C17-039: angezeigt, aber nach 10 Minuten nicht bestätigt
   return WAITING.has(e.status) ? "processing" : e.status;
 }
 function doneWord(view) { return view.action === "nachricht" ? (view.params.confirm_read ? "bestätigt" : "erfolgreich angezeigt") : DONE_WORDS[view.action] || "erfolgreich"; }
@@ -349,6 +350,7 @@ function summaryLine(view) {
   for (const e of view.entries.values()) { const k = categoryOf(view, e); count[k] = (count[k] || 0) + 1; }
   const part = {
     success: c => c + " " + doneWord(view), confirm: c => c + " angezeigt, " + (c === 1 ? "wartet" : "warten") + " auf Bestätigung",
+    unconfirmed: c => c + " angezeigt, nicht bestätigt",
     processing: c => c + (c === 1 ? " wird" : " werden") + " verarbeitet", offline: c => plural(c, "Gerät", "Geräte") + " offline",
     agentless: c => plural(c, "Agent", "Agents") + " nicht verfügbar", failed: c => c + " fehlgeschlagen", expired: c => c + " abgelaufen",
     cancelled: c => c + " abgebrochen", unknown: c => c + " Ergebnis unklar"
@@ -359,6 +361,7 @@ function summaryLine(view) {
 function statusLabel(view, e) {
   const c = categoryOf(view, e);
   if (c === "confirm") return "angezeigt, wartet auf Bestätigung";
+  if (c === "unconfirmed") return "angezeigt, nicht bestätigt";
   if (c === "offline") return "Gerät offline";
   if (c === "agentless") return "Agent nicht verfügbar";
   return e.status === "success" && !e.job ? "ausgeführt" : STATUS_LABELS[e.status]; // ohne Auftrag: der Server hat den Veyon-Aufruf selbst bestätigt

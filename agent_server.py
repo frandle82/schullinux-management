@@ -792,11 +792,16 @@ def sweep(c):
               "finished_at=? WHERE status='pending' AND expires_at<=?", (now, now))
     c.execute("UPDATE agent_jobs SET status='unknown',error_code='unknown',error='Kein eindeutiges Ergebnis',finished_at=? "
               "WHERE status='delivered' AND delivered_at<=?", (now, now - DELIVER_TIMEOUT))
-    for row in c.execute("SELECT id,result,delivered_at FROM agent_jobs WHERE status='running'").fetchall():
-        started = result_of(row).get("running_at", row["delivered_at"] or now)
+    for row in c.execute("SELECT id,action,result,delivered_at FROM agent_jobs WHERE status='running'").fetchall():
+        stored = result_of(row)
+        started = stored.get("running_at", row["delivered_at"] or now)
         if started <= now - RUNNING_TIMEOUT:
-            c.execute("UPDATE agent_jobs SET status='unknown',error_code='unknown',error='Kein eindeutiges Ergebnis',finished_at=? "
-                      "WHERE id=? AND status='running'", (now, row["id"]))
+            if row["action"] == "message" and stored.get("ok") and (stored.get("shown") or stored.get("executed")):
+                # C17-039: Das Fenster wurde angezeigt, nur die Bestätigung fehlt. Das ist kein unklares Ergebnis, sondern „angezeigt, nicht bestätigt“.
+                finish(c, row["id"], "success", {**stored, "running": False, "unconfirmed": True})
+            else:
+                c.execute("UPDATE agent_jobs SET status='unknown',error_code='unknown',error='Kein eindeutiges Ergebnis',finished_at=? "
+                          "WHERE id=? AND status='running'", (now, row["id"]))
     c.execute("UPDATE agent_jobs SET params='{}' WHERE action='abgabe-abschluss' AND status NOT IN ('pending','delivered','running') AND params<>'{}'")
     rows = c.execute("SELECT j.id,j.result,a.last_seen_at FROM agent_jobs j JOIN agents a ON a.device_id=j.device_id "
                      "WHERE j.status='success' AND j.action IN ('reboot','shutdown') AND j.finished_at>?",
@@ -938,7 +943,7 @@ def job_view(row, now, names=None):
     result = result_of(row)
     return {"id": row["id"], "batch": row["batch_id"], "device_id": row["device_id"], "name": (names or {}).get(row["device_id"], ""),
             "action": row["action"], "status": row["status"], "error_code": row["error_code"], "error": row["error"],
-            "data": result.get("data"), "executed": result.get("executed"), "requested_by": row["requested_by"],
+            "data": result.get("data"), "executed": result.get("executed"), "unconfirmed": bool(result.get("unconfirmed")), "requested_by": row["requested_by"],
             "created_at": row["created_at"], "expires_at": row["expires_at"],
             # Über den persistenten Kanal gilt ein Auftrag erst mit der Empfangsbestätigung als zugestellt (C17-007): der Versand
             # in einen noch offenen, aber toten Socket ist kein Empfang. Poll-Aufträge (v0.16) bleiben unverändert.
@@ -989,10 +994,16 @@ def apply_result(c, device_id, result):
 
 def apply_event(c, device_id, event):
     row = c.execute("SELECT * FROM agent_jobs WHERE id=? AND device_id=? AND delivered_at IS NOT NULL AND action='message' "
-                    "AND status IN ('delivered','running','unknown')", (event["id"], device_id)).fetchone()
+                    "AND (status IN ('delivered','running','unknown') OR (status='success' AND result LIKE '%\"unconfirmed\": true%'))",
+                    (event["id"], device_id)).fetchone()
     if not row:
         return
     result = result_of(row)
+    if row["status"] == "success":  # nach Ablauf der Frist als „nicht bestätigt“ abgeschlossen; ein später Klick zählt noch
+        if event["event"] == "acknowledged":
+            result.update({"unconfirmed": False})
+            c.execute("UPDATE agent_jobs SET result=?,ack_at=? WHERE id=?", (json.dumps(result), int(clock()), row["id"]))
+        return
     if event["event"] == "acknowledged":
         result.update({"ok": True, "running": False})
         finish(c, row["id"], "success", result, ack=int(clock()))

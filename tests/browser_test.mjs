@@ -481,6 +481,8 @@ try {
   J.answer({jobs:[{id:'j1',status:'success'},{id:'j2',status:'running'},{id:'j3',status:'failed',error:'Programm nicht verfügbar '+evil,executed:false}],done:false});await J.poll();
   const third=J.summary()==='Nachricht an 5 Geräte: 1 bestätigt, 1 angezeigt, wartet auf Bestätigung, 1 Gerät offline, 1 Agent nicht verfügbar, 1 fehlgeschlagen'&&J.label(2002)==='angezeigt, wartet auf Bestätigung'
    &&J.label(2003)==='fehlgeschlagen'&&J.row(2003).querySelector('.job-detail').textContent==='Programm nicht verfügbar '+evil;
+  const uv={action:'nachricht',params:{confirm_read:true},entries:new Map([[1,{status:'success',unconfirmed:true}],[2,{status:'success',unconfirmed:false}]])};
+  const unconfirmed=categoryOf(uv,uv.entries.get(1))==='unconfirmed'&&categoryOf(uv,uv.entries.get(2))==='success'&&statusLabel(uv,uv.entries.get(1))==='angezeigt, nicht bestätigt'&&summaryLine(uv)==='Nachricht an 2 Geräte: 1 bestätigt, 1 angezeigt, nicht bestätigt'; // C17-039
   const retry=J.btn(2003,'Mit Veyon wiederholen'),onlyFailed=J.shown(retry)&&!J.shown(J.btn(2001,'Mit Veyon wiederholen'))&&!J.shown(J.btn(2002,'Mit Veyon wiederholen'))&&!J.shown(J.btn(2004,'Mit Veyon wiederholen'))&&!J.shown(J.btn(2005,'Mit Veyon wiederholen'))&&q('#job-retry-all').classList.contains('hidden');
   retry.click();await until(()=>J.label(2003)==='ausgeführt');
   const rb=J.posts[1],veyon=rb.via==='veyon'&&rb.retry_of==='j3'&&rb.device_ids.join()==='2003'&&rb.text===evil+' Hinweis'&&rb.confirm===undefined&&J.row(2003).dataset.state==='success'&&!J.shown(J.btn(2003,'Mit Veyon wiederholen'));
@@ -498,7 +500,7 @@ try {
   await J.poll();J.answer({jobs:[{id:'j11',status:'success'},{id:'j12',status:'cancelled'}],done:true});await until(()=>J.summary().includes('erfolgreich'));
   const wording=J.summary()==='Nachricht an 2 Geräte: 1 erfolgreich angezeigt, 1 abgebrochen';
   J.end();
-  return {early,sent,cancels,second,third,onlyFailed,veyon,done,text,live,cancelled,wording};})()`);
+  return {early,sent,cancels,second,third,unconfirmed,onlyFailed,veyon,done,text,live,cancelled,wording};})()`);
  must("Ergebnisansicht",jobsA);
  // Statusabfrage: Ende nach 60 s (hier verkürzt), Pause im versteckten Tab, Abbruch bei Abmeldung; Zustände ohne Auftrag (Ablehnung, Veyon, Fehler).
  const jobsB=await evaluate(`(async()=>{const {q,pause,until}=J;
