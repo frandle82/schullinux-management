@@ -5,6 +5,7 @@ Läuft ohne Root in einem Wurzelverzeichnis im Temp-Ordner; systemctl und der ne
 import gzip, hashlib, io, json, os, re, stat, subprocess, sys, tarfile, tempfile, unittest
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 FAKE_SYSTEMCTL = '''#!/usr/bin/python3
@@ -239,6 +240,24 @@ class VerifyTest(Base):
         self.addCleanup(lambda: setattr(self.up.Path, "write_bytes", original))
         result = self.apply()
         self.assertEqual((result["code"], result["error"]), ("space", "Nicht genug freier Speicherplatz"))
+        self.assertIn('"0.6.0"', self.installed())
+
+
+    def test_a_completely_full_disk_still_reports_space_for_this_job(self):
+        """C17-030: Schon Statusdatei und Arbeitsordner lassen sich nicht anlegen; die vorhandene Meldung wird überschrieben."""
+        self.package()
+        self.up.State().write(job="alt", state="success", error="x" * 100, code="")
+        original = self.up.Path.write_text
+
+        def full(path, *args, **kwargs):
+            if path.name == "status.new":
+                raise OSError(28, "No space left on device", str(path))
+            return original(path, *args, **kwargs)
+        with mock.patch.object(self.up.Path, "write_text", full), \
+                mock.patch.object(self.up.tempfile, "mkdtemp", side_effect=OSError(28, "No space left on device")):
+            result = self.apply()
+        self.assertEqual((result["job"], result["state"], result["code"]), ("job1", "failed", "space"), result)
+        self.assertEqual(self.status(), result, "die Datei ist gültiges JSON ohne Rest der alten Meldung")
         self.assertIn('"0.6.0"', self.installed())
 
 

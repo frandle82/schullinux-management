@@ -292,6 +292,10 @@ def verify_package(manifest_bytes, signature_bytes, key_dirs):
 
 # Zustand und Ablauf auf dem Client
 
+def disk_full(error):
+    return isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT)
+
+
 class State:
     def __init__(self):
         self.dir = p(PATHS["state"])
@@ -304,9 +308,18 @@ class State:
         current = self.read()
         current.update(fields, at=int(time.time()))
         tmp = self.dir / "status.new"
-        tmp.write_text(json.dumps(current))
-        os.chmod(tmp, 0o644)
-        os.replace(tmp, self.status_file)
+        try:
+            tmp.write_text(json.dumps(current))
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, self.status_file)
+        except OSError as error:
+            if not disk_full(error):
+                raise
+            # Ganz voller Datenträger (C17-030): den schon belegten Block der alten Meldung überschreiben, das braucht keinen neuen Platz.
+            tmp.unlink(missing_ok=True)
+            with open(self.status_file, "r+") as handle:
+                handle.write(json.dumps(current))
+                handle.truncate()
 
     def read(self):
         try:
@@ -522,10 +535,17 @@ def apply(job, version, server_version, key_dirs=None):
     if not (JOB_RE.fullmatch(job) and VERSION_RE.fullmatch(version) and VERSION_RE.fullmatch(server_version)):
         raise UpdateError("invalid", "Parameter ungültig")
     state = State()
-    state.write(job=job, state="verifying", version=version, error="", code="")
     key_dirs = key_dirs or [p(PATHS["trust"])]
     stage = p(PATHS["stage"]) / job
-    work = Path(tempfile.mkdtemp(dir=state.dir, prefix="work-"))
+    try:
+        state.write(job=job, state="verifying", version=version, error="", code="")
+        work = Path(tempfile.mkdtemp(dir=state.dir, prefix="work-"))
+    except OSError as error:
+        if not disk_full(error):
+            raise
+        state.write(job=job, state="failed", version=version, error="Nicht genug freier Speicherplatz", code="space")
+        remove_stage(job)
+        return state.read()
     os.chmod(work, 0o700)
     backup = None
     try:
@@ -583,7 +603,7 @@ def apply(job, version, server_version, key_dirs=None):
     except (UpdateError, OSError, tarfile.TarError, ValueError, KeyError, EOFError) as error:
         code = error.code if isinstance(error, UpdateError) else "failed"
         message = str(error)[:200]
-        if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT):  # ganz voll: schon das Kopieren scheitert (C17-030)
+        if disk_full(error):  # ganz voll: schon das Kopieren scheitert (C17-030)
             code, message = "space", "Nicht genug freier Speicherplatz"
         if backup is not None:
             state.write(state="rollback", error=message, code=code)
@@ -643,7 +663,10 @@ def main(argv):
             print("Verwendung: schullinux-updater apply|restore|verify …", file=sys.stderr)
             return 2
     except (UpdateError, OSError) as error:
-        print(json.dumps({"state": "failed", "error": str(error)[:200]}))
+        result = {"state": "failed", "error": str(error)[:200]}
+        if disk_full(error):
+            result.update(error="Nicht genug freier Speicherplatz", code="space")
+        print(json.dumps(result))
         return 1
     print(json.dumps(result))
     return 0 if result.get("state") in ("success", "restored", "verified") else 1
