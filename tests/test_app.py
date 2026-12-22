@@ -22,6 +22,8 @@ class AppTest(unittest.TestCase):
   html=(Path(__file__).resolve().parent.parent/'static'/'index.html').read_text(encoding='utf-8');self.assertIn('id="app-version"',html);self.assertNotRegex(html,r'Management Center \d')  # C17-038: Version kommt von /api/health
  def test_static_mime_and_csp(self):
   status,h,_=self.call('/'); self.assertEqual(status,'200 OK'); self.assertIn("style-src 'self'",h['Content-Security-Policy'])
+  index=(Path(__file__).resolve().parent.parent/'static'/'index.html').read_text(encoding='utf-8')
+  self.assertNotRegex(index,r'(?i)<[^>]+\sstyle\s*=');self.assertNotRegex(index,r'(?i)<style[\s>]')  # C17-042: style-src 'self' blockiert Inline-Stile, das Dashboard darf keine enthalten
   status,h,_=self.call('/static/style.css'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'text/css; charset=utf-8');self.assertEqual(h['X-Content-Type-Options'],'nosniff')
   status,h,_=self.call('/static/app.js'); self.assertEqual(status,'200 OK'); self.assertEqual(h['Content-Type'],'application/javascript; charset=utf-8')
  def test_login_and_inventory(self):
