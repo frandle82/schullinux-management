@@ -917,7 +917,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-012 | P3 | Rückstufung nur einstufig | offen |
 | C17-013 | P3 | Fähigkeiten `/`-Block nach Serverwechsel bis zu 1 h | offen |
 | C17-014 | P3 | Update startet den laufenden Session-Agenten nicht neu | **behoben**, Commit `d220978`, Agent 0.9.2; Praxis (Update, Sperre, Wiederherstellung) bestanden; erste Sitzung nach 0.9.2 braucht noch eine Anmeldung |
-| C17-015 | P3 | Upload-Sitzung nach Verbindungsabbruch kurz gesperrt (bis 61 s) | behoben im Code, nicht am Testserver nachgeprüft |
+| C17-015 | P3 | Upload-Sitzung nach Verbindungsabbruch kurz gesperrt (bis 61 s) | behoben (`7dba793`), am Testserver praktisch nachgewiesen |
 | C17-016 | P3 | Navigation auf 390 px kaum bedienbar, Titel/Dateifeld überlappen | offen |
 | C17-017 | P3 | Inline-Style von der CSP blockiert | behoben (siehe C17-042, `9dceb91`) |
 | C17-018 | P3 | `/favicon.ico` liefert 404 | behoben (`20ae5a0`), am Testserver praktisch nachgewiesen |
@@ -1217,4 +1217,15 @@ Der Weg bis zur Anzeige bei der Lehrkraft wurde nicht geprüft (bei voller Platt
 **C17-046.** `agentpkg.py check` meldet beschädigte Pakete als `FEHLER … Paket beschädigt` (Exit 1).
 
 Regressionstests schlagen ohne Korrektur fehl; `scripts/test.sh` Exit 0. Ein erster Lauf hatte einen zufälligen Fehlschlag in `test_config_contains_no_secrets` (sucht „csrf“ auch in zufälligen Base64-Werten), Wiederholung bestanden.
+
+## Nachtrag: C17-015 am Testserver nachgeprüft (22.12.2026)
+
+Über Nginx 8443 einen Abschnitt nach 300 000 Byte angehalten (Verbindung offen) und denselben Abschnitt erneut gesendet; vor und nach dem Einspielen von `uploads.py` (`7dba793`, Sicherung `/var/backups/c15-20261222`).
+
+| | vorher | nachher |
+| --- | --- | --- |
+| zweiter Versuch nach 5 s (64 KiB und 1 MiB) | 409 `state` | 429 `upload_busy` |
+| Upload wieder möglich | nach rund 61 s | nach rund 61 s |
+
+Ein einzelner Vorlauf mit 1-MiB-Abschnitt lieferte statt 409 ein 502 von Nginx: der Server antwortet, ohne den Körper zu lesen (`writev() failed … sending request to upstream`). Der Browser wiederholt 502, verwirft also nichts; mit größeren Abschnitten kann das auch nach der Korrektur auftreten. Die Sperrdauer von rund 61 s ist länger als die rund 31 s Wiederholungen des Browsers; dann muss die Datei erneut gewählt werden (aus dem Code abgeleitet, nicht im Browser geprüft). Testsitzungen gelöscht, keine offene Upload-Sitzung, kein Traceback.
 
