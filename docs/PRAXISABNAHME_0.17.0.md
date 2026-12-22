@@ -1077,7 +1077,7 @@ Beobachtung beim Test: Scheitert das Beenden auf **allen** Geräten (502), bleib
 | Sammelaktion bis zum letzten Gerät | p50 7,1 bis 7,5 s, p95 11 bis 13 s, Spitze 94 s | p50 7 bis 8 s, Spitze 100 s | – |
 | HTTP 5xx, Tracebacks, `database is locked`, wegen Datenbankfehlern geschlossene Kanäle | **0 / 0 / 0 / 0** | **0 / 0 / 0 / 0** | keine |
 | Wartezeiten auf die Datenbank über 1 s (protokolliert) | 1661, längste 8,3 s, keine gescheitert | 515, längste 7,5 s, keine gescheitert | – |
-| Geräteaufträge, doppelt ausgeführt | 3989 Aufträge, 4081 Ausführungen, 0 doppelt; 7 `unknown` (Geräte, die planmäßig neu verbanden) | 646 Aufträge, 4 `unknown`, 0 doppelt | keine Doppelausführung |
+| Geräteaufträge, doppelt ausgeführt | 3989 Aufträge, 4081 Ausführungen, 0 doppelt; 7 `unknown` (Geräte, die planmäßig neu verbanden) | 956 Aufträge, 4 `unknown`, 0 doppelt | keine Doppelausführung |
 
 **Prüfungsabschlüsse (Teil 1):** 3 Prüfungen mit 24 Geräten, Abschluss nach 54 bis 69 s, in jedem Fall 24 von 24 Geräten `ok`; bei den zwei vom Generator nachgeprüften stimmten alle 23 Prüfsummen. **Stoßtest (C17-003):** 40 Uploads zu je 40 MiB aus 8 gleichzeitigen Verbindungen von 3 Lehrkräften: 36 erfolgreich (9 bis 48 s je Upload), 4 abgelehnt mit 429 „Zu viele offene Uploads“ (Grenze 3 offene Uploads je Lehrkraft, eine Lehrkraft hatte zusätzlich die Verteilungs-Datei offen; Absicht der Grenze, kein Datenverlust); 5 Upload-Abschnitte erhielten 429 „busy“ (Schreibplatzgrenze 2, Wartezeit 8 s überschritten) und wurden wiederholt.
 
