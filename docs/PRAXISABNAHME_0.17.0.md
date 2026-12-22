@@ -932,7 +932,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-027 | P3 | Verteilte Dateien mit Kennung im Namen, ohne Umlaute, Doppel bei erneuter Verteilung | offen |
 | C17-028 | P3 | Prüfungskarte meldet im Agentenbetrieb erreichte Geräte als „nicht erreicht“ | behoben (`842f36b`), auf dem Testserver praktisch nachgewiesen |
 | C17-029 | P3 | Nach Agentenabbruch während einer Sperre wird sie nicht festgehalten | behoben (`f2bff8d`, Agent 0.9.8), auf Gerät 3 praktisch nachgewiesen |
-| C17-030 | P3 | Voller Datenträger beim Update meldet `failed` mit Systemmeldung | teilweise behoben (Agent 0.9.9): ab etwa 24 KiB freiem Platz `space`, darunter unverändert |
+| C17-030 | P3 | Voller Datenträger beim Update meldet `failed` mit Systemmeldung | behoben im Code (Agent 0.9.12, Testpaket); Fall „ganz volle Platte“ noch nicht auf einem Gerät nachgeprüft |
 | C17-031 | P3 | Server-Widerruf hängt am Verbleib des widerrufenden Pakets | behoben (`c1b9d6a`), am Testserver praktisch nachgewiesen |
 | C17-032 | P1 | Sammelarchive nach Stromausfall leer, gelten weiter als gesichert | behoben (`930e899`), auf dem Testserver praktisch nachgewiesen |
 | C17-033 | P2 | Erneutes Einsammeln nach einer späteren Prüfung ordnet deren Abgaben der älteren zu (aus dem Quelltext) | behoben (`f673294`), am Testserver nachgeprüft |
@@ -1193,4 +1193,6 @@ Nachprüfung gegen den Entwicklungszweig `fix/c17-007-delivered-at` (`22d268e`) 
 Gerät 3 wurde mit `restore` auf 0.9.9 zurückgestellt (verbunden, 40 GiB frei). Gerät 4 unverändert 0.9.6.
 
 **Gesamturteil bleibt BLOCKIERT.**
+
+**Ergänzung zu C17-030.** `336dfea` (Agent 0.9.12): Schlagen schon Statusmeldung oder Arbeitsordner wegen voller Platte fehl, meldet der Updater `space` für den laufenden Auftrag und überschreibt dafür den belegten Block der vorhandenen `status.json`. Regressionstest (ohne Korrektur rot, simulierter Fehler), `scripts/test.sh` Exit 0 (1312 Tests). Das Überschreiben ohne neuen Block ist auf ext4 erwartet, auf dem Gerät aber noch nicht gemessen.
 
