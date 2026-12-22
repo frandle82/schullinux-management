@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Zentrale Agent-Updates auf dem Server: Pakete, Freigabe, Staffelung, Pilot, Fehlerstopp, Offline, Meldungen, API, Download."""
-import io, json, os, subprocess, tempfile, time, unittest
+import io, json, os, subprocess, tempfile, time, unittest, shutil
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from unittest.mock import patch
@@ -488,6 +488,19 @@ class RevokedKeyTest(Case):
             status = c.execute("SELECT status FROM agent_packages WHERE version='0.7.0'").fetchone()['status']
             self.assertEqual(status, 'revoked')
             self.assertIsNone(agent_update.latest_approved(c, app.VERSION))
+
+    def test_a_revocation_stays_when_the_revoking_package_is_removed(self):
+        """C17-031: Ohne das widerrufende Paket darf der widerrufene Schlüssel nicht wieder gelten."""
+        old_key = self.kid['id']
+        folder = make_package(self.base, {}, '0.8.0', key_file='k2.pem', revoke=[old_key])
+        self.call('/api/agent-updates/rescan', 'POST', {}, self.admin)
+        shutil.rmtree(folder)
+        make_package(self.base, self.kid, '0.9.0')
+        self.call('/api/agent-updates/rescan', 'POST', {}, self.admin)
+        with app.con() as c:
+            versions = {r['version'] for r in c.execute("SELECT version FROM agent_packages WHERE status<>'revoked'")}
+        self.assertNotIn('0.9.0', versions)
+        self.assertEqual(self.call('/api/agent-updates/approve', 'POST', {'version': '0.9.0'}, self.admin)[0], '400 Bad Request')
 
     def test_a_package_cannot_revoke_its_own_key(self):
         make_package(self.base, self.kid, '0.8.0', revoke=[self.kid['id']])

@@ -44,6 +44,7 @@ def migrate(c):
     c.execute("CREATE TABLE IF NOT EXISTS agent_packages(version TEXT PRIMARY KEY,key_id TEXT NOT NULL,manifest_sha256 TEXT NOT NULL,"
               "released TEXT NOT NULL DEFAULT '',min_server TEXT NOT NULL,max_server TEXT NOT NULL,min_agent TEXT NOT NULL,"
               "files TEXT NOT NULL DEFAULT '[]',imported_at INTEGER NOT NULL,approved_by TEXT,approved_at INTEGER,status TEXT NOT NULL DEFAULT 'verified')")
+    c.execute("CREATE TABLE IF NOT EXISTS agent_revoked_keys(key_id TEXT PRIMARY KEY,revoked_at INTEGER NOT NULL,by_version TEXT NOT NULL)")
     c.execute("CREATE TABLE IF NOT EXISTS agent_update_runs(id TEXT PRIMARY KEY,kind TEXT NOT NULL,version TEXT NOT NULL,created_by TEXT NOT NULL,"
               "created_at INTEGER NOT NULL,state TEXT NOT NULL,pilot INTEGER NOT NULL DEFAULT 0,max_parallel INTEGER NOT NULL DEFAULT 4,"
               "note TEXT NOT NULL DEFAULT '')")
@@ -89,12 +90,20 @@ def scan(c, server_version, username="system"):
         verified.append((folder, manifest, key, digest))
     # Widerrufene Schlüssel (revoke_keys eines geprüften Pakets, das mit einem anderen Schlüssel signiert ist) gelten auch für den Server:
     # Pakete mit diesem Schlüssel werden weder eingetragen noch verteilt (die Clients entfernen ihn bei der Installation).
-    revoked = {r for _, manifest, key, _ in verified for r in manifest.get("revoke_keys", []) if r != key}
+    # Der Widerruf wird dauerhaft gemerkt (C17-031): Er gilt weiter, wenn das widerrufende Paket entfernt wird.
+    # Ein bereits widerrufener Schlüssel kann selbst nichts mehr widerrufen.
+    revoked = {r["key_id"] for r in c.execute("SELECT key_id FROM agent_revoked_keys")}
+    for _, manifest, key, _ in [x for x in verified if x[2] not in revoked]:
+        for item in manifest.get("revoke_keys", []):
+            if item != key:
+                revoked.add(item)
+                c.execute("INSERT OR IGNORE INTO agent_revoked_keys VALUES(?,?,?)", (item, int(time.time()), manifest["version"]))
+    for item in revoked:  # auch bereits eingetragene Pakete, deren Ordner fehlt
+        c.execute("UPDATE agent_packages SET status='revoked' WHERE key_id=? AND status<>'revoked'", (item,))
     for folder, manifest, key, digest in verified:
         if key in revoked:
             problems.append({"version": folder.name, "error": "Der Signaturschlüssel dieses Pakets wurde widerrufen"})
             LOG.warning("Agent-Paket %s: Signaturschlüssel %s widerrufen", folder.name, key)
-            c.execute("UPDATE agent_packages SET status='revoked' WHERE version=? AND status<>'revoked'", (manifest["version"],))
             continue
         row = c.execute("SELECT manifest_sha256 FROM agent_packages WHERE version=?", (manifest["version"],)).fetchone()
         if row and row["manifest_sha256"] != digest:
