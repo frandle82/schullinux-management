@@ -30,6 +30,9 @@ MAX_FILE = 100 * 1024 * 1024
 MAX_ABGABE_FILES = 200
 MAX_ABGABE_TOTAL = 500 * 1024 * 1024
 MIN_FREE = 1024 * 1024 * 1024
+# Abgebrochene Übertragungen hinterlassen die Zwischendatei des Servers (C17-048). Eine laufende wird ständig beschrieben.
+PART_NAME = re.compile(r"\.part-[0-9a-f]{12}")
+PART_MAX_AGE = 3600
 BACKUPS = "/var/lib/schulprofil/abgaben"
 BACKUP_NAME = re.compile(r"[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9]{6}")
 # Zurückgeholte Abgaben haben eigene Mengengrenzen und verdrängen keine neuen.
@@ -850,6 +853,29 @@ def sync(teacher_src, home, submit_dst, student, transfer, closure=None, outcome
     return ok
 
 
+def sweep_parts(source, transfer):
+    """Verwaiste Zwischendateien im Austauschordner entfernen, mit den Rechten des Transferkontos."""
+    try:
+        fd = directory(source)
+    except OSError:
+        return  # der Abgleich meldet den Fehler selbst
+    try:
+        with as_user(transfer):
+            for name in os.listdir(fd):
+                if not PART_NAME.fullmatch(name):
+                    continue
+                try:
+                    st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    if stat.S_ISREG(st.st_mode) and time.time() - st.st_mtime > PART_MAX_AGE:
+                        os.unlink(name, dir_fd=fd)
+                except FileNotFoundError:
+                    pass
+                except OSError as error:
+                    warn(f"Zwischendatei {name!r} nicht entfernt: {error.strerror}")
+    finally:
+        os.close(fd)
+
+
 def read_closure():
     """Abschluss-ID aus LOCK_DIR/closure, nur nach dem Holen der Sperre aufzurufen. Nur eine root-eigene, nicht für andere zugängliche
     reguläre Datei mit genau 32 Hexzeichen zählt (kein Link, keine Überlänge); sonst None."""
@@ -908,6 +934,7 @@ def run_sync():
     """Ein Lauf unter der Sperre. Die ID wird nach dem Holen der Sperre gelesen; zeigt die Datei danach eine andere, folgt genau ein
     weiterer Lauf (der Agent hat sie währenddessen ersetzt)."""
     student, transfer = pwd.getpwnam("schueler"), pwd.getpwnam("slmc-transfer")
+    sweep_parts(UNTERRICHT, transfer)
     closure, outcome = read_closure(), {}
     ok = sync(UNTERRICHT, HOME, ABGABE, student, transfer, closure, outcome)
     latest = read_closure()

@@ -32,6 +32,15 @@ class SyncTest(unittest.TestCase):
   a=self.home/'Abgabe'
   (a/'link').symlink_to(self.secret);os.link(self.secret,a/'hart');os.mkfifo(a/'fifo');(a/'.versteckt').write_text('x')
   self.assertTrue(self.run_sync()[0]);self.assertEqual(self.shown(),[])
+ def test_removes_only_stale_part_files(self):
+  old=(self.src/'.part-0123456789ab',self.src/'.part-fremd',self.src/'blatt.txt')
+  for p in old+(self.src/'.part-ffffffffffff',):p.write_text('x')
+  link=self.src/'.part-aaaaaaaaaaaa';link.symlink_to(self.secret)
+  for p in old+(self.secret,):os.utime(p,(0,0))
+  os.utime(link,(0,0),follow_symlinks=False)
+  ts.sweep_parts(str(self.src),self.me)
+  self.assertEqual(sorted(p.name for p in self.src.iterdir()),['.part-aaaaaaaaaaaa','.part-ffffffffffff','.part-fremd','blatt.txt'])
+  self.assertEqual(self.secret.read_text(),'geheim')
  def test_destination_link_is_replaced_not_followed(self):
   (self.src/'blatt').write_text('neu');(self.home/'Unterricht'/'blatt').symlink_to(self.secret)
   self.assertTrue(self.run_sync()[0])

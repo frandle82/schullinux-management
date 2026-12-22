@@ -28,7 +28,7 @@ Gemeinsame transaktionssichere Reservierung (`storage.reserve`, `BEGIN IMMEDIATE
 Größe und SHA-256: Browser berechnet vor dem Upload; Server prüft nach dem Upload und vor der Verteilung; Verteilung per `.part`+`rename`, Rücklesen im Chroot (Ergebnis „unverifiziert“, wenn das Gerät die Datei schon abgeholt hat); Einsammeln und Prüfungsabgaben über das Manifest (siehe API_VERTRAG_PRUEFUNGSABSCHLUSS.md). **Bekannte Lücke:** beim manuellen Einsammeln (außerhalb eines Prüfungsabschlusses) gibt es keine unabhängige Prüfsumme je Datei, weil sftp keine liefert; Größe/Hash im Teilauftrag stammen vom Server. Die Verteilung aus der Materialbibliothek prüft Größe und SHA-256 vor dem Senden erneut.
 
 ## Sicherheitsgrenzen (unverändert)
-Keine Symlinks/Hardlinks, Namen über `safe_filename`/`submission_name` (NFC/NFD-Dubletten), `.part`+`rename`, bearbeitete Schülerdateien werden nie überschrieben (neue Fassung als „Name (neu von Lehrkraft).ext“), SFTP-Chroot und Profilreset bleiben getrennte Grenzen.
+Keine Symlinks/Hardlinks, Namen über `safe_filename`/`submission_name` (NFC/NFD-Dubletten), `.part`+`rename`, bearbeitete Schülerdateien werden nie überschrieben (neue Fassung als „Name (neu von Lehrkraft).ext“), Reste abgebrochener Übertragungen (`.part-*` im Austauschordner) entfernt der Abgleich am Gerät nach einer Stunde ohne Schreibzugriff, SFTP-Chroot und Profilreset bleiben getrennte Grenzen.
 
 ## Adressen der Geräte (C17-035)
 
