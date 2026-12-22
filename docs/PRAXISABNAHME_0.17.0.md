@@ -932,7 +932,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-027 | P3 | Verteilte Dateien mit Kennung im Namen, ohne Umlaute, Doppel bei erneuter Verteilung | offen |
 | C17-028 | P3 | Prüfungskarte meldet im Agentenbetrieb erreichte Geräte als „nicht erreicht“ | behoben (`842f36b`), auf dem Testserver praktisch nachgewiesen |
 | C17-029 | P3 | Nach Agentenabbruch während einer Sperre wird sie nicht festgehalten | behoben (`f2bff8d`, Agent 0.9.8), auf Gerät 3 praktisch nachgewiesen |
-| C17-030 | P3 | Voller Datenträger beim Update meldet `failed` mit Systemmeldung | behoben im Code (Agent 0.9.12, Testpaket); Fall „ganz volle Platte“ noch nicht auf einem Gerät nachgeprüft |
+| C17-030 | P3 | Voller Datenträger beim Update meldet `failed` mit Systemmeldung | behoben (`336dfea`, Agent 0.9.12), auf Gerät 3 praktisch nachgewiesen |
 | C17-031 | P3 | Server-Widerruf hängt am Verbleib des widerrufenden Pakets | behoben (`c1b9d6a`), am Testserver praktisch nachgewiesen |
 | C17-032 | P1 | Sammelarchive nach Stromausfall leer, gelten weiter als gesichert | behoben (`930e899`), auf dem Testserver praktisch nachgewiesen |
 | C17-033 | P2 | Erneutes Einsammeln nach einer späteren Prüfung ordnet deren Abgaben der älteren zu (aus dem Quelltext) | behoben (`f673294`), am Testserver nachgeprüft |
@@ -1195,4 +1195,18 @@ Gerät 3 wurde mit `restore` auf 0.9.9 zurückgestellt (verbunden, 40 GiB frei).
 **Gesamturteil bleibt BLOCKIERT.**
 
 **Ergänzung zu C17-030.** `336dfea` (Agent 0.9.12): Schlagen schon Statusmeldung oder Arbeitsordner wegen voller Platte fehl, meldet der Updater `space` für den laufenden Auftrag und überschreibt dafür den belegten Block der vorhandenen `status.json`. Regressionstest (ohne Korrektur rot, simulierter Fehler), `scripts/test.sh` Exit 0 (1312 Tests). Das Überschreiben ohne neuen Block ist auf ext4 erwartet, auf dem Gerät aber noch nicht gemessen.
+
+## Nachtrag: C17-030 mit Agent 0.9.12 auf Gerät 3 nachgemessen (22.12.2026)
+
+Update 0.9.9 auf 0.9.12 über den Server `success`. Updater direkt aufgerufen, Platte bis auf den Rest gefüllt (einschließlich Root-Reserve), Wegwerfpaket 0.9.13 (nicht im Repository).
+
+| Frei | Updater 0.9.9 | Updater 0.9.12 |
+| --- | --- | --- |
+| 0 KiB | Statusdatei nicht geschrieben (alter Auftrag bleibt stehen) | `failed`, `space`, zum Auftrag |
+| 4 KiB | Statusdatei nicht geschrieben | `failed`, `space`, zum Auftrag |
+| 16 und 24 KiB | `failed`, `space` | `failed`, `space` |
+
+Der Weg bis zur Anzeige bei der Lehrkraft wurde nicht geprüft (bei voller Platte kann der Agent das Paket schon nicht laden). Agent danach aktiv, 40 GiB frei.
+
+**Beobachtung zur Testumgebung.** Der erste Versuch des Updates auf 0.9.12 scheiterte mit `Permission denied`: ein abgebrochener früherer Prüflauf (zur C17-030-Messung) hatte unter `update/` einen Ordner mit Eigentümer `root` zurückgelassen, den der Agent nicht löschen kann. Ordner entfernt, danach `success`. Im Produktbetrieb legt nur der Agent selbst dort Ordner an; ein fremder, nicht löschbarer Eintrag blockiert aber jedes weitere Update (Härtung möglich: Fehler beim Aufräumen alter Reste nicht abbrechen).
 
