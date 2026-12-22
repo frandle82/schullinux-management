@@ -150,7 +150,7 @@ $("#exam-end-form").addEventListener("submit", async e => {
     const col = r.exam.results.end && r.exam.results.end.collection;
     const problems = col ? col.results.filter(incomplete).length : 0;
     await loadExams(); message("Prüfung beendet" + (col ? ": " + (col.results.length - problems) + " von " + col.results.length + " Abgaben vollständig eingesammelt" : ""), problems > 0);
-  } catch (err) { $("#exam-end-error").textContent = err.message; } finally { b.disabled = false; }
+  } catch (err) { $("#exam-end-error").textContent = err.message + (err.status === 502 ? " Häufige Ursache: Das Gerät ist unter der eingetragenen Adresse nicht erreichbar (Adresse geändert oder Gerät aus). Eintrag unter Verwaltung, Geräte prüfen und die Prüfung danach erneut beenden." : ""); } finally { b.disabled = false; }
 });
 
 // ---------- Abschluss einer Prüfung: Übersicht der Abgaben, erneutes Einsammeln, Bestätigung der Archivierung (0.17) ----------

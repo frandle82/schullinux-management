@@ -244,7 +244,9 @@ try {
   q('#exam-end-collect').click();o.endWarnNoCollect=!shown();q('#exam-end-collect').click();o.endWarnBack=shown();
   await ask({configured:false,ready:false});o.endUnset=shown()&&note.textContent.includes('nicht eingerichtet');
   await ask({configured:true,ready:true});o.endReady=!shown();
-  await ask(null);o.endCheckFailed=shown()&&note.textContent.includes('nicht prüfen');q('#exam-end-dialog').close();window.fetch=base;
+  await ask(null);o.endCheckFailed=shown()&&note.textContent.includes('nicht prüfen');q('#exam-end-dialog').close();
+  window.fetch=async(u,opt)=>String(u).endsWith('/end')?new Response(JSON.stringify({error:'Von keinem Gerät konnten Abgaben eingesammelt werden. Es wurde kein Archiv angelegt.',code:'closure_failed'}),{status:502,headers:{'Content-Type':'application/json'}}):base(u,opt);
+  openEnd({id:id('e'),title:'T',device_ids:[1]});await pause(150);q('#exam-end-submit').click();o.endFailHint=await until(()=>q('#exam-end-error').textContent.includes('eingetragenen Adresse')&&q('#exam-end-error').textContent.includes('kein Archiv'))&&!q('#exam-end-submit').disabled;q('#exam-end-dialog').close();window.fetch=base;
   const lab=qa('#exam-ended .cl-summary .chip').map(c=>c.textContent.trim());o.fourCategories=['✓ Vollständig','◐ Unvollständig','? Unverifiziert','✕ Fehlerhaft','– Fehlend'].every(x=>lab.includes(x))&&new Set(lab).size===lab.length;
   o.rows=qa('#exam-ended .closure tbody tr').length===5&&q('#exam-ended .closure').textContent.includes('Datei fehlt')&&q('#exam-ended .closure').textContent.includes('Durchlauf 2');
   o.archiveState=q('#exam-ended .cl-archive').textContent.includes('noch nicht bestätigt')&&q('#exam-ended').textContent.includes('keine Bestätigung');
