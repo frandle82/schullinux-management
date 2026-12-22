@@ -304,6 +304,26 @@ class ChannelTest(base.AgentTest):
         self.call('/api/agents/revoke', 'POST', {'device_id': 1}, self.admin)
         self.assertEqual(ws.message(), {'close': agent_channel.CLOSE_REVOKED})
 
+    def test_silent_client_is_probed_before_delivery_and_dropped_when_it_does_not_answer(self):
+        from unittest.mock import patch
+        with patch.object(agent_channel, 'PROBE_AFTER', 0), patch.object(agent_channel, 'PROBE_WAIT', 0.5):
+            port, ws, _ = self.ready()
+            agent_server.notify()
+            self.assertEqual(ws.frame(3)[0], agent_channel.PING, 'der Server prüft die Verbindung vor der Zustellung')
+            with self.assertRaises((EOFError, OSError)):
+                ws.frame(4)  # keine Antwort: Kanal verworfen, kein Auftrag an eine tote Verbindung
+
+    def test_probe_answered_keeps_the_channel(self):
+        from unittest.mock import patch
+        with patch.object(agent_channel, 'PROBE_AFTER', 0), patch.object(agent_channel, 'PROBE_WAIT', 2):
+            port, ws, _ = self.ready()
+            agent_server.notify()
+            opcode, payload = ws.frame(3)
+            self.assertEqual(opcode, agent_channel.PING)
+            ws.send_raw(agent_channel.encode(agent_channel.PONG, payload, os.urandom(4)))
+            ws.send_raw(agent_channel.encode(agent_channel.PING, b'k', os.urandom(4)))
+            self.assertEqual(ws.frame(3)[0], agent_channel.PONG, 'Kanal bleibt offen')
+
     def test_idle_counts_from_the_last_beat_not_from_pings_or_wakeups(self):
         from unittest.mock import patch
         with patch.object(agent_channel, 'IDLE', 1.5):

@@ -29,3 +29,9 @@ Größe und SHA-256: Browser berechnet vor dem Upload; Server prüft nach dem Up
 
 ## Sicherheitsgrenzen (unverändert)
 Keine Symlinks/Hardlinks, Namen über `safe_filename`/`submission_name` (NFC/NFD-Dubletten), `.part`+`rename`, bearbeitete Schülerdateien werden nie überschrieben (neue Fassung als „Name (neu von Lehrkraft).ext“), SFTP-Chroot und Profilreset bleiben getrennte Grenzen.
+
+## Adressen der Geräte (C17-035)
+
+Einsammeln und Verteilen (SFTP, Dateisynchronisation) erreichen ein Gerät über die **registrierte Adresse**. Live-Aktionen (Nachricht, Sperre, Prüfungshinweis) laufen dagegen über den Agentenkanal, den das Gerät selbst aufbaut, und folgen einer neuen Adresse sofort. Ändert ein Schulgerät seine Adresse (anderes WLAN, neue DHCP-Zuteilung), schlagen Einsammeln und Verteilen mit der alten Adresse fehl, während Live-Aktionen weiter funktionieren.
+
+Anforderung: Schulgeräte erhalten eine **feste Adresse** (DHCP-Reservierung oder statische Adresse) oder einen **stabilen Hostnamen**, der im Schulnetz auflöst. Nach einer unvermeidlichen Adressänderung das Gerät neu registrieren oder die Adresse im Gerätedatensatz anpassen. Fehlgeschlagene Übertragungen werden in der Auftragsliste als Fehler gemeldet, nie als Erfolg.

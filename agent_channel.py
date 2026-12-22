@@ -20,6 +20,8 @@ import agent_server as core
 LOG = logging.getLogger("schullinux.agent")
 PATH = "/v2/channel"
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+PROBE_AFTER = 40  # Sekunden Stille, ab denen der Server vor einer Zustellung erst prüft, ob der Client noch antwortet (C17-034)
+PROBE_WAIT = 3  # so lange darf die Antwort auf die Prüfung dauern
 IDLE = 90  # Sekunden ohne Nachricht des Clients, dann trennt der Server (der Agent meldet sich spätestens alle 30 s)
 MAX_FRAME = core.MAX_BODY
 SEND_TIMEOUT = 10  # Sekunden, die ein Schreibvorgang auf einen Client warten darf, der nicht mehr liest
@@ -136,7 +138,7 @@ class Channel:
         self.conn = uuid.uuid4().hex
         self.wake, self.closing, self.data, self.first = asyncio.Event(), None, None, None
         self.beats, self.frames, self.gone = [], [], False
-        self.opened = self.last_beat = time.monotonic()  # Leerlauf zählt ab der letzten MELDUNG, nicht ab Weckrufen oder Pings
+        self.opened = self.last_beat = self.heard = time.monotonic()  # Leerlauf zählt ab der letzten MELDUNG, nicht ab Weckrufen oder Pings
 
     def kick(self, code):
         self.closing = code
@@ -181,7 +183,9 @@ class Channel:
         """Liest Frames des Clients in eine Warteschlange; None heißt: Verbindung zu Ende (oder Protokollfehler)."""
         try:
             while True:
-                await frames.put(await read_frame(self.reader))
+                frame = await read_frame(self.reader)
+                self.heard = time.monotonic()  # jedes Frame (auch PONG) belegt, dass die Verbindung lebt
+                await frames.put(frame)
         except ProtocolError as error:
             await frames.put(("error", error.code))
         except (asyncio.IncompleteReadError, ConnectionError, OSError):
@@ -292,9 +296,33 @@ class Channel:
         response, self.first = await server.run(core.heartbeat_poll, server.connect_db, self.print_, data, device_id, None, time.monotonic())
         return await self.deliver(response, seq)
 
+    async def probe(self):
+        """Lebenszeichen vor einer Zustellung. Nach einem Adresswechsel des Geräts bleibt die Verbindung ohne Fehlermeldung stumm; ein dorthin
+        gesendeter Auftrag ginge verloren (unknown). Antwortet der Client nicht, wird der Kanal verworfen: der Auftrag bleibt pending und
+        kommt über die neue Verbindung des Agenten (C17-034)."""
+        if time.monotonic() - self.heard < PROBE_AFTER:
+            return True
+        sent = time.monotonic()
+        try:
+            self.writer.write(encode(PING))
+            await self.flush()
+            while self.heard < sent and time.monotonic() - sent < PROBE_WAIT:
+                await asyncio.sleep(0.05)
+        except (ConnectionError, OSError):
+            self.gone = True
+            return False
+        if self.heard >= sent:
+            return True
+        LOG.info("Agent-Kanal %s von Gerät %s antwortet nicht; Kanal wird verworfen", self.conn[:8], self.device_id)
+        self.gone = True
+        self.writer.transport.abort()
+        return False
+
     async def push(self):
         """Ungefragte Zustellung nach einem Weckruf: nur senden, wenn es etwas gibt (Auftrag, Live-Änderung) oder das Zertifikat nicht mehr gilt."""
         server = self.server
+        if not await self.probe():
+            return False
         if self.data is None:
             # Noch keine Meldung: nur das Zertifikat prüfen, damit ein Widerruf auch einen stillen Kanal beendet.
             state = await server.run(core.channel_state, server.connect_db, self.print_)
