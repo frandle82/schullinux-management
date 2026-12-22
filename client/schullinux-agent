@@ -10,7 +10,7 @@ import argparse, base64, collections, contextlib, hashlib, hmac, http.client, im
 from pathlib import Path
 from urllib.parse import urlsplit
 
-VERSION, PROTOCOL = "0.9.7", 1
+VERSION, PROTOCOL = "0.9.8", 1
 # Der Sitzungs-Agent darf zum Aushandeln etwa 12 s brauchen; der Server wartet 17 s (LIVE_WAIT).
 START_TIMEOUT = 15
 SESSION_SOCKET = os.getenv("SCHULLINUX_SESSION_SOCKET", "/run/schullinux-agent/session.sock")
@@ -807,15 +807,34 @@ def load_held():
                                 "params": clean_params(action, entry["params"])}
                 if "interrupted" in entry:
                     HELD[action]["interrupted"] = int(entry["interrupted"])
+                if entry.get("pending") is True:
+                    HELD[action]["pending"] = True
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return
 
 
-def hold(action, params, result):
-    if action in HELD_REPORT and result["ok"]:
-        now = time.time()
-        HELD[action] = {"at": now, "until": now + params["seconds"], "params": params}
-        save_held()
+def hold_pending(action, params):
+    """Eine Sperre wird schon vor der Übergabe an den Sitzungs-Agenten festgehalten (C17-029): Stirbt dieser Agent, bevor die
+    Antwort da ist, steht die Sperre womöglich trotzdem und muss nach dem Neustart gehalten werden. Liefert den Stand davor."""
+    if action not in HELD_REPORT:
+        return None
+    previous, now = HELD.get(action), time.time()
+    HELD[action] = {"at": now, "until": now + params["seconds"], "params": params, "pending": True}
+    save_held()
+    return previous
+
+
+def hold(action, result, previous):
+    """Nach der Antwort: Gelungen bleibt die Sperre gemerkt, sonst gilt wieder der Stand davor."""
+    if action not in HELD_REPORT:
+        return
+    if result is not None and result["ok"]:
+        HELD[action].pop("pending", None)
+    elif previous:
+        HELD[action] = previous
+    else:
+        HELD.pop(action, None)
+    save_held()
 
 
 def forget_held(action):
@@ -882,14 +901,22 @@ def restore_held():
             save_held()
             continue
         key = HELD_REPORT[action]
+        # "pending" steht hier nur nach einem Abbruch dieses Agenten: Die Sperre kann nie angekommen sein, das ist keine Aufhebung.
+        pending = entry.get("pending", False)
+        if pending and LINK and LINK.connected() and LINK.report[key]:
+            del entry["pending"]
+            save_held()
         if LINK and LINK.connected() and LINK.report.get("tampered"):
             mark_interrupted(entry)
         if not (LINK and LINK.connected() and SESSION_NEEDS[action] in LINK.caps) or LINK.report[key]:
             continue
-        mark_interrupted(entry)
+        if not pending:
+            mark_interrupted(entry)
         answer = LINK.request({"op": SESSION_OPS[action], "id": os.urandom(16).hex(), **entry["params"], "seconds": left}, JOB_TIMEOUT)
         if answer and answer.get("ok") is True:
             restored = True
+            entry.pop("pending", None)
+            save_held()
             print(f"Sperre ({action}) war aufgehoben, ohne dass sie beendet wurde, und ist wiederhergestellt", file=sys.stderr, flush=True)
     revive_session()
     if restored:
@@ -991,11 +1018,12 @@ def job(command, received=None):
         return screenshot(job_id, params)
     if action == "launch" and params["app"] not in LINK.apps:
         return outcome(job_id, False, "Programm nicht verfügbar", "not-available", False)
+    previous = hold_pending(action, params)
     answer = LINK.request({"op": SESSION_OPS[action], "id": job_id, **params}, JOB_TIMEOUT)
-    if answer is None:
+    result = None if answer is None else job_answer(job_id, answer)
+    hold(action, result, previous)
+    if result is None:
         return outcome(job_id, False, "Sitzungs-Agent antwortet nicht", "failed")  # ausgeführt: unbekannt
-    result = job_answer(job_id, answer)
-    hold(action, params, result)
     if action == "message" and params["confirm"] and result["ok"] and result.get("running"):
         WAITING[job_id] = time.monotonic()
     return result

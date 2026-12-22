@@ -71,7 +71,7 @@ class AgentCase(unittest.TestCase):
 
 class VersionAndCapabilityTest(AgentCase):
     def test_version_and_protocol(self):
-        self.assertEqual((agent.VERSION, agent.PROTOCOL), ('0.9.7', 1))
+        self.assertEqual((agent.VERSION, agent.PROTOCOL), ('0.9.8', 1))
 
     def test_the_agent_needs_no_veyon(self):
         self.assertNotIn('veyon', (ROOT / 'client/schullinux-agent').read_text().lower())
@@ -416,6 +416,26 @@ class HeldLockTest(AgentCase):
         agent.restore_held()
         self.assertEqual(link.requests, [])
         self.assertIn('screen-lock', agent.HELD)
+
+    def test_a_lock_is_held_before_the_session_agent_answers(self):
+        """C17-029: Abbruch zwischen Zustellung und Antwort; nach dem Neustart wird die Sperre gehalten, ohne „unterbrochen“."""
+        link = self.locked()
+        agent.HELD.clear()
+        answer = link.request
+
+        def crash(*args, **kwargs):
+            raise SystemExit('Abbruch')
+        link.request = crash
+        with self.assertRaises(SystemExit):
+            self.run_job('screen-lock', {'seconds': 600, 'text': 'x'}, job='c' * 32)
+        link.request, link.requests[:] = answer, []
+        agent.HELD.clear()
+        agent.load_held()
+        self.assertIn('screen-lock', agent.HELD)
+        agent.restore_held()
+        self.assertEqual(link.requests[0][0]['op'], 'lock')
+        self.assertFalse(agent.interrupted())
+        self.assertNotIn('pending', agent.HELD['screen-lock'])
 
     def test_unlock_ends_the_hold_even_if_the_session_agent_cannot_answer(self):
         self.locked()
