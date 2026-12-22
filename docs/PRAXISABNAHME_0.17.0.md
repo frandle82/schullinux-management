@@ -931,9 +931,9 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-026 | P2 | Abgaben der vorigen Prüfung landen ohne Neustart im Archiv der nächsten | behoben (`9245dc3`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
 | C17-027 | P3 | Verteilte Dateien mit Kennung im Namen, ohne Umlaute, Doppel bei erneuter Verteilung | offen |
 | C17-028 | P3 | Prüfungskarte meldet im Agentenbetrieb erreichte Geräte als „nicht erreicht“ | behoben (`842f36b`), auf dem Testserver praktisch nachgewiesen |
-| C17-029 | P3 | Nach Agentenabbruch während einer Sperre wird sie nicht festgehalten | offen |
+| C17-029 | P3 | Nach Agentenabbruch während einer Sperre wird sie nicht festgehalten | Korrektur vorbereitet, noch nicht committet (Agentenpaket fehlt) |
 | C17-030 | P3 | Voller Datenträger beim Update meldet `failed` mit Systemmeldung | offen |
-| C17-031 | P3 | Server-Widerruf hängt am Verbleib des widerrufenden Pakets | offen |
+| C17-031 | P3 | Server-Widerruf hängt am Verbleib des widerrufenden Pakets | behoben im Code (`c1b9d6a`), nicht praktisch nachgeprüft |
 | C17-032 | P1 | Sammelarchive nach Stromausfall leer, gelten weiter als gesichert | behoben (`930e899`), auf dem Testserver praktisch nachgewiesen |
 | C17-033 | P2 | Erneutes Einsammeln nach einer späteren Prüfung ordnet deren Abgaben der älteren zu (aus dem Quelltext) | behoben (`f673294`), am Testserver nachgeprüft |
 | C17-034 | P3 | Nach einem Adresswechsel zeigt der Server den Agenten rund eine Minute weiter als „verbunden“; Aufträge in dieser Zeit enden `unknown` und werden nicht wiederholt, ein Prüfungsabschluss dauert dann 3 min und wird `unvollstaendig` | behoben (PING-Prüfung vor Zustellung, 5 s Stille) und auf Gerät 3 verifiziert |
@@ -1147,3 +1147,11 @@ Nachprüfung gegen den Entwicklungszweig `fix/c17-007-delivered-at` (`22d268e`) 
 | C17-046, C17-047 | offen | siehe Tabelle | – |
 
 **Einordnung.** Aus Sicherheitssicht sind C17-029 und C17-031 die wichtigsten (beide setzen einen Absturz im Sekundenfenster beziehungsweise das Entfernen eines Pakets voraus); die Bedienbarkeit betrifft C17-016, C17-018 und C17-023. Keiner der Befunde ist ein Release-Blocker. **Gesamturteil bleibt BLOCKIERT.**
+
+## Nachtrag: Korrekturen C17-029 und C17-031 (22.12.2026)
+
+**C17-031** (`c1b9d6a`): Widerrufene Schlüssel werden in der Tabelle `agent_revoked_keys` dauerhaft gespeichert. Regressionstest (ohne Korrektur rot), `scripts/test.sh` Exit 0. Nicht am Testserver nachgeprüft.
+
+**C17-029:** Der Agent hält Bildschirm- und Eingabesperre vor der Übergabe an den Sitzungs-Agenten fest und stellt sie nach einem Abbruch wieder her, ohne „unterbrochen“ zu melden. Regressionstest (ohne Korrektur rot), Agententests grün. Die Korrektur ist noch nicht committet: `scripts/test.sh` verlangt, dass das signierte Agentenpaket zu `client/` passt; dafür braucht es ein neues Testpaket (Entwicklungsschlüssel) und die Freigabe von Andreas. Nicht auf einem Testgerät nachgeprüft.
+
+**Gesamturteil bleibt BLOCKIERT.**
