@@ -17,7 +17,7 @@ class AppTest(unittest.TestCase):
   try: payload=json.loads(out)
   except (json.JSONDecodeError,UnicodeDecodeError): payload=out
   return result[0],dict(result[1]),payload
- def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.16.0')
+ def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.17.0')
  def test_dashboard_brand_has_no_hardcoded_version(self):
   html=(Path(__file__).resolve().parent.parent/'static'/'index.html').read_text(encoding='utf-8');self.assertIn('id="app-version"',html);self.assertNotRegex(html,r'Management Center \d')  # C17-038: Version kommt von /api/health
  def test_static_mime_and_csp(self):
