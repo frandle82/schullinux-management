@@ -817,6 +817,10 @@ Die Entlastung von `sweep` hat die Fehlerzahl nicht verringert (Schwankung zwisc
 
 Der Testserver läuft nach dem Test mit dem Entwicklungsstand von `app.py` und `agent_server.py` (Sicherung: `/var/backups/last2-20261221`); Lasttestgeräte, Konten, Hosts, `qamon`, `/root/qa` und `~/qalast` auf Gerät 3 sind zurückgebaut. Sechs offene Upload-Sitzungen aus abgebrochenen Testuploads bleiben bis zur 24-h-Bereinigung.
 
+## Nachtrag: C17-037, Upload-Abschnitte begrenzt (22.12.2026)
+
+Änderung im Entwicklungszweig: höchstens zwei Upload-Abschnitte schreiben gleichzeitig (`SCHULLINUX_UPLOAD_WRITERS`); weitere warten bis 8 s, dann 429. Vierter Stoßtest (8 min, Laptop-VM): Tracebacks `database is locked` 7, HTTP 500 5, wegen Datenbankfehler geschlossene Kanäle 10 (vorher 9–14, 6–11, 18–37), Sperren über 1 s gehalten 6 (vorher 15–19), alle Uploads am Ende erfolgreich, kein 429 bei Upload-Abschnitten; `PUT /api/uploads` p95 0,75 s (vorher 1,5 s), Maximum 9,3 s (vorher 20 s). `POST /api/action` weiter bis 17,9 s, zwei HTTP 500, fünf Aufträge `unknown`, keiner doppelt ausgeführt. Haltezeiten (bis 8,4 s) bestehen weiter aus dem Commit, jetzt bei Anmeldung, Audit und Heartbeat. **Bewertung:** gemildert, nicht beseitigt; ein Lauf, Streuung groß. Der Testaufbau hat deutlich schlechtere Netzwerk- und Datenträgerleistung als der Live-Betrieb; C17-037 bleibt bis zur Messung auf Zielhardware P2 (vorläufig). Testserver und Gerät 3 danach zurückgebaut (sechs offene Upload-Sitzungen aus abgebrochenen Testuploads bleiben bis zur 24-h-Bereinigung).
+
 ## Nachtrag: C17-036 behoben (21.12.2026)
 
 Korrektur im Entwicklungszweig (`fix(files): verteilte Uploads ohne Speichercode im Dateinamen`): `exec_distribute` (Dateiverteilung) und `_distribute_files` (Dateien beim Prüfungsbeginn) übergeben dem Gerät den Dateinamen ohne den 32-stelligen Speichercode. Zwei Tests (Verteilung und Prüfungsablauf) schlagen ohne die Korrektur fehl und bestehen mit ihr; der alte Prüfungstest erwartete den Namen mit Code. Vollständiger Lauf: 1310 Tests (236 übersprungen) und Browsertest erfolgreich. Bereits verteilte Dateien behalten ihren Namen.
