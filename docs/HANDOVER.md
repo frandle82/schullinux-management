@@ -25,7 +25,7 @@ Lasttest (22.12.2026, Testserver als emulierte VM auf dem Mac, 2 vCPU, Lastgener
 - **Testlauf:** `bash scripts/test.sh` Exit 0 (1302 Unittests, 236 übersprungen, Browsertest, Installations- und Profilreset-Prüfungen); Praxisnachweise je Befund in `docs/PRAXISABNAHME_0.17.0.md` (Zweig `audit/v0.17.0-practical-update`).
 
 
-C17-018/023 (22.12.2026, behoben, am Testserver verifiziert), C17-025 (behoben, am Testserver verifiziert), C17-030 (Agent 0.9.9: auf Gerät 3 nur teilweise wirksam; unter etwa 24 KiB frei weiterhin `failed` ohne Status, siehe Audit-Bericht).
+C17-018/023 (22.12.2026, behoben, am Testserver verifiziert), C17-025 (behoben, am Testserver verifiziert), C17-030 (Agent 0.9.9 nur teilweise wirksam; Rest mit Agent 0.9.12 behoben, noch nicht auf einem Gerät geprüft).
 
 C17-029 (22.12.2026, behoben mit Agent 0.9.8, Testpaket mit Entwicklungsschlüssel; auf Gerät 3 verifiziert): Sperren werden vor der Übergabe an den Sitzungs-Agenten in `held.json` festgehalten. C17-031 (22.12.2026, behoben, am Testserver verifiziert): Widerrufe stehen dauerhaft in `agent_revoked_keys`. C17-028 = C17-021 (Prüfungskarte zeigt offene Nachrichtenaufträge als „nicht erreicht“) ist im Code behoben, automatisierte Tests grün, auf dem Testserver nachgeprüft. Rollout: Server, Agentenupdate 0.9.7 und je Client der Transfer-Installer.
 
