@@ -61,6 +61,24 @@ class DebTest(unittest.TestCase):
         self.assertEqual(self.raw, agentpkg.build_deb('0.13.0'))
 
 
+class DamagedPackageTest(unittest.TestCase):
+    def test_check_reports_a_damaged_archive_without_a_traceback(self):
+        """C17-046."""
+        source = ROOT / 'agent-packages' / agentpkg.agent_version()
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / source.name
+            target.mkdir()
+            for part in source.iterdir():
+                (target / part.name).write_bytes(part.read_bytes())
+            data = bytearray((target / 'package.tar.gz').read_bytes())
+            data[200] ^= 1
+            (target / 'package.tar.gz').write_bytes(bytes(data))
+            out = io.StringIO()
+            with unittest.mock.patch('sys.stdout', out):
+                self.assertEqual(agentpkg.cmd_check(unittest.mock.Mock(out=directory, release=False)), 1)
+            self.assertIn('FEHLER ' + source.name, out.getvalue())
+
+
 class SignedPackagesTest(unittest.TestCase):
     """Die im Repository liegenden, signierten Pakete sind echt gültig und entsprechen client/."""
 

@@ -7,7 +7,7 @@
   agentpkg.py deb    [--key DATEI] [--out agent-packages] Installationspaket schullinux-client_VERSION_all.deb bauen und signieren
   agentpkg.py debcheck [--out agent-packages]           .deb prüfen: Aufbau, Signatur, Übereinstimmung mit client/
 """
-import argparse, gzip, hashlib, importlib.machinery, importlib.util, io, json, os, re, subprocess, sys, tarfile, tempfile
+import argparse, gzip, hashlib, importlib.machinery, importlib.util, io, json, os, re, subprocess, sys, tarfile, tempfile, zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -298,6 +298,9 @@ def cmd_check(args):
         except (updater.UpdateError, OSError) as error:
             problems += 1
             print(f"FEHLER {directory.name}: {error}")
+        except (tarfile.TarError, zlib.error, EOFError, ValueError, KeyError) as error:  # beschädigtes Archiv oder Manifest (C17-046)
+            problems += 1
+            print(f"FEHLER {directory.name}: Paket beschädigt ({error})")
     if not package_dirs(args.out):
         print("Kein Paket vorhanden")
         problems += 1

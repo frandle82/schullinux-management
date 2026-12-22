@@ -37,6 +37,12 @@ class BadState(UploadError):
     status, code = 409, "state"
 
 
+class ChunkBusy(BadState):
+    """429 statt 409: Nach einem Verbindungsabbruch hält der alte Abschnitt den Upload noch bis zum Lese-Timeout; der Client soll
+    später wiederholen, nicht den Upload verwerfen (C17-015)."""
+    status, code = 429, "upload_busy"
+
+
 def configure(data=None):
     global DATA
     if data is not None:
@@ -207,7 +213,7 @@ def put_chunk(c, owner_id, upload_id, offset, stream, length, now=None):
         raise UploadError("Offset ungültig")
     with _BUSY_LOCK:
         if upload_id in _BUSY:
-            raise BadState("Für diesen Upload läuft bereits ein Abschnitt")
+            raise ChunkBusy("Für diesen Upload läuft bereits ein Abschnitt; bitte in einigen Sekunden erneut versuchen.")
         _BUSY.add(upload_id)
     try:
         received = _reconcile_one(c, _row(c, upload_id), holds_busy=True)

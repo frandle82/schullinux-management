@@ -110,6 +110,15 @@ class UploadTest(unittest.TestCase):
         with self.assertRaises(uploads.BadState):
             uploads.consume(self.c, up["id"], self.dir / "x")
 
+    def test_a_second_chunk_while_one_is_running_asks_to_retry(self):
+        """C17-015: 409 wäre für den Browser endgültig und würde den Upload verwerfen."""
+        up = self.make(b"a" * 10)
+        uploads._BUSY.add(up["id"])
+        self.addCleanup(uploads._BUSY.discard, up["id"])
+        with self.assertRaises(uploads.ChunkBusy) as ctx:
+            uploads.put_chunk(self.c, ALICE, up["id"], 0, io.BytesIO(b"a" * 10), 10)
+        self.assertEqual((ctx.exception.status, ctx.exception.code), (429, "upload_busy"))
+
     def test_incomplete_cannot_finalize(self):
         up = self.make(b"a" * 10)
         with self.assertRaises(uploads.BadState):
