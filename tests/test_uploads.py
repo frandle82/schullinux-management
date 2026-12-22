@@ -77,7 +77,7 @@ class UploadTest(unittest.TestCase):
                     raise ConnectionResetError("abgebrochen")
                 self.sent = True
                 return b"z" * 30
-        with self.assertRaises(ConnectionResetError):
+        with self.assertRaises(uploads.UploadError):
             uploads.put_chunk(self.c, ALICE, up["id"], 0, Dies(), 60)
         st = uploads.status(self.c, ALICE, up["id"])
         self.assertEqual(st["received"], 0)  # nie ein halber Abschnitt als bestätigt
@@ -118,6 +118,24 @@ class UploadTest(unittest.TestCase):
         with self.assertRaises(uploads.ChunkBusy) as ctx:
             uploads.put_chunk(self.c, ALICE, up["id"], 0, io.BytesIO(b"a" * 10), 10)
         self.assertEqual((ctx.exception.status, ctx.exception.code), (429, "upload_busy"))
+
+    def test_a_silent_or_broken_client_is_an_incomplete_chunk(self):
+        """Lese-Timeout und Verbindungsabbruch sind keine Serverfehler; der bestätigte Stand bleibt."""
+        up = self.make(b"a" * 10)
+        for error in (TimeoutError("timed out"), ConnectionResetError()):
+            class Stream:
+                sent = False
+
+                def read(self, n, error=error):
+                    if Stream.sent:
+                        raise error
+                    Stream.sent = True
+                    return b"aaaa"
+            with self.assertRaises(uploads.UploadError) as ctx:
+                uploads.put_chunk(self.c, ALICE, up["id"], 0, Stream(), 10)
+            self.assertEqual(ctx.exception.status, 400)
+            self.assertEqual(uploads.status(self.c, ALICE, up["id"])["received"], 0)
+        uploads.put_chunk(self.c, ALICE, up["id"], 0, io.BytesIO(b"a" * 10), 10)  # Sperre ist frei
 
     def test_incomplete_cannot_finalize(self):
         up = self.make(b"a" * 10)

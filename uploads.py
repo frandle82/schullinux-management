@@ -226,7 +226,10 @@ def put_chunk(c, owner_id, upload_id, offset, stream, length, now=None):
             done = 0
             try:
                 while done < length:
-                    piece = stream.read(min(READ_BLOCK, length - done))
+                    try:
+                        piece = stream.read(min(READ_BLOCK, length - done))
+                    except (TimeoutError, ConnectionError):  # Client verstummt oder weg: kein Serverfehler (nur das Lesen, nie das Schreiben)
+                        piece = b""
                     if not piece:
                         raise UploadError("Unvollständiger Abschnitt")
                     view = memoryview(piece)
