@@ -1025,4 +1025,20 @@ Aufbau: Gerät 3 neu gestartet (Dateisystem wieder `rw`, C17-041 nicht erneut au
 | Inhalt des Archivs | beide Dateien vorhanden, SHA-256 identisch mit den Quelldateien (`3ae8aae0f783…`, `190ab3d4c611…`) |
 | Entsperren nach dem Test | `success` in 0,7 s |
 
-Damit ist C17-035 praktisch bestätigt: Bei geänderter Adresse scheitert das Einsammeln sichtbar und ohne Datenverlust, die Abgaben bleiben auf dem Gerät und lassen sich nach Rückkehr der Adresse vollständig nachholen. Die dokumentierte Voraussetzung (feste Adresse oder Name) bleibt nötig. Offen: Oberflächenhinweis, Adresswechsel mitten in einer laufenden SFTP-Übertragung (der Wechsel wurde vor dem Abschluss ausgelöst, ein Abbruch mitten im Datenstrom blieb mit DHCP/NetworkManager nicht herstellbar; unter dem Fall „Verbindung getrennt“ landet er bei `fehler`). Aufräumen: QA-Administrator entfernt, Testdateien gelöscht (`~/Abgabe` leer), Adresse zurück auf 10.1.1.100, Server ohne Traceback.
+Damit ist C17-035 praktisch bestätigt: Bei geänderter Adresse scheitert das Einsammeln sichtbar und ohne Datenverlust, die Abgaben bleiben auf dem Gerät und lassen sich nach Rückkehr der Adresse vollständig nachholen. Die dokumentierte Voraussetzung (feste Adresse oder Name) bleibt nötig. Offen: Oberflächenhinweis (der Wechsel mitten in der Übertragung ist im folgenden Nachtrag geprüft). Aufräumen: QA-Administrator entfernt, Testdateien gelöscht (`~/Abgabe` leer), Adresse zurück auf 10.1.1.100, Server ohne Traceback.
+
+### Nachtrag 22.12.2026: Adresswechsel mitten in der SFTP-Übertragung (Gerät 3): bestanden
+
+Aufbau: Prüfung gestartet, danach 4 × 80 MiB Zufallsdaten in `~/Abgabe`. Ein Wächter auf dem Gerät erkannte die erste SFTP-Verbindung des Servers und setzte 3 s später die Adresse dauerhaft auf 10.1.1.231 (`nmcli device modify … ipv4.method manual`); Rücknahme nach 300 s mit `nmcli device reapply`. Ein erster Lauf war ungültig (Dateien vor dem Prüfungsstart angelegt, der Start räumte sie weg, das Einsammeln hatte nichts zu übertragen) und wurde wiederholt.
+
+| Schritt | Ergebnis |
+|---|---|
+| Wechsel | 3 s nach Erkennung der SFTP-Verbindung, 10.1.1.100 danach nicht erreichbar |
+| Abschluss beenden | nach 66 s `502`: „Von keinem Gerät konnten Abgaben eingesammelt werden. Es wurde kein Archiv angelegt.“ |
+| Abschlussübersicht | `failed`, Gerät 3 `fehler`: „qg-1.bin: Zeitüberschreitung; qg-2 bis qg-4: nicht mehr abgerufen; alle vier: fehlt“ |
+| Reste auf dem Server | kein Teilarchiv, keine `.part`-/`.tmp`-Dateien |
+| Quelle auf Gerät 3 | unverändert, Abgaben nicht verloren |
+| Erneutes Einsammeln nach Rückkehr der Adresse | nach 94 s `done`, Gerät 3 `ok`, Versuch 2 |
+| Archiv | vier Dateien, SHA-256 identisch mit den Quelldateien (`ecce1fdb9b98…`, `f5000481228a…`, `6c87c77ce248…`, `e98669fbc513…`) |
+
+Ergebnis: Ein Adresswechsel mitten in der Übertragung führt nicht zu einem falschen „ok“, nicht zu einem Teilarchiv und nicht zu Datenverlust; die Wartezeit bis zum Fehler beträgt 66 s. Die Wiederholung ist vollständig. C17-035 bleibt als dokumentierte Voraussetzung (feste Adresse oder Name) bestehen. Aufräumen: QA-Administrator entfernt, Entsperren `success`, Testdateien gelöscht, Adresse zurück auf 10.1.1.100, Server ohne Traceback.
