@@ -927,12 +927,12 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-022 | P2 | Ausgeblendetes Sperrfenster bleibt weg, Server meldet weiter gesperrt | behoben (Agent 0.9.4), nach Rollout auf Gerät 3 und 4 praktisch nachgewiesen |
 | C17-023 | P3 | Geräteverwaltung zeigt beim Zertifikat den Fehler eines früheren, verworfenen Erneuerungsantrags weiter an | behoben (`20ae5a0`), am Testserver praktisch nachgewiesen |
 | C17-024 | P1 | Nach Client-Neustart (Profilreset) gilt eine leere Abgabe als vollständig | behoben (`b092f9e`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
-| C17-025 | P3 | Gerätezustand des Abschlusses nach Serverneustart bleibt `fetched` | offen |
+| C17-025 | P3 | Gerätezustand des Abschlusses nach Serverneustart bleibt `fetched` | behoben im Code (`cb8ce1f`), nicht am Testserver nachgeprüft |
 | C17-026 | P2 | Abgaben der vorigen Prüfung landen ohne Neustart im Archiv der nächsten | behoben (`9245dc3`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
 | C17-027 | P3 | Verteilte Dateien mit Kennung im Namen, ohne Umlaute, Doppel bei erneuter Verteilung | offen |
 | C17-028 | P3 | Prüfungskarte meldet im Agentenbetrieb erreichte Geräte als „nicht erreicht“ | behoben (`842f36b`), auf dem Testserver praktisch nachgewiesen |
 | C17-029 | P3 | Nach Agentenabbruch während einer Sperre wird sie nicht festgehalten | behoben (`f2bff8d`, Agent 0.9.8), auf Gerät 3 praktisch nachgewiesen |
-| C17-030 | P3 | Voller Datenträger beim Update meldet `failed` mit Systemmeldung | offen |
+| C17-030 | P3 | Voller Datenträger beim Update meldet `failed` mit Systemmeldung | Korrektur vorbereitet, noch nicht committet (Agentenpaket fehlt) |
 | C17-031 | P3 | Server-Widerruf hängt am Verbleib des widerrufenden Pakets | behoben (`c1b9d6a`), am Testserver praktisch nachgewiesen |
 | C17-032 | P1 | Sammelarchive nach Stromausfall leer, gelten weiter als gesichert | behoben (`930e899`), auf dem Testserver praktisch nachgewiesen |
 | C17-033 | P2 | Erneutes Einsammeln nach einer späteren Prüfung ordnet deren Abgaben der älteren zu (aus dem Quelltext) | behoben (`f673294`), am Testserver nachgeprüft |
