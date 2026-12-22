@@ -19,7 +19,7 @@ C17-037 Abhilfe 1 (22.12.2026): gleichzeitig schreibende Upload-Abschnitte auf 2
 
 - **Lasttest auf Zielhardware** (A9, Bedingung 3): auf der Laptop-VM nicht aussagekräftig; Wiederholung mit getrenntem Lastgenerator und realer Platte steht aus. Dort prüfen, ob C17-037 (`database is locked`, Commit-`fsync` bis 13 s unter gleichzeitigen Uploads) überhaupt auftritt; Abhilfen bei Bedarf: `SCHULLINUX_SQLITE_SYNCHRONOUS=NORMAL` (Entscheidung nötig), eigener Datenträger für die Datenbank.
 - **Nicht getestet:** Safari und Firefox, echtes WLAN-Funkverhalten, mehr als 25 Geräte, 100-MiB-Upload im schnellen Netz, Synchronisation der Prüfungsstart-Datei nach `~/Unterricht` (C17-036, nur Transferordner geprüft).
-- **P3-Befunde offen:** C17-012, 013, 015–018, 023, 025, 027, 029, 030, 031 (C17-034 im Entwicklungszweig behoben, Praxisprüfung auf dem Testserver offen; C17-035 in `docs/FILE_TRANSFER.md` dokumentiert).
+- **P3-Befunde offen:** C17-012, 013, 015–018, 023, 025, 027, 029, 030, 031 (C17-034 behoben und auf dem Testserver geprüft; C17-035 in `docs/FILE_TRANSFER.md` dokumentiert).
 - **Nicht gemergt, nicht signiert:** Korrekturen liegen nur auf Entwicklungszweigen; Agentenpakete sind nicht mit dem Release-Schlüssel signiert; kein Release vorbereitet.
 - **Testlauf:** `bash scripts/test.sh` Exit 0 (1302 Unittests, 236 übersprungen, Browsertest, Installations- und Profilreset-Prüfungen); Praxisnachweise je Befund in `docs/PRAXISABNAHME_0.17.0.md` (Zweig `audit/v0.17.0-practical-update`).
 

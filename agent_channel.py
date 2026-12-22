@@ -20,7 +20,7 @@ import agent_server as core
 LOG = logging.getLogger("schullinux.agent")
 PATH = "/v2/channel"
 GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-PROBE_AFTER = 40  # Sekunden Stille, ab denen der Server vor einer Zustellung erst prüft, ob der Client noch antwortet (C17-034)
+PROBE_AFTER = 5  # Sekunden Stille, ab denen der Server vor einer Zustellung erst prüft, ob der Client noch antwortet (C17-034)
 PROBE_WAIT = 3  # so lange darf die Antwort auf die Prüfung dauern
 IDLE = 90  # Sekunden ohne Nachricht des Clients, dann trennt der Server (der Agent meldet sich spätestens alle 30 s)
 MAX_FRAME = core.MAX_BODY
