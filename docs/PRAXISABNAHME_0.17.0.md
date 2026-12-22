@@ -929,7 +929,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-024 | P1 | Nach Client-Neustart (Profilreset) gilt eine leere Abgabe als vollständig | behoben (`b092f9e`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
 | C17-025 | P3 | Gerätezustand des Abschlusses nach Serverneustart bleibt `fetched` | behoben (`cb8ce1f`), am Testserver praktisch nachgewiesen |
 | C17-026 | P2 | Abgaben der vorigen Prüfung landen ohne Neustart im Archiv der nächsten | behoben (`9245dc3`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
-| C17-027 | P3 | Verteilte Dateien mit Kennung im Namen, ohne Umlaute, Doppel bei erneuter Verteilung | behoben im Code, nicht am Testserver nachgeprüft |
+| C17-027 | P3 | Verteilte Dateien mit Kennung im Namen, ohne Umlaute, Doppel bei erneuter Verteilung | behoben, auf Testserver und Gerät 3 nachgeprüft |
 | C17-028 | P3 | Prüfungskarte meldet im Agentenbetrieb erreichte Geräte als „nicht erreicht“ | behoben (`842f36b`), auf dem Testserver praktisch nachgewiesen |
 | C17-029 | P3 | Nach Agentenabbruch während einer Sperre wird sie nicht festgehalten | behoben (`f2bff8d`, Agent 0.9.8), auf Gerät 3 praktisch nachgewiesen |
 | C17-030 | P3 | Voller Datenträger beim Update meldet `failed` mit Systemmeldung | behoben (`336dfea`, Agent 0.9.12), auf Gerät 3 praktisch nachgewiesen |
@@ -945,6 +945,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-045 | P1 (nur für ein Release) | Alle Agentenpakete 0.7.0 bis 0.9.7 und beide Installationspakete (0.14.2, 0.16.0) sind ausschließlich mit dem Entwicklungsschlüssel `5ea374e86d65911c` signiert; `deployment/release-keys.txt` ist leer, `deployment/trust/` enthält nur den Entwicklungsschlüssel. `check --release` und `debcheck --release` schlagen fehl (0.9.7, 0.16.0 und Vertrauensanker) | Erwartetes Verhalten der Sperre, aber Release-Blocker: Freigabe durch Andreas, Release-Schlüssel erzeugen und aufbewahren, Übergang gemäß `docs/UPDATE_SECURITY.md`, Pakete neu bauen |
 | C17-046 | P3 | `agentpkg.py check` bricht bei beschädigtem `package.tar.gz` mit Traceback (`tarfile.ReadError`) statt mit einer Fehlermeldung ab (Exit 1, Paket wird abgelehnt) | behoben im Code |
 | C17-047 | P3 | Nach dem Übergang meldet `check --release` für jedes noch im Ordner liegende, mit dem Entwicklungsschlüssel signierte ältere Paket (hier 0.9.8) "Signatur stimmt mit keinem vertrauenswürdigen Schlüssel überein" und endet mit Exit 1; nur ein Ordner mit dem Release-Paket besteht (Exit 0) | behoben im Code (Hinweis und `docs/RELEASING.md`) |
+| C17-048 | P3 | Abgebrochene SFTP-Übertragungen lassen `.part-*`-Dateien in der Ablage des Geräts liegen (Gerät 3: 5 Dateien, zusammen rund 35 MB, aus den Abbruchtests); weder Server noch Abgleich räumen sie auf | offen |
 | C17-036 | P2 | Über Hochladen verteilte Dateien heißen auf dem Gerät `<32 Zeichen>-Name` (Schülerordner `~/Unterricht`); gleiches Verhalten auf `main`, Bibliotheksverteilung nicht betroffen | behoben und am Testserver nachgeprüft (siehe Nachtrag) |
 | C17-037 | P2 (vorläufig) | Unter Last (25 Geräte, 3 Lehrkräfte) `database is locked`: HTTP 500 bei Aktionen und Auftragsabfragen, Agentenkanäle werden getrennt, Aufträge `unknown`; in beiden Läufen auf der Laptop-VM reproduziert, Ursache offen | Ursache eingegrenzt (Commit-`fsync` unter gleichzeitigen Uploads, siehe Nachtrag), nicht behoben; Zielhardware offen |
 | C17-038 | P3 | Das Dashboard zeigt in der Seitenleiste fest „Management Center 0.15.0“ (`static/index.html`), unabhängig von der Serverversion | offen |
@@ -1233,9 +1234,11 @@ Ein einzelner Vorlauf mit 1-MiB-Abschnitt lieferte statt 409 ein 502 von Nginx: 
 
 ## Nachtrag: C17-027 und C17-047 behoben (22.12.2026)
 
-**C17-027.** Die vorangestellte Kennung war seit C17-036 entfernt. Jetzt bleiben auch Umlaute, Klammern, `+` und `,` erhalten: eine gemeinsame Namensregel (`uploads.valid_name`, dieselben Zeichen wie bei Abgaben, höchstens 120 Zeichen und 220 Bytes) gilt für Upload, Verteilung und Aufbewahrung. Namen aus der Bibliothek werden vor dem Senden bereinigt (vorher scheiterte die Verteilung bei Umlauten an `safe_filename`, aus dem Code abgeleitet). Zum „Doppel bei erneuter Verteilung“: ohne Kennung greift die Regel des Client-Abgleichs (gleicher Name, „neu von Lehrkraft“ bei bearbeiteter Datei); auf einem Gerät nicht nachgeprüft.
+**C17-027.** Die vorangestellte Kennung war seit C17-036 entfernt. Jetzt bleiben auch Umlaute, Klammern, `+` und `,` erhalten: eine gemeinsame Namensregel (`uploads.valid_name`, dieselben Zeichen wie bei Abgaben, höchstens 120 Zeichen und 220 Bytes) gilt für Upload, Verteilung und Aufbewahrung. Namen aus der Bibliothek werden vor dem Senden bereinigt (vorher scheiterte die Verteilung bei Umlauten an `safe_filename`, aus dem Code abgeleitet). Zum „Doppel bei erneuter Verteilung“ siehe den Praxistest unten.
 
 **C17-047.** `check --release` nennt bei nicht mehr prüfbaren Altpaketen den Ausweg; `docs/RELEASING.md` verlangt das Entfernen vor Phase 1. Die Prüfung selbst bleibt streng.
 
-`scripts/test.sh` Exit 0 (1316 Tests). Nicht am Testserver nachgeprüft.
+`scripts/test.sh` Exit 0 (1316 Tests).
+
+**Praxistest (Testserver mit `app.py`/`uploads.py` aus `715cca7`, Gerät 3, Agent 0.9.12).** Verteilt wurden „QA Übung für Käfer (Teil 1)+2, Lösung.txt“ (Upload) und „QA Prüfblatt Größe.txt“ (Bibliothek). Beide Aufträge: `ok`, `size+sha256`; beide Namen kamen unverändert in `~/Unterricht` und `~/Arbeitsdateien` an. Nach Bearbeitung der Arbeitskopie und erneuter Verteilung unter gleichem Namen: `~/Unterricht` trägt die neue Fassung, die bearbeitete Arbeitskopie bleibt erhalten, kein Doppel. Kein Traceback im Dienst. Testdateien, Bibliothekseintrag und Testkonto entfernt. Sicherung am Server: `/var/backups/c27-20261222`.
 
