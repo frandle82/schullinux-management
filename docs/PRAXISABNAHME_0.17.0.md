@@ -919,7 +919,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-014 | P3 | Update startet den laufenden Session-Agenten nicht neu | **behoben**, Commit `d220978`, Agent 0.9.2; Praxis (Update, Sperre, Wiederherstellung) bestanden; erste Sitzung nach 0.9.2 braucht noch eine Anmeldung |
 | C17-015 | P3 | Upload-Sitzung nach Verbindungsabbruch kurz gesperrt (bis 61 s) | offen |
 | C17-016 | P3 | Navigation auf 390 px kaum bedienbar, Titel/Dateifeld überlappen | offen |
-| C17-017 | P3 | Inline-Style von der CSP blockiert | offen |
+| C17-017 | P3 | Inline-Style von der CSP blockiert | behoben (siehe C17-042, `9dceb91`) |
 | C17-018 | P3 | `/favicon.ico` liefert 404 | offen |
 | C17-019 | P2 | Beenden des Sitzungsagenten hebt die Bildschirmsperre auf | behoben: Sperre wird wiederhergestellt, Sitzungsagent neu gestartet und die Lehrkraft gewarnt (Agent 0.9.6), praktisch nachgewiesen |
 | C17-020 | P2 | Nachgeholtes automatisches Ende ohne Nachricht und Sperre (Agenten noch nicht verbunden) | behoben, praktisch nachgewiesen |
@@ -1125,3 +1125,25 @@ Beobachtung beim Test: Scheitert das Beenden auf **allen** Geräten (502), bleib
 **Bewertung.** Der Ablauf aus `docs/UPDATE_SECURITY.md` funktioniert technisch von Ende zu Ende, auch der dauerhafte Widerruf und der Schutz vor Rückstufung auf Dev-signierte Pakete. Offene Beobachtung: C17-047 (Prozesshinweis). Nicht geprüft: echter Release-Schlüssel, Aufbewahrung und Signaturstation, Übergang auf einem realen Testgerät (Gerät 3 und 4 würden den Entwicklungsschlüssel verlieren), Serverseitiges Abweisen widerrufener Schlüssel bei der Verteilung.
 
 **C17-045 bleibt offen**, bis Andreas einen echten Release-Schlüssel freigibt. **Gesamturteil bleibt BLOCKIERT.**
+
+## Nachtrag: Stand der übrigen P3-Befunde (22.12.2026)
+
+Nachprüfung gegen den Entwicklungszweig `fix/c17-007-delivered-at` (`22d268e`) im Quelltext, bei C17-018 zusätzlich am Testserver. Es wurde nichts geändert. Kein P3-Befund hat auf diesem Zweig bisher eine Korrektur oder einen Changelog-Eintrag.
+
+| Befund | Stand | Beleg | Vorschlag |
+| --- | --- | --- | --- |
+| C17-012 Rückstufung einstufig | offen | `make_backup` legt je Update eine Sicherung an, `restore` verbraucht sie (`no-backup`) | Als Eigenschaft dokumentieren oder zwei Sicherungen halten |
+| C17-013 Fähigkeiten bis 1 h gesperrt nach Serverwechsel | offen | Sperre/Wiederholung des Agenten bei fehlerhafter Antwort 3600 s (`retry_at`) | Sperre nach erster erfolgreicher Meldung aufheben |
+| C17-015 Upload 409 `state` nach Abbruch | offen | `uploads.py:210` | Antwort mit `retry_after`, Client-Hinweis; Sperre nach Verbindungsabbruch lösen |
+| C17-016 Navigation 390 px | offen (nicht neu gemessen) | `style.css` unverändert: Navigation bleibt waagerechter Streifen ohne Menüknopf | Menüknopf oder zweizeilige Navigation (nur mit REA) |
+| C17-017 Inline-Stil | **behoben** | C17-042, Test in `test_app.py` | – |
+| C17-018 `/favicon.ico` | offen, am Testserver bestätigt | HTTP 404 `application/json`, kein `<link rel=icon>` | Favicon ausliefern oder `<link rel="icon" href="data:,">` |
+| C17-023 alter Erneuerungsfehler | offen | `certlife.py`: Fehler wird nur nach `remaining_ok` gefiltert, nicht nach Alter gegenüber dem aktiven Zertifikat | Fehler nur zeigen, wenn jünger als das aktive Zertifikat |
+| C17-025 Zustand `fetched` nach Serverneustart | offen | `storage.reconcile` setzt Abschluss auf `unknown`, Geräte-Items nicht (`transfer_job_items` nur für `transfer_jobs`) | Geräte-Zeilen der Abschlüsse im selben Schritt auf `unknown` setzen |
+| C17-027 Dateinamen bei Verteilung | offen | Kennung vor dem Namen, Umlaute werden `_` (Quelltext der Verteilung unverändert) | Namen mit Umlauten erhalten, Kennung entfernen oder Doppel kennzeichnen |
+| C17-029 Sperre nach Agentenabbruch | offen | `held.json` wird erst nach der Antwort geschrieben (`save_held`) | Sperre vor der Zustellung vormerken |
+| C17-030 voller Datenträger | offen | nur `UpdateError("space")` bei Vorprüfung; `OSError` Errno 28 fällt in `failed` mit Systemtext (`schullinux-updater` Zeilen 584-644) | `OSError` ENOSPC auf Code `space` abbilden |
+| C17-031 Server-Widerruf | offen | `agent_update.scan` leitet Widerruf nur aus aktuell vorhandenen Paketen ab, keine dauerhafte Liste | Widerruf in der Datenbank festhalten |
+| C17-046, C17-047 | offen | siehe Tabelle | – |
+
+**Einordnung.** Aus Sicherheitssicht sind C17-029 und C17-031 die wichtigsten (beide setzen einen Absturz im Sekundenfenster beziehungsweise das Entfernen eines Pakets voraus); die Bedienbarkeit betrifft C17-016, C17-018 und C17-023. Keiner der Befunde ist ein Release-Blocker. **Gesamturteil bleibt BLOCKIERT.**
