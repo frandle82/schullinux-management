@@ -24,8 +24,8 @@ Maßgeblich ist die „Gesamtbewertung“ in `docs/PRAXISABNAHME_0.17.0.md`.
 - **Release (C17-045, P1):** noch nichts mit dem Release-Schlüssel signiert, Entwicklungsschlüssel nicht widerrufen; kein Release vorbereitet.
 - **Zielhardware:** Lasttest mit getrenntem Lastgenerator und realer Platte; dabei C17-037 (`database is locked`, P2) und C17-003 prüfen. Abhilfen bei Bedarf: `SCHULLINUX_SQLITE_SYNCHRONOUS=NORMAL` (Entscheidung nötig), eigener Datenträger für die Datenbank.
 - **Nicht getestet:** Safari und Firefox, Upload über das Dashboard, echter WLAN-Funkwechsel, Stromverlust am Client, mehr als 25 Geräte, Synchronisation der Prüfungsstart-Datei nach `~/Unterricht`.
-- **Rollout:** Gerät 4 auf Stand `main`; Gerät 3 nicht erneut abgeglichen.
-- **P3-Befunde offen:** C17-012, 013, 016, 050, 051, Zeitlimit der Oberfläche (006) und Kleinbefunde.
+- **Rollout:** Geräte 3 und 4 auf Stand `main` (Einrichtungspaket: Gerät 3 0.17.0, Gerät 4 0.14.0).
+- **P3-Befunde offen:** C17-012, 013, 016, 050, 051, 052, Zeitlimit der Oberfläche (006) und Kleinbefunde.
 - **Testlauf:** `bash scripts/test.sh` Exit 0 (1325 Tests, Stand `aab501b`).
 
 

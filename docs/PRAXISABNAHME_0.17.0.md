@@ -928,9 +928,9 @@ Geprüft wurde über mehrere Stände; die Korrekturen sind in `main`. Testumgebu
 | C17-021 | P3 | Falsche Warnung „Beim Start nicht erreicht“ | behoben (`842f36b`), auf dem Testserver nachgewiesen (= C17-028) |
 | C17-022 | P2 | Ausgeblendetes Sperrfenster bleibt weg, Server meldet weiter gesperrt | behoben (Agent 0.9.4), nach Rollout auf Gerät 3 und 4 praktisch nachgewiesen |
 | C17-023 | P3 | Geräteverwaltung zeigt beim Zertifikat den Fehler eines früheren, verworfenen Erneuerungsantrags weiter an | behoben (`20ae5a0`), am Testserver praktisch nachgewiesen |
-| C17-024 | P1 | Nach Client-Neustart (Profilreset) gilt eine leere Abgabe als vollständig | behoben (`b092f9e`), auf Gerät 3 praktisch nachgewiesen; Gerät 4 seit 23.12.2026 auf Stand `main`; Rollout auf weitere Geräte offen |
+| C17-024 | P1 | Nach Client-Neustart (Profilreset) gilt eine leere Abgabe als vollständig | behoben (`b092f9e`), auf Gerät 3 praktisch nachgewiesen; seit 23.12.2026 auf beiden Testgeräten auf Stand `main` |
 | C17-025 | P3 | Gerätezustand des Abschlusses nach Serverneustart bleibt `fetched` | behoben (`cb8ce1f`), am Testserver praktisch nachgewiesen |
-| C17-026 | P2 | Abgaben der vorigen Prüfung landen ohne Neustart im Archiv der nächsten | behoben (`9245dc3`), auf Gerät 3 praktisch nachgewiesen; Gerät 4 seit 23.12.2026 auf Stand `main`; Rollout auf weitere Geräte offen |
+| C17-026 | P2 | Abgaben der vorigen Prüfung landen ohne Neustart im Archiv der nächsten | behoben (`9245dc3`), auf Gerät 3 praktisch nachgewiesen; seit 23.12.2026 auf beiden Testgeräten auf Stand `main` |
 | C17-027 | P3 | Verteilte Dateien mit Kennung im Namen, ohne Umlaute, Doppel bei erneuter Verteilung | behoben, auf Testserver und Gerät 3 nachgeprüft |
 | C17-028 | P3 | Prüfungskarte meldet im Agentenbetrieb erreichte Geräte als „nicht erreicht“ | behoben (`842f36b`), auf dem Testserver praktisch nachgewiesen |
 | C17-029 | P3 | Nach Agentenabbruch während einer Sperre wird sie nicht festgehalten | behoben (`f2bff8d`, Agent 0.9.8), auf Gerät 3 praktisch nachgewiesen |
@@ -956,6 +956,7 @@ Geprüft wurde über mehrere Stände; die Korrekturen sind in `main`. Testumgebu
 | C17-049 | P1 | Größenprüfung vor dem Abruf verwirft jede Datei (`sftp` zeigt `?` als Linkanzahl) | behoben (`aab501b`), am Testserver nachgeprüft |
 | C17-050 | P3 | Abschnitt mit falschem Offset bekommt teilweise 502 von Nginx statt 409 | **offen**; laut Quelltext fängt der Browser das ab, kein Datenverlust |
 | C17-051 | P3 | Abgelaufene Teildatei wird erst als verwaist gelöscht (nur bei Frist unter 24 h spürbar) | **offen** |
+| C17-052 | P3 | Root-Helfer endet mit `BrokenPipeError`, wenn der Aufrufer die Verbindung schon geschlossen hat; die Instanz bleibt als fehlgeschlagene Unit stehen | **offen** |
 | – | P3 | Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen, seit dem Erstbefund nicht erneut geprüft |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
@@ -963,14 +964,14 @@ Geprüft wurde über mehrere Stände; die Korrekturen sind in `main`. Testumgebu
 | Nr. | Bedingung | Stand 23.12.2026 |
 | --- | --- | --- |
 | 1 | Korrekturen in `main`; Server und Agent mit dem Release-Schlüssel gebaut und signiert (`check --release`, `debcheck --release` fehlerfrei) | Korrekturen in `main`; Signatur **offen** (C17-045) |
-| 2 | Prüfungsabschluss geprüft, C17-026 auf allen Geräten ausgerollt, C17-033 behoben | C17-033 erfüllt; Rollout **offen** (Gerät 4 auf Stand `main`, Gerät 3 nicht erneut abgeglichen) |
+| 2 | Prüfungsabschluss geprüft, C17-026 auf allen Geräten ausgerollt, C17-033 behoben | erfüllt für die beiden Testgeräte (Geräte 3 und 4 auf Stand `main`) |
 | 3 | C17-003 am echten Server bestätigt und Lasttest mit 25 Geräten bestanden | C17-003 erfüllt (Testserver); Lasttest auf Zielhardware **offen** |
 | 4 | Safari (Mac, iPad) und Firefox geprüft; C17-016 für Tablets bewertet | **offen** |
 | 5 | Upload von 100 MiB in 8-MiB-Teilen im schnellen Netz | erfüllt an der Schnittstelle (23.12.); Zeitlimit der Oberfläche nicht geprüft |
 
-**Auflagen nach der Freigabe (P3, nicht blockierend):** C17-012, C17-013, C17-016, C17-050, C17-051, Zeitlimit der Oberfläche (C17-006) und die Kleinbefunde.
+**Auflagen nach der Freigabe (P3, nicht blockierend):** C17-012, C17-013, C17-016, C17-050, C17-051, C17-052, Zeitlimit der Oberfläche (C17-006) und die Kleinbefunde.
 
-**Nächste Schritte:** Lasttest und C17-037 auf Zielhardware; Safari und Firefox; Rollout auf alle Geräte nachweisen; zuletzt mit dem Release-Schlüssel signieren. Oberflächenarbeit (C17-016) nur mit REA. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
+**Nächste Schritte:** Lasttest und C17-037 auf Zielhardware; Safari und Firefox; beim Ausrollen auf weitere Geräte den Stand je Gerät prüfen; zuletzt mit dem Release-Schlüssel signieren. Oberflächenarbeit (C17-016) nur mit REA. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
 
 ### Nachtrag 22.12.2026: C17-034 behoben und geprüft
 
@@ -1377,3 +1378,11 @@ Testserver mit Stand `main`, Nginx HTTPS 8443, Client auf dem Mac im selben kabe
 **C17-051 (P3, offen):** `storage_tick` setzt eine abgelaufene Sitzung in `storage.reconcile` auf `expired`, bevor `uploads.cleanup` sie sieht; die Teildatei fällt dann erst unter die Regel für verwaiste Dateien (älter als 24 h) und wird als `orphan` protokolliert. Mit der Standardfrist von 24 h geschieht das im selben Lauf; nur bei kürzer eingestellter Frist bleibt die Datei länger liegen.
 
 Testkonto, Testdateien und `/root/qa` entfernt. Nicht geprüft: Dashboard im Browser (Dateiauswahl nach Browserneustart, Zeitlimit der Oberfläche), echter WLAN-Ausfall, natürlicher Ablauf nach 24 h.
+
+## Nachtrag: Gerät 3 mit `main` abgeglichen (23.12.2026)
+
+Prüfsummen auf Gerät 3 gegen `main`: Profilwerkzeug, seine Unit und LightDM-Ergänzung, Dateiabgleich, Agent, Sitzungsagent, Updater, Root-Helfer sowie die vom Installer erzeugten Units, die sshd- und die polkit-Regel sind gleich; dieselben erzeugten Dateien sind auch auf Gerät 4 gleich. Keine Neuinstallation und keine Abmeldung nötig.
+
+Abweichend war nur das Einrichtungspaket `schullinux-client` (0.13.2). Das mit dem Entwicklungsschlüssel signierte Testpaket 0.17.0 wurde installiert (`dpkg` rc 0, Prüfsumme vorher verglichen; das Paket hat keine Installationsskripte); Dienste `active`, laufende Komponenten unverändert. Gerät 4 bleibt beim Paket 0.14.0.
+
+**C17-052 (P3, offen):** Auf Gerät 3 standen zwei Instanzen `schullinux-helper@…` seit 07:42 und 07:43 (vor der Paketinstallation) auf `failed`, Exit 120. Für eine zeigt das Journal `BrokenPipeError` beim Schreiben der Antwort (`schullinux-helper`, Zeile 292). Vermutlich wurde der Aufrufer in dieser Zeit beendet (Agenten-Neustarts aus den Prüfungen); nicht nachgestellt.
