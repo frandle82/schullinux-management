@@ -957,7 +957,7 @@ Geprüft wurde über mehrere Stände; die Korrekturen sind in `main`. Testumgebu
 | C17-050 | P3 | Abschnitt mit falschem Offset bekommt teilweise 502 von Nginx statt 409 | behoben (`4aa1879`), am Testserver nachgeprüft |
 | C17-051 | P3 | Abgelaufene Teildatei wird erst als verwaist gelöscht (nur bei Frist unter 24 h spürbar) | behoben (`4aa1879`), am Testserver nachgeprüft |
 | C17-052 | P3 | Root-Helfer endet mit `BrokenPipeError`, wenn der Aufrufer die Verbindung schon geschlossen hat; die Instanz bleibt als fehlgeschlagene Unit stehen | behoben (`4aa1879`, Agent 0.9.15), auf Gerät 3 nachgestellt und nachgeprüft |
-| C17-053 | P2 | `scripts/update.sh` behält bei jedem Update eine Vollkopie aller Daten (auf dem Testserver je rund 3,1 GB, samt Abgaben) und löscht alte nie; unter 2 GB freiem Platz (Reserve) wird jeder Upload abgelehnt | behoben (`scripts/update.sh`), lokal getestet; auf einem Server noch nicht nachgeprüft |
+| C17-053 | P2 | `scripts/update.sh` behält bei jedem Update eine Vollkopie aller Daten (auf dem Testserver je rund 3,1 GB, samt Abgaben) und löscht alte nie; unter 2 GB freiem Platz (Reserve) wird jeder Upload abgelehnt | behoben (`scripts/update.sh`), Update-Test lokal und auf dem Testserver (Linux, temporäres Verzeichnis, 23.12.2026) bestanden; ein echtes Update mit dem neuen Skript steht aus |
 | – | P3 | Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen, seit dem Erstbefund nicht erneut geprüft |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
@@ -972,7 +972,7 @@ Geprüft wurde über mehrere Stände; die Korrekturen sind in `main`. Testumgebu
 
 **Auflagen nach der Freigabe (P3, nicht blockierend):** C17-012, C17-013, C17-016, Zeitlimit der Oberfläche (C17-006) und die Kleinbefunde.
 
-**Nächste Schritte:** Lasttest und C17-037 auf Zielhardware; C17-053 auf dem Testserver nachprüfen; in den Logs nicht belegte Browser-Schritte; beim Ausrollen auf weitere Geräte den Stand je Gerät prüfen; zuletzt mit dem Release-Schlüssel signieren. Oberflächenarbeit (C17-016) nur mit REA. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
+**Nächste Schritte:** Lasttest und C17-037 auf Zielhardware; C17-053 bei einem echten Update nachprüfen; in den Logs nicht belegte Browser-Schritte; beim Ausrollen auf weitere Geräte den Stand je Gerät prüfen; zuletzt mit dem Release-Schlüssel signieren. Oberflächenarbeit (C17-016) nur mit REA. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
 
 ### Nachtrag 22.12.2026: C17-034 behoben und geprüft
 
