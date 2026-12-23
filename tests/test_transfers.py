@@ -452,7 +452,8 @@ class HttpTest(unittest.TestCase):
         self.assertEqual((s, up['received'], up['resumed']), ('201 Created', 0, False))
         path = f"/api/uploads/{up['id']}"
         put = lambda a, b, hd=head: self.call(path, 'PUT', headers=hd, raw=data[a:b], extra={'HTTP_CONTENT_RANGE': f'bytes {a}-{b - 1}/{len(data)}'})
-        self.assertEqual(put(0, 2000)[2]['received'], 2000)
+        first_status, _, first = put(0, 2000)
+        self.assertEqual((first_status, first['received']), ('200 OK', 2000))
         s, _, bad = put(0, 1000)
         self.assertEqual((s, bad['received']), ('409 Conflict', 2000))
         self.assertEqual(put(2000, 3000, other)[0], '403 Forbidden')

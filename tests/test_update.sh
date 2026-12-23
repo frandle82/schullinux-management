@@ -75,7 +75,7 @@ grep -q 'location ~ "^/api/uploads' "$root/ng.conf" || die 'Upload-Route fehlt i
 grep -q 'proxy_request_buffering off' "$root/ng.conf" || die 'Pufferung nicht abgeschaltet'
 grep -q 'proxy_set_header X-Real-IP \$remote_addr' "$root/ng.conf" || die 'X-Real-IP fehlt'
 [[ "$(mode "$root/ng.conf")" == 640 && "$(grep -c 'client_max_body_size' "$root/ng.conf")" == 1 ]] || die "Prüfung fehlgeschlagen"
-ng_update >"$root/ng.out" 2>&1; [[ "$(grep -c 'api/uploads' "$root/ng.conf")" == 3 ]]  # zweites Update ändert nichts (Kommentar, Kopf und Muster)
+ng_update >"$root/ng.out" 2>&1; [[ "$(grep -c 'api/uploads' "$root/ng.conf")" == 1 ]] || die "zweites Update hat die Upload-Route verändert"  # zweites Update ändert nichts (ein Block, eine Zeile mit dem Muster)
 ng_conf; : >"$root/ngfail"; ng_update >"$root/ng.out" 2>&1 || { echo 'Update muss trotz Nginx-Fehler gelingen'; exit 1; }
 if grep -q 'api/uploads' "$root/ng.conf"; then die 'Upload-Route nach nginx -t-Fehler nicht zurückgespielt'; fi
 grep -q 'X-Real-IP' "$root/ng.conf" || die 'X-Real-IP fehlt nach Teilfehler'

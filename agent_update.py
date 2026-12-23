@@ -192,10 +192,22 @@ def create_run(c, username, version, kind, device_ids, *, not_before=None, pilot
         if kind == "update" and vtuple(agent["version"]) >= vtuple(version):
             skipped.append({"device_id": device, "reason": "Bereits aktuell"})
             continue
+        # Eine Wiederherstellung darf nur als Erfolg enden, wenn der Agent die
+        # Version der zuletzt erfolgreich aktualisierten Sicherung erneut meldet.
+        # Ohne diesen Server-seitigen Bezug wäre „restored“ lediglich eine
+        # Behauptung des Clients und könnte einen falschen Stand als Erfolg zeigen.
+        restore_version = ""
+        if kind == "restore":
+            previous = c.execute("SELECT from_version FROM agent_update_jobs WHERE device_id=? AND kind='update' AND state='success' "
+                                 "AND from_version<>'' ORDER BY finished_at DESC,rowid DESC LIMIT 1", (device,)).fetchone()
+            restore_version = previous["from_version"] if previous else ""
+            if not VERSION.fullmatch(restore_version):
+                skipped.append({"device_id": device, "reason": "Keine bestätigte Wiederherstellungsversion vorhanden"})
+                continue
         start = int(not_before) if not_before else now
         c.execute("INSERT INTO agent_update_jobs(id,run_id,device_id,kind,target_version,state,created_by,created_at,not_before,expires_at,updated_at,from_version) "
                   "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                  (new_id(), run, device, kind, version if kind == "update" else "", "scheduled" if start > now else "waiting",
+                  (new_id(), run, device, kind, version if kind == "update" else restore_version, "scheduled" if start > now else "waiting",
                    username, now, start, start + expires, now, agent["version"]))
         created.append(device)
     if not created:
@@ -263,7 +275,12 @@ def apply_report(c, device_id, report, reported_version, now=None):
         c.execute("UPDATE agent_update_jobs SET state='success',finished_at=?,updated_at=?,error='',error_code='' WHERE id=?", (now, now, row["id"]))
         return
     if state == "restored" and row["kind"] == "restore":
-        # Wiederherstellungsauftrag: "restored" ist hier das Ziel, kein Rückfall nach einem Fehler (C17-005).
+        # Wiederherstellungsauftrag: "restored" ist hier das Ziel, kein Rückfall nach einem Fehler (C17-005) - aber nur,
+        # wenn der Agent auch die Version der gesicherten Installation meldet.
+        if reported_version != row["target_version"]:
+            c.execute("UPDATE agent_update_jobs SET state='failed',finished_at=?,updated_at=?,error=?,error_code='version' WHERE id=?",
+                      (now, now, "Wiederhergestellte Agentversion entspricht nicht der erwarteten Sicherung", row["id"]))
+            return
         c.execute("UPDATE agent_update_jobs SET state='success',finished_at=?,updated_at=?,error='',error_code='' WHERE id=?", (now, now, row["id"]))
         return
     if state in ("failed", "restored"):

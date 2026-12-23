@@ -62,8 +62,8 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 - Gelöst in 0.15.1/0.16.0 (nicht praktisch bestätigt): Generationszähler bei doppelten offenen Abfragen, Lesewarteschlange des asynchronen Servers (getrennte Pools), fälschbare `pgrep`-Diagnose, nicht verglichene `update_keys`.
 - Offen aus der Prüfung 0.15.0 (Rest): Generationszähler bei doppelten offenen Abfragen desselben Geräts, Lesewarteschlange des asynchronen Servers hinter langen Schreibvorgängen, Entscheidung zu Nginx `X-Accel` (`www-data` kann `/var/lib/schullinux` nicht lesen). Aus 0.14.0: fälschbare `pgrep`-Diagnose, nicht verglichene `update_keys`.
 
-## Stand 0.17.0 (Entwicklungsstand, Branch `feat/v0.17.0-dateiverwaltung`, nicht veröffentlicht, `VERSION` 0.16.0)
-Alle Bereiche **implementiert** und **automatisch getestet** (`bash scripts/test.sh`, Ergebnisse in UEBERGABE_CODEX_0.17.0.md); **praktisch nicht getestet**, nicht veröffentlicht, nicht produktiv freigegeben. Simulierte Lasttests: LASTTEST_0.17.0.md (keine Hardwareabnahme).
+## Stand 0.17.0 (Abnahmekandidat, Branch `t3/finalize-0-17-0-candidate`, nicht veröffentlicht, kein Tag, `VERSION` 0.17.0)
+Alle Bereiche **implementiert** und **automatisch getestet** (`bash scripts/test.sh`, Ergebnisse in UEBERGABE_CODEX_0.17.0.md); **praktisch nicht getestet**, nicht veröffentlicht, nicht produktiv freigegeben. Simulierte Lasttests: LASTTEST_0.17.0.md (keine Hardwareabnahme). Identität, Prüfsummen und Übergabeweg des Kandidaten: UEBERGABE_CODEX_0.17.0.md. Befunde der unabhängigen Prüfung: C17-001, C17-003 und C17-004 behoben (simuliert/automatisch), **C17-002 (praktische Pflichtnachweise) offen**.
 
 | Bereich | implementiert | automatisch | praktisch | veröffentlicht |
 | --- | --- | --- | --- | --- |

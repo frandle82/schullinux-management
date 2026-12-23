@@ -205,6 +205,10 @@ class ManifestTest(Base):
   served=self.files if served is None else served
   def fake(host,commands):
    w=shlex.split(commands[0])
+   if w[:2]==['ls','-ln']:
+    name=w[2].split('/',1)[1]
+    if name not in served:raise RuntimeError(f'File "{w[2]}" not found.')
+    return f'-rw-r--r-- 1 1000 1000 {len(served[name])} 2026-12-19 00:00 {w[2]}\n'
    if w[0]=='ls':return ''.join(f'abgabe/{n}\n' for n in served)+('abgabe/.manifest.json\n' if manifest else '')
    name=w[1].split('/',1)[1]
    if name=='.manifest.json':

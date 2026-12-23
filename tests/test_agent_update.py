@@ -223,9 +223,20 @@ class RolloutTest(Case):
         self.assertEqual(self.states()[1], 'installing')
         self.beat(1, {'job': job, 'state': 'rollback', 'version': '0.7.0', 'error': 'x', 'code': 'health'})
         self.assertEqual(self.states()[1], 'rollback')
-        self.beat(1, {'job': job, 'state': 'restored', 'version': '0.6.0', 'error': 'Der neue Agent hat sich nicht gemeldet', 'code': 'health'})
+        # Ein fehlgeschlagenes Update kann auf die bestätigte Ausgangsversion
+        # zurückfallen; der Endzustand ist dann „restored“, aber ohne Fehlerfeld.
+        with app.con() as c:
+            c.execute("UPDATE agent_update_jobs SET kind='restore',target_version='0.6.0' WHERE id=?", (job,))
+        self.beat(1, {'job': job, 'state': 'restored', 'version': '0.6.0'})
         job_row = self.jobs()[0]
-        self.assertEqual((job_row['state'], job_row['error_code']), ('restored', 'health'))
+        self.assertEqual((job_row['state'], job_row['error_code'], job_row['error']), ('success', '', ''))  # C17-005
+
+    def test_rollback_of_a_failed_update_keeps_its_reason(self):
+        self.start(device_ids=[1]); self.tick(); self.beat(1)
+        job = self.jobs()[0]['id']
+        self.beat(1, {'job': job, 'state': 'restored', 'version': '0.6.0', 'error': 'Der neue Agent hat sich nicht gemeldet', 'code': 'health'})
+        row = self.jobs()[0]
+        self.assertEqual((row['state'], row['error_code']), ('restored', 'health'))
 
     def test_pilot_runs_one_device_first_and_waits_for_release(self):
         run = self.start(device_ids=[1, 2, 3, 4], pilot=True)['run']
@@ -381,14 +392,32 @@ class RolloutTest(Case):
         self.assertEqual(answer['created'], [1])
 
     def test_restore_is_a_job_and_is_delivered_as_restore(self):
+        # Die Wiederherstellung kennt die erwartete Zielversion nur nach einem
+        # vorher bestätigten Update; das entspricht auch einer vorhandenen
+        # lokalen Sicherung auf dem Client.
+        self.start(device_ids=[1])
+        self.tick()
+        job = self.jobs()[0]['id']
+        self.beat(1)
+        self.beat(1, {'job': job, 'state': 'success', 'version': '0.7.0'}, version='0.7.0')
         self.assertEqual(self.call('/api/agent-updates/restore', 'POST', {'device_ids': [1]}, self.admin)[0], '200 OK')
         self.tick()
         command = self.beat(1)[1]['commands'][0]
         self.assertEqual(command['action'], 'agent-restore')
-        # C17-005: "restored" ohne Fehlertext ist bei einem Wiederherstellungsauftrag der Erfolg, kein Fehlschlag.
-        self.beat(1, {'job': command['id'], 'state': 'restored', 'version': '0.7.2', 'error': '', 'code': ''})
-        row = self.jobs()[0]
-        self.assertEqual((row['state'], row['error'], row['error_code']), ('success', '', ''))
+        restore = next(job for job in self.jobs() if job['kind'] == 'restore')
+        self.assertEqual((restore['kind'], restore['target_version']), ('restore', '0.6.0'))
+        self.beat(1, {'job': restore['id'], 'state': 'restored', 'version': '0.6.0'}, version='0.6.0')
+        restored = next(job for job in self.jobs() if job['kind'] == 'restore')
+        self.assertEqual((restored['state'], restored['error'], restored['error_code']), ('success', '', ''))  # C17-005
+
+    def test_restore_with_an_unexpected_agent_version_is_failed(self):
+        self.start(device_ids=[1]); self.tick(); update = self.jobs()[0]['id']
+        self.beat(1); self.beat(1, {'job': update, 'state': 'success', 'version': '0.7.0'}, version='0.7.0')
+        self.call('/api/agent-updates/restore', 'POST', {'device_ids': [1]}, self.admin); self.tick()
+        restore = next(job for job in self.jobs() if job['kind'] == 'restore')
+        self.beat(1, {'job': restore['id'], 'state': 'restored', 'version': '0.5.0'}, version='0.5.0')
+        failed = next(job for job in self.jobs() if job['kind'] == 'restore')
+        self.assertEqual((failed['state'], failed['error_code']), ('failed', 'version'))
 
     def test_overview_reports_counts_and_versions_and_history_is_kept(self):
         with app.con() as c:

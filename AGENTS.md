@@ -2,6 +2,17 @@
 
 ## Verbindlicher Sitzungsstart
 Vor der ersten fachlichen Anfrage die Skill-Prüfung gemäß `docs/SKILL_PREFLIGHT.md` durchführen. REA ist für UI-Arbeit verbindlich; ohne verifizierten Original-Skill keine UI-Implementierung. Fehlende Skills und Installationsbedarf ausdrücklich melden.
+
+### Lokal verfügbare Token-sparende Skills
+- **find-skills**: Verfügbare Skills auflisten, vor der ersten Anfrage (skill lookup)
+- **caveman**: Ultra-komprimierte Kommunikation für Reduktion des Token-Konsums (≈75%)
+- **ponytail**: Kontext-Erinnerungen, um Token-Wiederverwendung zu erzwingen
+
+**Token-Einsparung durch Caveman:**  
+Bei langen Beschreibungen, Reviews, Agent-Auslastungsberichten, Checklisten und Zusammenfassungen caveman aktivieren. Trigger: "/caveman", "/caveman-stats", "weniger Tokens", "komprimiere", "token sparen".  
+Caveman-intensitäten (caveman-help): lite (leicht), full (Standart, ≈75% weniger), ultra/wenyan (maximal).
+
+**Ponytail:** Kontext für Subagenten und Folgeaufgaben speichern. Bei wiederholten Themen ponytail aktivieren, um Token-Wiederholung zu vermeiden.
 Gilt für Claude Code, Codex, Gemini/Antigravity und Menschen. Kommunikation mit Andreas auf Deutsch.
 - Vor Änderungen: git status --short --branch, git worktree list, git rev-parse HEAD; Repository frandle82/schullinux-management verifizieren. Fremde Änderungen erhalten; bei Konflikten stoppen. Separate Worktrees für parallele Agenten.
 - Keine destruktiven Git-Befehle, keine ungefragten Commits, Pushes, Tags, Releases oder Produktionsinstallationen. Explizite Freigabe je Aktion; keine Sicherheitskontrollen umgehen.
@@ -15,7 +26,17 @@ Gilt für Claude Code, Codex, Gemini/Antigravity und Menschen. Kommunikation mit
 ## Agentenkoordination
 Verbindliche Aufgabenverteilung, Modellwahl, Dateiverantwortung, Parallelisierung und Review-Gates: `docs/AGENT_ROUTING.md`. Keine parallelen Schreibzugriffe auf dieselbe Datei.
 
-## T3 Code – verbindliche Entwicklungsumgebung
+### Skill-Nutzung mit find-skills
+**find-skills vor der ersten fachlichen Anfrage aufrufen**, um verfügbare Skills lokal abzufragen (nicht nur durch Lesen von docs/ oder Annahme).  
+Kommandos: `/find-skills`, `skill-creator` (Skill erstellen/bewerten), `skill-import`.
+
+**Vorgehen:**
+1. Vor neuen Aufgaben oder Tasks, bei denen eine neue Fähigkeit benötigt sein könnte, **find-skills aufrufen**.
+2. Wenn das Ergebnis "find-skills" als Skill vorhanden ist → nutzen für Exploration der Skills.
+3. Bei fehlendem Skill: Überlegen ob ein bestehender Skill passt; wenn nein → caveman aktivieren (Token sparen).
+
+**T3 Code Delegation mit Caveman:**  
+Beim Delegieren an einen Subagenten oder bei langwierigen Tasks immer **caveman-Modus prüfen**. Token-sparende Formate für alle langen Beschreibungen, Reviews, Agent-Auslastungsberichte und Checklisten erzwingen.
 T3 Code ist die bevorzugte Oberfläche für dieses Projekt. Wenn das Repository noch nicht lokal vorhanden ist, zuerst GitHub-Authentifizierung und Zielverzeichnis prüfen und `git clone https://github.com/frandle82/schullinux-management.git` ausführen. Bestehende Arbeitsverzeichnisse nicht überschreiben. Danach im Repository arbeiten und CLAUDE.md sowie docs/ lesen. Diese Datei kann erst nach dem Klonen automatisch gelesen werden.
 
 ### Laufzeit und Agentensteuerung

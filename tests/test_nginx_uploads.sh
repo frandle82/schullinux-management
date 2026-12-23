@@ -34,7 +34,7 @@ for good in ("/api/uploads", "/api/uploads/" + "0123456789abcdef" * 2, "/api/upl
     need(rx.search(good), "muss passen: " + good)
 for bad in ("/api/uploads/", "/api/uploads/xyz", "/api/uploads/" + "A" * 32, "/api/uploads/" + "a" * 31, "/api/uploads/" + "a" * 33, "/api/uploads/" + "a" * 32 + "/x", "/api/uploadsx", "/x/api/uploads", "/api/files/upload", "/api/files", "/api/upload"):
     need(not rx.search(bad), "darf nicht passen: " + bad)
-for d in ("client_max_body_size 9m", "proxy_request_buffering off", "proxy_http_version 1.1", "proxy_pass http://127.0.0.1:8000", "proxy_set_header Host $host",
+for d in ("client_max_body_size 9m", "proxy_request_buffering off", "proxy_http_version 1.1", 'proxy_set_header Connection "close"', "proxy_pass http://127.0.0.1:8000", "proxy_set_header Host $host",
           "proxy_set_header X-Real-IP $remote_addr", "proxy_set_header X-Forwarded-Proto https", "proxy_read_timeout 120s", "proxy_send_timeout 120s"):
     need(d in body, "fehlt im Upload-Block: " + d)
 need(not any(d.startswith(("proxy_buffering", "alias", "root", "autoindex", "client_body_temp_path")) for d in body), "unerwartete Direktive im Upload-Block")
@@ -134,6 +134,38 @@ cmp -s "$root/site.conf" "$root/original" || fail "Datei nach Fehlerlauf veraend
 grep -q "schon vorher fehlerhaft" "$root/err" || fail "Meldung zur vorher fehlerhaften Konfiguration fehlt"
 rm -f "$root/broken"
 
+# Der von 0.17.0 vor C17-006 erzeugte, ansonsten unveränderte Block darf
+# gezielt migriert werden; ein zweiter Lauf bleibt idempotent.
+old_conf; python3 -I - "$root/site.conf" <<'PY'
+import sys
+p = sys.argv[1]; t = open(p).read()
+legacy = ''' # Upload in Stücken (ab 0.17.0, deployment/server/nginx-uploads.sh)
+ location ~ "^/api/uploads(/[0-9a-f]{32})?$" {
+  client_max_body_size 9m;
+  proxy_request_buffering off;
+  proxy_http_version 1.1;
+  proxy_set_header Connection "";
+  proxy_read_timeout 120s;
+  proxy_send_timeout 120s;
+  proxy_pass http://127.0.0.1:8000;
+  proxy_set_header Host $host;
+  proxy_set_header X-Real-IP $remote_addr;
+  proxy_set_header X-Forwarded-Proto https;
+ }
+'''
+open(p, "w").write(t.replace(" location /", legacy + " location /", 1))
+PY
+cp "$root/site.conf" "$root/original"; rm -f "$root"/site.conf.bak-*
+run >/dev/null || fail "Migration der bekannten älteren Upload-Route schlug fehl"
+chk verify "$root/site.conf" || fail "migrierte Konfiguration erfuellt die Anforderungen nicht"
+grep -q 'proxy_set_header Connection ""' "$root/site.conf" && fail "alte Keepalive-Direktive blieb erhalten"
+[[ $(grep -c 'proxy_set_header Connection "close"' "$root/site.conf") == 1 ]] || fail "Connection close fehlt oder kommt mehrfach vor"
+ls "$root"/site.conf.bak-* >/dev/null || fail "Migration legte keine Sicherung an"
+n=$(ls "$root"/site.conf.bak-* | wc -l); cp "$root/site.conf" "$root/patched"
+run >/dev/null || fail "zweiter Migrationslauf schlug fehl"
+cmp -s "$root/site.conf" "$root/patched" || fail "zweiter Migrationslauf aenderte die Konfiguration"
+[[ $(ls "$root"/site.conf.bak-* | wc -l) == "$n" ]] || fail "zweiter Migrationslauf legte eine Sicherung an"
+
 # Abweichender Upload-Block, fehlender/mehrfacher Anker, fehlende Datei, Verknuepfung: nichts wird angefasst
 manual() { # Name, erwarteter Exit; Konfiguration steht in $root/site.conf
   rm -f "$root"/site.conf.bak-*; cp "$root/site.conf" "$root/original"
@@ -143,6 +175,28 @@ manual() { # Name, erwarteter Exit; Konfiguration steht in $root/site.conf
   ls "$root"/site.conf.bak-* >/dev/null 2>&1 && fail "$1: Sicherung angelegt"
   return 0
 }
+# Auch ein ansonsten alter Block mit lokalem Zusatz ist keine bekannte
+# Vorgängerkonfiguration und darf nicht automatisch überschrieben werden.
+old_conf; python3 -I - "$root/site.conf" <<'PY'
+import sys
+p = sys.argv[1]; t = open(p).read()
+legacy = ''' location ~ "^/api/uploads(/[0-9a-f]{32})?$" {
+  client_max_body_size 9m;
+  proxy_request_buffering off;
+  proxy_http_version 1.1;
+  proxy_set_header Connection "";
+  proxy_read_timeout 120s;
+  proxy_send_timeout 120s;
+  proxy_pass http://127.0.0.1:8000;
+  proxy_set_header Host $host;
+  proxy_set_header X-Real-IP $remote_addr;
+  proxy_set_header X-Forwarded-Proto https;
+  proxy_set_header X-Test local;
+ }
+'''
+open(p, "w").write(t.replace(" location /", legacy + " location /", 1))
+PY
+manual "alter Block mit lokalem Zusatz" 4
 old_conf; python3 -I - "$root/site.conf" <<'PY'
 import sys
 p = sys.argv[1]; t = open(p).read()
