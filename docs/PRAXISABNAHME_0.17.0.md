@@ -1311,3 +1311,19 @@ Testdateien, Testkonto und Arbeitsverzeichnisse entfernt. Gerät 3 läuft mit 0.
 
 Nicht geprüft: Der Dateiabgleich auf Gerät 4 ist älter (kommt mit dem Clientpaket, nicht mit dem Agenten-Update); C17-048 ist dort also nicht wirksam.
 
+## Nachtrag: Profilwerkzeug und Dateiabgleich auf Gerät 4 (23.12.2026)
+
+Ausgangslage: Profilwerkzeug vom 13.12. (ohne Sperre und ohne Sicherung der Abgaben, Reset aktiv), Dateiabgleich in einer Fassung, die keinem Commit entspricht; der Abgleichdienst scheiterte unmittelbar vor der Installation bei jedem Lauf (`~/Unterricht` fehlte).
+
+Mit Freigabe: Sicherung `/var/backups/c4-20261223` (81 MB), LightDM angehalten, `setup.sh profil` und `install-transfer-client.sh` ausgeführt (beide rc 0), LightDM gestartet (Schüler automatisch wieder angemeldet). Beide Dateien sind identisch mit `main`; Fähigkeiten `exam-close/1` und `exam-start/1` vorhanden.
+
+| Prüfung | Ergebnis |
+| --- | --- |
+| Verteilen | `done`, `size+sha256`; Datei in `~/Unterricht` und `~/Arbeitsdateien` |
+| Manuelles Einsammeln | `ok`, Schülerdatei im Archiv |
+| Prüfungsbeginn | vorhandene Abgaben in die Sicherung unter `/var/lib/schulprofil/abgaben` verschoben |
+| Prüfungsende mit Einsammeln | `ok`, „vollständig“, Schülerdatei im Archiv |
+| Abgleichdienst | `success`, seit der Installation kein Fehler |
+
+Testdateien und Testkonto entfernt. Nicht geprüft: ein Profil-Reset mit dem neuen Werkzeug (er läuft beim nächsten Neustart des Geräts, weil er aktiv ist) und C17-048 auf diesem Gerät mit einem echten Rest.
+
