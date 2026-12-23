@@ -954,9 +954,9 @@ Geprüft wurde über mehrere Stände; die Korrekturen sind in `main`. Testumgebu
 | C17-047 | P3 | Nach dem Übergang meldet `check --release` für jedes noch im Ordner liegende, mit dem Entwicklungsschlüssel signierte ältere Paket (hier 0.9.8) "Signatur stimmt mit keinem vertrauenswürdigen Schlüssel überein" und endet mit Exit 1; nur ein Ordner mit dem Release-Paket besteht (Exit 0) | behoben im Code (Hinweis und `docs/RELEASING.md`) |
 | C17-048 | P3 | Abgebrochene SFTP-Übertragungen lassen `.part-*`-Dateien in der Ablage des Geräts liegen (Gerät 3: 5 Dateien, zusammen rund 35 MB, aus den Abbruchtests); weder Server noch Abgleich räumen sie auf | behoben, auf Gerät 3 nachgeprüft |
 | C17-049 | P1 | Größenprüfung vor dem Abruf verwirft jede Datei (`sftp` zeigt `?` als Linkanzahl) | behoben (`aab501b`), am Testserver nachgeprüft |
-| C17-050 | P3 | Abschnitt mit falschem Offset bekommt teilweise 502 von Nginx statt 409 | behoben, nur automatisiert geprüft; Nachprüfung am Testserver bzw. Gerät offen |
-| C17-051 | P3 | Abgelaufene Teildatei wird erst als verwaist gelöscht (nur bei Frist unter 24 h spürbar) | behoben, nur automatisiert geprüft; Nachprüfung am Testserver bzw. Gerät offen |
-| C17-052 | P3 | Root-Helfer endet mit `BrokenPipeError`, wenn der Aufrufer die Verbindung schon geschlossen hat; die Instanz bleibt als fehlgeschlagene Unit stehen | behoben, nur automatisiert geprüft; Nachprüfung am Testserver bzw. Gerät offen |
+| C17-050 | P3 | Abschnitt mit falschem Offset bekommt teilweise 502 von Nginx statt 409 | behoben (`4aa1879`), am Testserver nachgeprüft |
+| C17-051 | P3 | Abgelaufene Teildatei wird erst als verwaist gelöscht (nur bei Frist unter 24 h spürbar) | behoben (`4aa1879`), am Testserver nachgeprüft |
+| C17-052 | P3 | Root-Helfer endet mit `BrokenPipeError`, wenn der Aufrufer die Verbindung schon geschlossen hat; die Instanz bleibt als fehlgeschlagene Unit stehen | behoben (`4aa1879`, Agent 0.9.15), auf Gerät 3 nachgestellt und nachgeprüft |
 | – | P3 | Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen, seit dem Erstbefund nicht erneut geprüft |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
@@ -964,7 +964,7 @@ Geprüft wurde über mehrere Stände; die Korrekturen sind in `main`. Testumgebu
 | Nr. | Bedingung | Stand 23.12.2026 |
 | --- | --- | --- |
 | 1 | Korrekturen in `main`; Server und Agent mit dem Release-Schlüssel gebaut und signiert (`check --release`, `debcheck --release` fehlerfrei) | Korrekturen in `main`; Signatur **offen** (C17-045) |
-| 2 | Prüfungsabschluss geprüft, C17-026 auf allen Geräten ausgerollt, C17-033 behoben | erfüllt für die beiden Testgeräte (Geräte 3 und 4 auf Stand `main`) |
+| 2 | Prüfungsabschluss geprüft, C17-026 auf allen Geräten ausgerollt, C17-033 behoben | erfüllt für die beiden Testgeräte (Gerät 3 auf Stand `main`; Gerät 4 ebenso bis auf die Änderung an C17-052) |
 | 3 | C17-003 am echten Server bestätigt und Lasttest mit 25 Geräten bestanden | C17-003 erfüllt (Testserver); Lasttest auf Zielhardware **offen** |
 | 4 | Safari (Mac, iPad) und Firefox geprüft; C17-016 für Tablets bewertet | **offen** |
 | 5 | Upload von 100 MiB in 8-MiB-Teilen im schnellen Netz | erfüllt an der Schnittstelle (23.12.); Zeitlimit der Oberfläche nicht geprüft |
@@ -1394,3 +1394,16 @@ Abweichend war nur das Einrichtungspaket `schullinux-client` (0.13.2). Das mit d
 - **C17-052:** Der Root-Helfer fängt eine geschlossene Verbindung beim Schreiben der Antwort ab; die Aktion selbst ist dann bereits ausgeführt. Agent 0.9.15 und `schullinux-client_0.17.0_all.deb` als Testpakete (Entwicklungsschlüssel) neu gebaut.
 
 Drei neue Regressionstests schlagen ohne die Korrektur fehl; `scripts/test.sh` Exit 0 (1327 Tests, 236 übersprungen). Nicht am Testserver oder an den Geräten nachgeprüft.
+
+## Nachtrag: C17-050 bis C17-052 praktisch nachgeprüft (23.12.2026)
+
+Auf den Testserver wurden nur die geänderten Dateien aus `afe5040` eingespielt (`app.py`, `uploads.py`, `client/`, Agentenpaket 0.9.15, Einrichtungspaket; Sicherung `/var/backups/c50-20261223`, Prüfsummen gleich). `scripts/update.sh` wurde nicht verwendet: Es kopiert 3,1 GB Daten bei 4,7 GB freiem Platz.
+
+| Befund | Prüfung | Ergebnis |
+| --- | --- | --- |
+| C17-050 | falscher Offset über Nginx 8443, je 20 Versuche mit 8 MiB und 1 MiB | 40 von 40 mal 409 (vorher teilweise 502); Stand unverändert; normaler Upload von 16 MiB `consumed` |
+| C17-051 | Sitzung mit 8 MiB Teildatei, Frist vorgezogen, Dienstneustart | `expired`, Teildatei gelöscht, Löschprotokoll `upload_sessions`/`expired` |
+| C17-052, Gerät 3, alter Helfer | dreimal Anfrage senden und Verbindung sofort schließen | 3 fehlgeschlagene Instanzen, `BrokenPipeError` |
+| C17-052, Gerät 3, Agent 0.9.15 | dieselbe Probe | 0 fehlgeschlagene Instanzen, 3 mal Meldung „nicht zustellbar“ |
+
+Gerät 3: Agent 0.9.14 → 0.9.15 über den Server `success` (19 Fähigkeiten), Einrichtungspaket 0.17.0 neu installiert, Dienste `active`. Testkonto und Testdateien entfernt, kein Traceback. Gerät 4 bleibt auf Agent 0.9.14 und Paket 0.14.0.
