@@ -1,7 +1,7 @@
 "use strict";
-// Einrichtungsassistent (fünf Schritte) und Serienanlage. Registrierungscodes liegen nur im Arbeitsspeicher dieser Seite:
+// Einrichtungsassistent (vier Schritte) und Serienanlage. Registrierungscodes liegen nur im Arbeitsspeicher dieser Seite:
 // nicht in der Adresse, nicht im Speicher des Browsers, nicht im Protokoll. Nach einem Neuladen werden sie nie wiederhergestellt.
-const WIZ_STEPS = ["Voraussetzungen", "Gerät festlegen", "Seite öffnen", "Code eingeben", "Funktionen prüfen"];
+const WIZ_STEPS = ["Voraussetzungen", "Gerät festlegen", "Am Computer einrichten", "Funktionen prüfen"];
 let wiz = null, wizTick = null, bulk = null;
 function wizFresh() { return { step: 1, pre: null, catalog: null, form: { name: "", room: "", newRoom: "", features: null }, device: null, detail: null, code: null, dom: {}, busy: false }; }
 wiz = wizFresh();
@@ -16,7 +16,7 @@ async function wizEnter() {
   }
   wizRender();
 }
-function wizStepFor(d) { return ["eingerichtet", "einrichtung", "fehler", "gesperrt"].includes(d.state) ? 5 : ["code_aktiv", "code_abgelaufen"].includes(d.state) ? 4 : 3; }
+function wizStepFor(d) { return ["eingerichtet", "einrichtung", "fehler", "gesperrt"].includes(d.state) ? 4 : 3; }
 async function wizLoadDevice() { wiz.detail = await api("/api/onboarding/device?id=" + encodeURIComponent(wiz.device)); }
 
 // Funktionsauswahl, gemeinsam für Einzelassistent, Serienanlage und nachträgliche Änderung
@@ -44,7 +44,7 @@ function wizRender() {
     if (n === wiz.step) li.setAttribute("aria-current", "step"); return li; }));
   clearInterval(wizTick); wiz.dom = {};
   const stage = $("#eg-stage"); stage.replaceChildren();
-  ([null, wizStep1, wizStep2, wizStep3, wizStep4, wizStep5][wiz.step])(stage);
+  ([null, wizStep1, wizStep2, wizStep3, wizStep4][wiz.step])(stage);
 }
 const wizNav = (back, next, nextLabel, nextDisabled) => el("div", { className: "eg-actions" }, back ? el("button", { type: "button", className: "quiet", onclick: back }, "Zurück") : "", next ? el("button", { type: "button", disabled: !!nextDisabled, onclick: next }, nextLabel || "Weiter") : "");
 function wizGo(step) { wiz.step = step; wizRender(); }
@@ -90,66 +90,64 @@ async function wizStep2(stage) {
   stage.append(el("p", { className: "hint" }, "Das Gerät wird jetzt noch nicht registriert: Es entsteht ein vorbereiteter Eintrag ohne Adresse und ohne Code."), form);
 }
 
-// Schritt 3: Einrichtungsseite am Computer öffnen
-function wizStep3(stage) {
-  const url = location.origin + "/setup", copy = el("button", { type: "button", className: "quiet", onclick: () => egCopy(url, copy) }, "Adresse kopieren");
-  const qr = el("figure", { className: "eg-qr" }); try { qr.append(qrSvg(url, "QR-Code der Einrichtungsadresse")); } catch (e) { qr.append(el("p", { className: "state error" }, "QR-Code nicht möglich")); } qr.append(el("figcaption", {}, "Zum Abtippen am Computer"));
-  const p = egInfo && egInfo.package;
-  stage.append(el("h2", {}, "3. Einrichtungsseite öffnen"), el("p", {}, "Am Schülercomputer als Administrator anmelden und im Browser diese Adresse öffnen:"),
-    el("div", { className: "eg-pkg" }, el("div", {}, el("p", { className: "eg-url mono" }, url), el("div", { className: "eg-actions" }, copy),
-      egInfo && !p ? el("p", { className: "state error", role: "alert" }, "Auf dem Server liegt kein Installationspaket.") : ""), qr),
-    el("p", { className: "hint" }, "Die Seite fragt nach dem Code aus dem nächsten Schritt und liefert dann das fertige Setup-Paket."), wizNav(wiz.device ? null : () => wizGo(2), () => wizGo(4), "Weiter zum Code", !!egInfo && !p));
-}
-
-// Schritt 4: Code erzeugen, anzeigen, Fortschritt beobachten
+// Schritt 3: erst den Code erzeugen, dann am Computer damit das Setup-Paket laden; Fortschritt beobachten
 async function wizMint(replace) {
   if (replace) await api("/api/onboarding/revoke-code", { method: "POST", body: JSON.stringify({ device_id: wiz.device }) });
   const r = await api("/api/onboarding/code", { method: "POST", body: JSON.stringify({ device_id: wiz.device }) });
   wiz.code = { code: r.codes[0].code, expires_at: r.codes[0].expires_at, server: r.server }; await wizLoadDevice();
 }
-function wizStep4(stage) {
-  const revoked = wiz.detail && wiz.detail.state === "gesperrt";
-  stage.append(el("h2", {}, "4. Registrierungscode eingeben"), el("p", { className: "hint" }, "Der Code gilt 15 Minuten und nur einmal. Er wird erst jetzt erzeugt, auf Wunsch von Ihnen, und kann später nicht erneut angezeigt werden."));
-  const ready = el("input", { type: "checkbox", id: "wiz-ready" }), go = el("button", { type: "button", disabled: true }, revoked ? "Registrierung ersetzen und Code erzeugen" : "Code erzeugen"), error = el("output", { className: "error", role: "alert" });
-  ready.addEventListener("change", () => { go.disabled = !ready.checked; });
+// Was am Computer zu tun ist, in der Reihenfolge der Handgriffe. Der Code steht vor dem Laden, weil die Seite ihn zuerst verlangt.
+function wizTodo(codeNodes) {
+  const url = location.origin + "/setup", copy = el("button", { type: "button", className: "quiet small", onclick: () => egCopy(url, copy) }, "Adresse kopieren");
+  const qr = el("figure", { className: "eg-qr" }); try { qr.append(qrSvg(url, "QR-Code der Einrichtungsadresse")); } catch (e) { qr.append(el("p", { className: "state error" }, "QR-Code nicht möglich")); } qr.append(el("figcaption", {}, "Zum Abtippen am Computer"));
+  return el("div", { className: "eg-pkg" }, el("ol", { className: "eg-todo" },
+    el("li", {}, "Am Schülercomputer als Administrator anmelden und im Browser öffnen:", el("p", { className: "eg-url mono" }, url), copy),
+    el("li", {}, "Diesen Code eingeben:", ...codeNodes),
+    el("li", {}, "„Setup-Paket laden“ wählen, die Datei doppelklicken und installieren.")), qr);
+}
+function wizStep3(stage) {
+  const revoked = wiz.detail && wiz.detail.state === "gesperrt", noPackage = !!egInfo && !egInfo.package;
+  stage.append(el("h2", {}, "3. Am Computer einrichten"), el("p", { className: "hint" }, "Erzeugen Sie zuerst den Code. Mit ihm lädt der Computer sein Setup-Paket. Er gilt 15 Minuten und nur einmal und kann später nicht erneut angezeigt werden."));
+  if (noPackage) stage.append(el("p", { className: "state error", role: "alert" }, "Auf dem Server liegt kein Installationspaket."));
+  const go = el("button", { type: "button", disabled: noPackage }, revoked ? "Registrierung ersetzen und Code erzeugen" : "Code erzeugen"), error = el("output", { className: "error", role: "alert" });
   const area = el("div", {}); wiz.dom.area = area; stage.append(area, error);
-  wiz.dom.progress = el("div", {}); stage.append(el("h3", {}, "Fortschritt am Computer"), wiz.dom.progress, egHelp("code"), egHelp("zertifikat"), wizNav(() => wizGo(3), null));
+  wiz.dom.progress = el("div", {}); stage.append(el("h3", {}, "Fortschritt am Computer"), wiz.dom.progress, egHelp("code"), egHelp("zertifikat"), wizNav(wiz.device ? null : () => wizGo(2), null));
   const show = () => {
     const state = wiz.expired ? "code_abgelaufen" : wiz.detail ? wiz.detail.state : "vorbereitet";
     if (wiz.code && wiz.code.expires_at > Math.floor(Date.now() / 1000)) {
       const code = el("p", { className: "eg-code mono", "aria-label": "Registrierungscode " + wiz.code.code.split("").join(" ") }, wiz.code.code), left = el("span", { className: "mono", role: "timer" }, egLeft(wiz.code.expires_at)); wiz.dom.left = left;
-      const copy = el("button", { type: "button", className: "quiet", onclick: () => egCopy(wiz.code.code, copy) }, "Code kopieren");
-      area.replaceChildren(code, el("p", { className: "hint" }, "Noch gültig: ", left, " Minuten. Am Computer auf der Einrichtungsseite eingeben, Setup-Paket laden und installieren."), el("div", { className: "eg-actions" }, copy,
+      const copy = el("button", { type: "button", className: "quiet small", onclick: () => egCopy(wiz.code.code, copy) }, "Code kopieren");
+      area.replaceChildren(wizTodo([code, el("p", { className: "hint" }, "Noch gültig: ", left, " Minuten."), copy]), el("div", { className: "eg-actions" },
         el("button", { type: "button", className: "quiet", onclick: () => act(true) }, "Neuen Code erzeugen"), el("button", { type: "button", className: "quiet danger-text", onclick: cancel }, "Abbrechen und Code widerrufen")));
       wizTick = setInterval(() => { if (!wiz.code || wiz.code.expires_at <= Math.floor(Date.now() / 1000)) { wiz.code = null; wiz.expired = true; clearInterval(wizTick); show(); } else left.textContent = egLeft(wiz.code.expires_at); }, 1000);
     } else if (state === "code_aktiv" || state === "code_abgelaufen" || wiz.expired) {
       area.replaceChildren(el("p", { className: "state " + (state === "code_aktiv" ? "" : "error"), role: "status" }, state === "code_aktiv" ? "Ein Code ist aktiv. Aus Sicherheitsgründen wird er nicht erneut angezeigt. Erzeugen Sie bei Bedarf einen neuen." : "Der Code ist abgelaufen."),
         el("button", { type: "button", onclick: () => act(true) }, "Neuen Code erzeugen"));
-    } else area.replaceChildren(el("label", { className: "check-row" }, ready, " Die Einrichtungsseite ist am Computer geöffnet."), revoked ? el("p", { className: "notice" }, "Die bisherige Registrierung dieses Geräts ist gesperrt. Beim Erzeugen des Codes wird sie durch eine neue ersetzt.") : "", go);
+    } else area.replaceChildren(revoked ? el("p", { className: "notice" }, "Die bisherige Registrierung dieses Geräts ist gesperrt. Beim Erzeugen des Codes wird sie durch eine neue ersetzt.") : "", go);
   };
   const act = async replace => { error.textContent = ""; try { await wizMint(replace); wiz.expired = false; show(); wizProgress(); } catch (e) { error.textContent = e.message; } };
-  const cancel = async () => { if (!confirm("Code widerrufen? Das Gerät bleibt vorbereitet.")) return; try { await api("/api/onboarding/revoke-code", { method: "POST", body: JSON.stringify({ device_id: wiz.device }) }); wiz.code = null; await wizLoadDevice(); wizGo(3); } catch (e) { error.textContent = e.message; } };
+  const cancel = async () => { if (!confirm("Code widerrufen? Das Gerät bleibt vorbereitet.")) return; try { await api("/api/onboarding/revoke-code", { method: "POST", body: JSON.stringify({ device_id: wiz.device }) }); wiz.code = null; wiz.expired = false; await wizLoadDevice(); wizGo(3); } catch (e) { error.textContent = e.message; } };
   go.addEventListener("click", () => act(revoked));
   show(); wizProgress();
 }
 function wizProgress() {
   const box = wiz.dom.progress; if (!box || !wiz.detail) return;
   box.replaceChildren(el("ul", { className: "eg-checks compact" }, ...wiz.detail.steps.map(s => el("li", { className: "eg-check " + s.state }, egChip(...egStepState[s.state]), el("div", {}, el("strong", {}, s.label), s.detail ? el("p", { className: "hint" }, text(s.detail)) : "")))),
-    wiz.detail.steps.some(s => s.id === "mtls" && s.state === "ok") ? el("div", { className: "eg-actions" }, el("button", { type: "button", onclick: () => { wiz.code = null; wizGo(5); } }, "Weiter zur Funktionsprüfung")) : "");
+    wiz.detail.steps.some(s => s.id === "mtls" && s.state === "ok") ? el("div", { className: "eg-actions" }, el("button", { type: "button", onclick: () => { wiz.code = null; wizGo(4); } }, "Weiter zur Funktionsprüfung")) : "");
 }
 async function wizPoll() {
-  if (!wiz.device || wiz.step < 4) return;
+  if (!wiz.device || wiz.step < 3) return;
   try {
     await wizLoadDevice();
-    if (wiz.step === 4) { wizProgress(); if (wiz.detail.steps.some(s => s.id === "mtls" && s.state === "ok")) { wiz.code = null; return wizGo(5); } }
-    else if (wiz.step === 5) wizChecks();
+    if (wiz.step === 3) { wizProgress(); if (wiz.detail.steps.some(s => s.id === "mtls" && s.state === "ok")) { wiz.code = null; return wizGo(4); } }
+    else if (wiz.step === 4) wizChecks();
   } catch (e) { /* nächster Takt */ }
 }
 
-// Schritt 5: Funktionsprüfung mit fünf Zuständen und fünf Stufen
-function wizStep5(stage) {
+// Schritt 4: Funktionsprüfung mit fünf Zuständen und fünf Stufen
+function wizStep4(stage) {
   const d = wiz.detail;
-  stage.append(el("h2", {}, "5. Funktionen prüfen"), el("p", { className: "hint" }, "Dies sind gemeldete und vom Server beobachtete Zustände. Eine Prüfung ohne Meldung bleibt „ungeprüft“ und wird nie grün angezeigt. Aktive Tests (zum Beispiel eine Nachricht senden) führen Sie bewusst in den jeweiligen Bereichen des Dashboards aus."));
+  stage.append(el("h2", {}, "4. Funktionen prüfen"), el("p", { className: "hint" }, "Dies sind gemeldete und vom Server beobachtete Zustände. Eine Prüfung ohne Meldung bleibt „ungeprüft“ und wird nie grün angezeigt. Aktive Tests (zum Beispiel eine Nachricht senden) führen Sie bewusst in den jeweiligen Bereichen des Dashboards aus."));
   wiz.dom.checks = el("div", {}); wiz.dom.problems = el("div", {}); stage.append(wiz.dom.checks, wiz.dom.problems, wizFeaturePanel(), egHelp("anmeldung"), egHelp("sitzung"), egHelp("dateiverteilung"), egHelp("einsammeln"), egHelp("internet"), egHelp("update"),
     el("div", { className: "eg-actions" }, el("button", { type: "button", className: "quiet", onclick: async () => { await wizLoadDevice(); wizChecks(); } }, "Erneut prüfen"),
       el("button", { type: "button", className: "quiet", onclick: () => wiz.dom.problems.scrollIntoView({ block: "nearest" }) }, "Fehler beheben"),
@@ -161,6 +159,7 @@ function wizChecks() {
   const [kind, label] = egStates[d.state] || ["off", d.state], counts = { ok: 0, needs: 0, error: 0, off: 0 }; d.checks.forEach(c => { counts[c.state]++; });
   const groups = Object.keys(egGroups).map(g => [g, d.checks.filter(c => c.group === g)]).filter(([, l]) => l.length);
   box.replaceChildren(el("p", { className: "eg-summary" }, el("strong", {}, text(d.device.name)), " ", egChip(kind, label), " ", el("span", { className: "hint" }, counts.ok + " in Ordnung, " + counts.needs + " mit Hinweis, " + counts.error + " Fehler, " + counts.off + " nicht aktiviert")),
+    ...egFailed(d.steps),
     ...groups.map(([g, list]) => el("section", { className: "eg-group" }, el("h3", {}, egGroups[g]), el("ul", { className: "eg-checks" }, ...list.map(c => el("li", { className: "eg-check " + c.state }, egChip(...egCheckState[c.state]),
       el("div", {}, el("strong", {}, c.label), " ", el("span", { className: "level" }, "Stufe: " + (egLevels[c.level] || c.level)), c.detail ? el("p", { className: "hint" }, text(c.detail)) : "")))))));
   const problems = d.diagnosis.problems;
@@ -171,7 +170,7 @@ function wizRepair(p) {
   if (p.repair === "update") return el("button", { type: "button", className: "quiet small", onclick: () => egUpdateOne({ device_id: wiz.device, name: wiz.detail.device.name }) }, egRepairs.update);
   if (p.repair === "reenroll" || p.repair === "code") return el("button", { type: "button", className: "quiet small", onclick: async () => {
     if (!confirm("Die bisherige Registrierung von „" + wiz.detail.device.name + "“ wird ersetzt. Das Gerät verbindet sich erst nach Eingabe des neuen Codes wieder. Fortfahren?")) return;
-    try { if (p.repair === "reenroll") await api("/api/agents/revoke", { method: "POST", body: JSON.stringify({ device_id: wiz.device }) }); wiz.code = null; await wizLoadDevice(); wizGo(4); } catch (e) { message(e.message, true); } } }, p.repair === "code" ? egRepairs.code : "Registrierung ersetzen");
+    try { if (p.repair === "reenroll") await api("/api/agents/revoke", { method: "POST", body: JSON.stringify({ device_id: wiz.device }) }); wiz.code = null; await wizLoadDevice(); wizGo(3); } catch (e) { message(e.message, true); } } }, p.repair === "code" ? egRepairs.code : "Registrierung ersetzen");
   return el("span", { className: "hint" }, p.repair === "client_repair" ? "Am Computer reparieren (Befehl unten)." : "Später erneut prüfen.");
 }
 function wizFeaturePanel() {

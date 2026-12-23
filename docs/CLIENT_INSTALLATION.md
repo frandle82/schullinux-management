@@ -3,11 +3,9 @@
 Der Standardweg braucht kein Terminal und keine Anleitung außerhalb des Dashboards. Vertrauensmodell und Hintergründe: [ONBOARDING.md](ONBOARDING.md). Jeder Befehl sagt, wo er läuft.
 
 ## Standardweg
-1. **Dashboard (Browser, Administrator):** Geräteeinrichtung → **Neues Gerät einrichten**. Schritte 1 bis 3 (Voraussetzungen, Gerät festlegen, Installationspaket).
-2. **Am neuen Computer (Browser):** die im Assistenten angezeigte Adresse `https://SERVER:8443/setup` öffnen, Paket herunterladen, per Doppelklick installieren und das Administratorpasswort bestätigen. Zeigt der Browser eine Zertifikatswarnung: nicht fortfahren, stattdessen die Schulkonfiguration verwenden (siehe unten).
-3. **Am neuen Computer:** Anwendungen → System → **SchulLinux Einrichtung** öffnen.
-4. **Dashboard:** Schritt 4 → Code erzeugen. Der Code gilt 15 Minuten und nur einmal. **Am Computer** den Code eintragen. Das Programm bestätigt zuerst die Identität des Servers und sendet den Code erst danach.
-5. **Dashboard:** Schritt 5 zeigt Fortschritt und Funktionsprüfung. Der Schüler meldet sich einmal an; erst dann startet der Sitzungsdienst.
+1. **Dashboard (Browser, Administrator):** Geräteeinrichtung → **Neues Gerät einrichten**: Voraussetzungen und Gerät festlegen, dann in Schritt 3 **Code erzeugen**. Der Code gilt 15 Minuten und nur einmal.
+2. **Am neuen Computer (Browser):** die angezeigte Adresse `https://SERVER:8443/setup` öffnen, den Code eingeben, **Setup-Paket laden**, die Datei doppelklicken und installieren. Der Computer richtet sich selbst ein. Zum Vertrauensmodell (Zertifikatswarnung) siehe [ONBOARDING.md](ONBOARDING.md).
+3. **Dashboard:** Schritt 3 zeigt den Fortschritt, Schritt 4 die Funktionsprüfung. Der Schüler meldet sich einmal an; erst dann startet der Sitzungsdienst.
 
 ## Schulkonfiguration (Methode B, ohne Browserwarnung und für Images)
 Dashboard → Geräteeinrichtung → Installationspakete → **Schulkonfiguration herunterladen** (`schulkonfiguration.json`) und auf einem Datenträger zum Computer bringen. Im Programm „SchulLinux Einrichtung“ die Datei auswählen. Alternativ im Terminal:

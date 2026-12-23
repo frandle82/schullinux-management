@@ -171,7 +171,7 @@ button[aria-disabled=true]{background:#8da2bd;cursor:not-allowed}
 .eg-tools select,.eg-form input:not([type=checkbox]),.eg-form select{border:1px solid #c9d4e4;border-radius:.45rem;padding:.55rem;min-height:44px}
 .eg-form{max-width:44rem}.eg-form label{display:grid;gap:.3rem;color:#42526b}.eg-inline{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:.75rem}
 .eg-form .check-row,.eg-pane .check-row{display:flex;gap:.5rem;align-items:center;min-height:44px}
-.eg-steps{list-style:none;margin:0 0 1rem;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:.5rem}
+.eg-steps{list-style:none;margin:0 0 1rem;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.5rem}
 .eg-steps li{display:flex;align-items:center;gap:.5rem;padding:.5rem .6rem;background:#fff;border:1px solid #c9d4e4;border-radius:.5rem;color:#42526b;min-width:0;overflow-wrap:anywhere}
 .eg-steps li.current{border-color:#1769d1;background:#eef5ff;color:#102a56;font-weight:700}.eg-steps li.done{color:#0f5c39}
 .eg-steps .num{flex:none;display:grid;place-items:center;width:1.7rem;height:1.7rem;border-radius:50%;border:2px solid currentColor;font-size:.85rem}
@@ -185,6 +185,7 @@ button[aria-disabled=true]{background:#8da2bd;cursor:not-allowed}
 .eg-code{font-size:2.2rem;letter-spacing:.1em;margin:.5rem 0;font-weight:700;overflow-wrap:anywhere}
 .eg-url{font-size:1.1rem;overflow-wrap:anywhere}.eg-pkg{display:flex;flex-wrap:wrap;gap:1.5rem;align-items:flex-start}.eg-pkg>div{flex:1 1 20rem;min-width:0}
 .eg-pkg .facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:.2rem .75rem;margin:.75rem 0;font-size:.9rem}.eg-pkg .facts dt{color:#42526b}.eg-pkg .facts dd{margin:0;overflow-wrap:anywhere}
+.eg-todo{flex:1 1 20rem;min-width:0;margin:.5rem 0;padding-left:1.5rem}.eg-todo li+li{margin-top:1rem}.eg-todo p{margin:.35rem 0}
 .eg-qr{margin:0;flex:0 0 11rem;width:11rem}.eg-qr svg{display:block;width:100%;height:auto;aspect-ratio:1;border:1px solid #c9d4e4;border-radius:.3rem}.eg-qr figcaption{font-size:.8rem;color:#42526b;margin-top:.25rem}
 .eg-help{border:1px solid #c9d4e4;border-radius:.5rem;background:#fff;margin:.6rem 0;padding:0 .9rem}.eg-help summary{min-height:44px;display:flex;align-items:center;font-weight:600;color:#0b57aa}
 .eg-help[open]{padding-bottom:.75rem}.eg-help p{max-width:46rem}
@@ -192,6 +193,7 @@ button[aria-disabled=true]{background:#8da2bd;cursor:not-allowed}
 .eg-cmd pre{margin:.3rem 0 .5rem;padding:.6rem;background:#102a56;color:#e8f0fc;border-radius:.4rem;white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}
 .eg-diag-card{border:1px solid #c9d4e4;border-radius:.6rem;background:#fff;padding:.8rem 1rem;margin:.6rem 0}.eg-diag-card h3{margin:0 0 .4rem}.eg-problems{list-style:none;margin:.3rem 0 .6rem;padding:0;display:grid;gap:.4rem}
 .eg-codecell{overflow-wrap:anywhere}
+.eg-failed{margin:.25rem 0 0;font-size:.85rem;color:#8a1f11;overflow-wrap:anywhere}
 @media(max-width:900px){.eg-steps{grid-template-columns:repeat(auto-fit,minmax(9.5rem,1fr))}.eg-inline{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:600px){.eg-steps{grid-template-columns:minmax(0,1fr)}.eg-code{font-size:1.5rem}.eg-check{grid-template-columns:minmax(0,1fr)}.eg-check .chip{min-width:0;justify-self:start}.eg-qr{flex:1 1 100%;width:9rem}.eg-tab{flex:1 1 auto}}
 @media(prefers-reduced-motion:reduce){.eg-pane *{transition:none!important;animation:none!important}}

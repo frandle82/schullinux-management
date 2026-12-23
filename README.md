@@ -15,7 +15,7 @@ Privates Repository: GitHub-Anmeldung mit Entwicklungsberechtigung erforderlich.
 **Sicherheitshinweis:** Neuinstaller und SFTP-Synchronisation haben offene Risiken (siehe deployment/README.md und docs/CURRENT_STATE.md). Keine Produktionsfreigabe. Eine kryptografische Signaturprüfung des Release-Launchers ist nicht bestätigt.
 
 ## Neu in 0.14.0: Computer einrichten, ohne Anleitung außerhalb des Dashboards
-- Dashboard → **Geräteeinrichtung** → Neues Gerät einrichten (fünf Schritte) und am Computer **SchulLinux Einrichtung**; ganze Räume unter „Mehrere Geräte einrichten“. Vertrauensmodell: [docs/ONBOARDING.md](docs/ONBOARDING.md), Anleitungen: [docs/ANLEITUNGEN_0.14.0.md](docs/ANLEITUNGEN_0.14.0.md), Abnahme: [docs/PRAXISABNAHME_0.14.0.md](docs/PRAXISABNAHME_0.14.0.md).
+- Dashboard → **Geräteeinrichtung** → Neues Gerät einrichten (vier Schritte); am Computer mit dem Code auf `/setup` das Setup-Paket laden; ganze Räume unter „Mehrere Geräte einrichten“. Vertrauensmodell: [docs/ONBOARDING.md](docs/ONBOARDING.md), Anleitungen: [docs/ANLEITUNGEN_0.14.0.md](docs/ANLEITUNGEN_0.14.0.md), Abnahme: [docs/PRAXISABNAHME_0.14.0.md](docs/PRAXISABNAHME_0.14.0.md).
 
 ## Seit 0.13.0: Agenten zentral verwalten
 - Server (Terminal am Managementserver): `sudo schullinux-update v0.14.0`. Danach im Dashboard: **Geräteeinrichtung → Agenten und Updates**, Pakete prüfen und freigeben, „Veraltete auswählen“ → Aktualisieren ([docs/AGENT_MANAGEMENT.md](docs/AGENT_MANAGEMENT.md)).

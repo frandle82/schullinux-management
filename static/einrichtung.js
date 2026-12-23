@@ -32,7 +32,7 @@ function egHelp(id) {
   return el("details", { className: "eg-help" }, el("summary", {}, h.title), el("p", {}, h.text), ...(h.rows ? h.rows(file) : []).map(egCmd));
 }
 const EG_HELP = {
-  neu: { title: "Neuen Computer einrichten", text: "Der Assistent führt in fünf Schritten: Voraussetzungen prüfen, Gerät festlegen, Installationspaket am Computer bereitstellen, Registrierungscode eingeben, Funktionen prüfen. Am Schülercomputer wird nichts in einer Konfigurationsdatei bearbeitet." },
+  neu: { title: "Neuen Computer einrichten", text: "Der Assistent führt in vier Schritten: Voraussetzungen prüfen, Gerät festlegen, am Computer einrichten (erst den Code erzeugen, dann damit das Setup-Paket laden), Funktionen prüfen. Am Schülercomputer wird nichts in einer Konfigurationsdatei bearbeitet." },
   download: { title: "Installationspaket herunterladen", text: "Am Schülercomputer im Browser die Einrichtungsadresse dieses Servers öffnen und das Paket herunterladen. Die Adresse muss mit https:// beginnen und darf keine Zertifikatswarnung zeigen. Bei einer Warnung abbrechen und die Schulkonfiguration vom Datenträger verwenden." },
   install: { title: "Installationspaket installieren", text: "Die heruntergeladene Datei per Doppelklick öffnen und die Installation bestätigen. Funktioniert das nicht, im Terminal installieren.",
     rows: f => [egRow(EG_CLIENT, "Administrator des Computers", "Administratorrechte erforderlich (sudo)", 'cd "$(xdg-user-dir DOWNLOAD 2>/dev/null || echo "$HOME/Downloads")"\nsudo apt install ./' + f)] },
@@ -89,6 +89,8 @@ function egSchedule() {
 // Geräteübersicht und laufende Registrierungen
 async function egFetchOverview() { const room = $("#eg-room").value; return api("/api/onboarding/overview" + (room ? "?room_id=" + encodeURIComponent(room) : "")); }
 function egProgress(d) { return el("span", { className: "mono" }, d.done + " von " + d.total + " Schritten"); }
+// Gescheiterte Schritte mit Grund: "Fehler" allein sagt niemandem, was zu tun ist.
+function egFailed(steps) { return (steps || []).filter(s => s.state === "error").map(s => el("p", { className: "eg-failed" }, el("strong", {}, s.label), s.detail ? ": " + text(s.detail) : " ist fehlgeschlagen.")); }
 function egRowActions(d, withDetail) {
   const out = [];
   if (["vorbereitet", "code_aktiv", "code_abgelaufen", "einrichtung", "fehler"].includes(d.state)) out.push(el("button", { type: "button", className: "quiet small", "aria-label": text(d.name) + " fortsetzen", onclick: () => wizOpen(d.device_id) }, "Fortsetzen"));
@@ -104,7 +106,7 @@ async function egDiscard(d) {
 function egDeviceTable(items, empty) {
   if (!items.length) return el("p", { className: "state empty" }, empty);
   const body = items.map(d => el("tr", {}, el("th", { scope: "row" }, text(d.name)), el("td", {}, text(d.room || "Ohne Raum")), el("td", {}, egChip(...(egStates[d.state] || ["off", text(d.state)]))),
-    el("td", {}, d.state === "code_aktiv" ? "noch " + egLeft(d.code_expires_at) + " Min." : egProgress(d)), el("td", { className: "actions-col" }, ...egRowActions(d))));
+    el("td", {}, d.state === "code_aktiv" ? "noch " + egLeft(d.code_expires_at) + " Min." : egProgress(d), ...egFailed(d.steps)), el("td", { className: "actions-col" }, ...egRowActions(d))));
   return el("div", { className: "table-wrap" }, el("table", { className: "grid-table" }, el("thead", {}, el("tr", {}, ...["Gerät", "Raum", "Zustand", "Stand", ""].map(h => el("th", { scope: "col" }, h)))), el("tbody", {}, ...body)));
 }
 async function egLoadOverview(quiet) {
