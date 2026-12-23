@@ -524,6 +524,20 @@ def enroll_address(env):
   return str(ipaddress.ip_network(f"{address}/64",strict=False).network_address)+"/64" if address.version==6 else str(address)  # IPv6: je /64, sonst wechselt ein Angreifer die Adresse im Präfix
 
 
+class UploadBody:
+ """Zählt den gelesenen Anfragekörper eines Upload-Abschnitts. Wird vor dem Ende geantwortet (Offset, belegt, Status), liest drain() den Rest:
+ sonst bricht Nginx beim Weiterreichen ab und der Browser sieht 502 statt der Antwort (C17-050)."""
+ def __init__(self,raw,length):self.raw,self.left=raw,length
+ def read(self,size):
+  try:piece=self.raw.read(min(size,self.left))
+  except BaseException:self.left=0;raise  # verstummter Client: nicht noch einmal auf ihn warten
+  self.left=self.left-len(piece) if piece else 0
+  return piece
+ def drain(self,limit=64<<20):
+  if self.left>limit:return
+  try:
+   while self.left>0:self.read(65536)
+  except (OSError,ValueError):pass
 def body(env):
  n=int(env.get("CONTENT_LENGTH") or 0)
  if n>200000: raise ValueError("Anfrage zu groß")
@@ -2072,19 +2086,23 @@ def api(env,start):
    with con() as c:uploads.abort(c,u["id"],uid,u["role"]=="administrator")
    return respond(start,"200 OK",{"id":uid,"state":"aborted"})
   if method=="PUT":
-   u=protect(env);tw();rng=re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)",env.get("HTTP_CONTENT_RANGE",""))
-   if not rng:raise ValueError("Content-Range ungültig (bytes a-b/gesamt)")
-   a,b,total=map(int,rng.groups());length=int(env.get("CONTENT_LENGTH") or 0)
-   if b<a or length!=b-a+1:raise ValueError("Content-Length passt nicht zu Content-Range")
-   with con() as c:
-    row=uploads.status(c,u["id"],uid,u["role"]=="administrator")
-    if total!=row["size"]:raise ValueError("Gesamtgröße passt nicht zur Sitzung")
-    with upload_writer(UPLOAD_CHUNK_WAIT),transfer_lane("upload",wait=UPLOAD_CHUNK_WAIT):received=uploads.put_chunk(c,row_owner(c,uid),uid,a,env["wsgi.input"],length)
-    out={"id":uid,"received":received,"size":row["size"],"state":"open"}
-    if received==row["size"] and row["purpose"]=="transfer":
-     uploads.finalize(c,row_owner(c,uid),uid);file_id=f"{uuid.uuid4().hex}-{row['filename']}";directory=DATA/"uploads";directory.mkdir(mode=0o700,parents=True,exist_ok=True)
-     uploads.consume(c,uid,directory/file_id);out.update(state="consumed",file_id=file_id,filename=row["filename"],bytes=row["size"])
-    elif received==row["size"]:uploads.finalize(c,row_owner(c,uid),uid);out["state"]="complete"  # Bibliothek: Prüfsumme prüfen; create_item/add_version übernehmen die Datei
+   u=protect(env);tw()
+   chunk=UploadBody(env["wsgi.input"],int(env.get("CONTENT_LENGTH") or 0))
+   try:
+    rng=re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)",env.get("HTTP_CONTENT_RANGE",""))
+    if not rng:raise ValueError("Content-Range ungültig (bytes a-b/gesamt)")
+    a,b,total=map(int,rng.groups());length=int(env.get("CONTENT_LENGTH") or 0)
+    if b<a or length!=b-a+1:raise ValueError("Content-Length passt nicht zu Content-Range")
+    with con() as c:
+     row=uploads.status(c,u["id"],uid,u["role"]=="administrator")
+     if total!=row["size"]:raise ValueError("Gesamtgröße passt nicht zur Sitzung")
+     with upload_writer(UPLOAD_CHUNK_WAIT),transfer_lane("upload",wait=UPLOAD_CHUNK_WAIT):received=uploads.put_chunk(c,row_owner(c,uid),uid,a,chunk,length)
+     out={"id":uid,"received":received,"size":row["size"],"state":"open"}
+     if received==row["size"] and row["purpose"]=="transfer":
+      uploads.finalize(c,row_owner(c,uid),uid);file_id=f"{uuid.uuid4().hex}-{row['filename']}";directory=DATA/"uploads";directory.mkdir(mode=0o700,parents=True,exist_ok=True)
+      uploads.consume(c,uid,directory/file_id);out.update(state="consumed",file_id=file_id,filename=row["filename"],bytes=row["size"])
+     elif received==row["size"]:uploads.finalize(c,row_owner(c,uid),uid);out["state"]="complete"  # Bibliothek: Prüfsumme prüfen; create_item/add_version übernehmen die Datei
+   finally:chunk.drain()
    return respond(start,"200 OK",out)
  m=re.fullmatch(r"/api/files/collections/([0-9a-f]{32})\.zip",path)
  if m and method=="GET":

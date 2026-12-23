@@ -192,6 +192,17 @@ class UploadTest(unittest.TestCase):
         log = self.c.execute("SELECT category,reason FROM deletion_log").fetchall()
         self.assertEqual([(r[0], r[1]) for r in log], [("upload_sessions", "expired")])
 
+    def test_cleanup_removes_part_of_session_expired_by_reconcile(self):
+        up = self.make(b"1" * 10)
+        now = storage.now_s()
+        self.c.execute("UPDATE upload_sessions SET expires_at=? WHERE id=?", (now - 1, up["id"]))
+        storage.reconcile(self.c, "boot", now=now)
+        self.c.commit()
+        self.assertEqual(uploads.cleanup(self.c, now=now), 1)
+        self.assertFalse((self.dir / "uploads/.sessions" / f"{up['id']}.part").exists())
+        log = self.c.execute("SELECT category,reason FROM deletion_log").fetchall()
+        self.assertEqual([(r[0], r[1]) for r in log], [("upload_sessions", "expired")])
+
     def test_cleanup_orphans_only_after_24h(self):
         directory = self.dir / "uploads/.sessions"
         directory.mkdir(parents=True)

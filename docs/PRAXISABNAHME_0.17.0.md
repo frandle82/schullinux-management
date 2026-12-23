@@ -954,9 +954,9 @@ Geprüft wurde über mehrere Stände; die Korrekturen sind in `main`. Testumgebu
 | C17-047 | P3 | Nach dem Übergang meldet `check --release` für jedes noch im Ordner liegende, mit dem Entwicklungsschlüssel signierte ältere Paket (hier 0.9.8) "Signatur stimmt mit keinem vertrauenswürdigen Schlüssel überein" und endet mit Exit 1; nur ein Ordner mit dem Release-Paket besteht (Exit 0) | behoben im Code (Hinweis und `docs/RELEASING.md`) |
 | C17-048 | P3 | Abgebrochene SFTP-Übertragungen lassen `.part-*`-Dateien in der Ablage des Geräts liegen (Gerät 3: 5 Dateien, zusammen rund 35 MB, aus den Abbruchtests); weder Server noch Abgleich räumen sie auf | behoben, auf Gerät 3 nachgeprüft |
 | C17-049 | P1 | Größenprüfung vor dem Abruf verwirft jede Datei (`sftp` zeigt `?` als Linkanzahl) | behoben (`aab501b`), am Testserver nachgeprüft |
-| C17-050 | P3 | Abschnitt mit falschem Offset bekommt teilweise 502 von Nginx statt 409 | **offen**; laut Quelltext fängt der Browser das ab, kein Datenverlust |
-| C17-051 | P3 | Abgelaufene Teildatei wird erst als verwaist gelöscht (nur bei Frist unter 24 h spürbar) | **offen** |
-| C17-052 | P3 | Root-Helfer endet mit `BrokenPipeError`, wenn der Aufrufer die Verbindung schon geschlossen hat; die Instanz bleibt als fehlgeschlagene Unit stehen | **offen** |
+| C17-050 | P3 | Abschnitt mit falschem Offset bekommt teilweise 502 von Nginx statt 409 | behoben, nur automatisiert geprüft; Nachprüfung am Testserver bzw. Gerät offen |
+| C17-051 | P3 | Abgelaufene Teildatei wird erst als verwaist gelöscht (nur bei Frist unter 24 h spürbar) | behoben, nur automatisiert geprüft; Nachprüfung am Testserver bzw. Gerät offen |
+| C17-052 | P3 | Root-Helfer endet mit `BrokenPipeError`, wenn der Aufrufer die Verbindung schon geschlossen hat; die Instanz bleibt als fehlgeschlagene Unit stehen | behoben, nur automatisiert geprüft; Nachprüfung am Testserver bzw. Gerät offen |
 | – | P3 | Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen, seit dem Erstbefund nicht erneut geprüft |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
@@ -969,7 +969,7 @@ Geprüft wurde über mehrere Stände; die Korrekturen sind in `main`. Testumgebu
 | 4 | Safari (Mac, iPad) und Firefox geprüft; C17-016 für Tablets bewertet | **offen** |
 | 5 | Upload von 100 MiB in 8-MiB-Teilen im schnellen Netz | erfüllt an der Schnittstelle (23.12.); Zeitlimit der Oberfläche nicht geprüft |
 
-**Auflagen nach der Freigabe (P3, nicht blockierend):** C17-012, C17-013, C17-016, C17-050, C17-051, C17-052, Zeitlimit der Oberfläche (C17-006) und die Kleinbefunde.
+**Auflagen nach der Freigabe (P3, nicht blockierend):** C17-012, C17-013, C17-016, Zeitlimit der Oberfläche (C17-006) und die Kleinbefunde.
 
 **Nächste Schritte:** Lasttest und C17-037 auf Zielhardware; Safari und Firefox; beim Ausrollen auf weitere Geräte den Stand je Gerät prüfen; zuletzt mit dem Release-Schlüssel signieren. Oberflächenarbeit (C17-016) nur mit REA. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
 
@@ -1386,3 +1386,11 @@ Prüfsummen auf Gerät 3 gegen `main`: Profilwerkzeug, seine Unit und LightDM-Er
 Abweichend war nur das Einrichtungspaket `schullinux-client` (0.13.2). Das mit dem Entwicklungsschlüssel signierte Testpaket 0.17.0 wurde installiert (`dpkg` rc 0, Prüfsumme vorher verglichen; das Paket hat keine Installationsskripte); Dienste `active`, laufende Komponenten unverändert. Gerät 4 bleibt beim Paket 0.14.0.
 
 **C17-052 (P3, offen):** Auf Gerät 3 standen zwei Instanzen `schullinux-helper@…` seit 07:42 und 07:43 (vor der Paketinstallation) auf `failed`, Exit 120. Für eine zeigt das Journal `BrokenPipeError` beim Schreiben der Antwort (`schullinux-helper`, Zeile 292). Vermutlich wurde der Aufrufer in dieser Zeit beendet (Agenten-Neustarts aus den Prüfungen); nicht nachgestellt.
+
+## Nachtrag: C17-050, C17-051 und C17-052 behoben (23.12.2026)
+
+- **C17-050:** Ein Abschnitt eines angemeldeten Kontos, der vor dem Ende abgelehnt wird, wird zu Ende gelesen (höchstens 64 MiB; ein verstummter Client wird nicht erneut abgewartet). Ablehnungen wegen Anmeldung oder CSRF antworten weiter sofort.
+- **C17-051:** `uploads.cleanup` löscht die Teildatei einer Sitzung im Zustand `expired` sofort und protokolliert `expired`.
+- **C17-052:** Der Root-Helfer fängt eine geschlossene Verbindung beim Schreiben der Antwort ab; die Aktion selbst ist dann bereits ausgeführt. Agent 0.9.15 und `schullinux-client_0.17.0_all.deb` als Testpakete (Entwicklungsschlüssel) neu gebaut.
+
+Drei neue Regressionstests schlagen ohne die Korrektur fehl; `scripts/test.sh` Exit 0 (1327 Tests, 236 übersprungen). Nicht am Testserver oder an den Geräten nachgeprüft.

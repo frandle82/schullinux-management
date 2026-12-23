@@ -289,4 +289,10 @@ def handle(line):
 
 
 if __name__ == "__main__":
-    print(json.dumps(handle(sys.stdin.buffer.readline(65536)), ensure_ascii=False), flush=True)
+    answer = json.dumps(handle(sys.stdin.buffer.readline(65536)), ensure_ascii=False)
+    try:
+        print(answer, flush=True)
+    except (BrokenPipeError, ConnectionResetError):
+        # Der Aufrufer ist weg (z. B. Agent neu gestartet); die Aktion ist ausgeführt. Ohne Umleitung scheitert auch das Schließen (C17-052).
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+        print("Antwort nicht zustellbar: Verbindung geschlossen", file=sys.stderr)

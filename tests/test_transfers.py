@@ -391,6 +391,15 @@ class HttpTest(unittest.TestCase):
         self.assertEqual({r['verification'] for r in view['results']}, {'size+sha256'})
         self.assertIn('lehrer-a', view['owner'])
 
+    def test_rejected_chunk_is_read_to_the_end_before_answering(self):
+        head, data = self.teacher(), b'a' * 300000
+        _, _, up = self.call('/api/uploads', 'POST', {'filename': 'a.txt', 'size': 2 * len(data), 'sha256': 'a' * 64}, head)
+        stream = io.BytesIO(data)
+        status, _, out = self.call(f"/api/uploads/{up['id']}", 'PUT', headers=head, raw=data, extra={
+            'wsgi.input': stream, 'HTTP_CONTENT_RANGE': f'bytes {len(data)}-{2 * len(data) - 1}/{2 * len(data)}'})
+        self.assertEqual((status, out['received']), ('409 Conflict', 0))
+        self.assertEqual(stream.tell(), len(data))
+
     def test_distribute_mismatch_readback_is_not_success(self):
         app, head, file_id = self.app, self.teacher(), self.stored_file(b'hallo')
 

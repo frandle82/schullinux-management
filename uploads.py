@@ -394,13 +394,16 @@ def cleanup(c, now=None):
             match = re.fullmatch(r"([0-9a-f]{32})\.part", entry.name)
             if not match or entry.is_symlink() or not entry.is_file(follow_symlinks=False):
                 continue
-            live = c.execute("SELECT 1 FROM upload_sessions WHERE id=? AND state IN ('open','verifying','complete')", (match.group(1),)).fetchone()
-            if live or now - entry.stat(follow_symlinks=False).st_mtime < ORPHAN_AGE:
+            row = c.execute("SELECT state,owner_name FROM upload_sessions WHERE id=?", (match.group(1),)).fetchone()
+            state = row["state"] if row else None
+            # "expired" setzt auch storage.reconcile (läuft vor diesem Schritt): die Datei sofort löschen (C17-051).
+            if state in ("open", "verifying", "complete") or (state != "expired" and now - entry.stat(follow_symlinks=False).st_mtime < ORPHAN_AGE):
                 continue
             size = entry.stat(follow_symlinks=False).st_size
             _unlink(entry.path)
             started = storage.begin(c)
-            storage.log_deletion(c, "system", "leftover", match.group(1), 1, size, "orphan", now=now)
+            category, reason = ("upload_sessions", "expired") if state == "expired" else ("leftover", "orphan")
+            storage.log_deletion(c, "system", category, match.group(1), 1, size, reason, now=now)
             _commit(c, started)
             count += 1
     return count
