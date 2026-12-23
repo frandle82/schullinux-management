@@ -1327,3 +1327,21 @@ Mit Freigabe: Sicherung `/var/backups/c4-20261223` (81 MB), LightDM angehalten, 
 
 Testdateien und Testkonto entfernt. Nicht geprüft: ein Profil-Reset mit dem neuen Werkzeug (er läuft beim nächsten Neustart des Geräts, weil er aktiv ist) und C17-048 auf diesem Gerät mit einem echten Rest.
 
+
+## Nachtrag: Profil-Reset mit Neustart auf Gerät 4 (23.12.2026)
+
+Vor dem Neustart je eine Testdatei in `~/Abgabe`, `~/Arbeitsdateien` und `~/Dokumente` des Schülerkontos angelegt. Neustart um 09:25, `schulprofil.service` lief um 09:26:00 bis 09:26:02 mit `success`.
+
+| Prüfung | Ergebnis |
+| --- | --- |
+| Sicherung | neuer Ordner `20261223T082601Z-HblN4k`, 9 Dateien |
+| Abgabe | Testdatei unter `home/` und (Kopie aus dem Abgleichordner) `austausch/` |
+| Arbeitsdateien | Testdatei und ältere Testdateien unter `arbeit/` |
+| Dokumente | Testdatei entfernt, nicht gesichert (so vorgesehen) |
+| Schülerprofil | keine Testdatei mehr in Home und Abgleichbereich, `Abgabe`, `Arbeitsdateien`, `Unterricht` neu angelegt, Home `schueler 700` |
+| Zugriff auf die Sicherung | Ordner `root 700`, Schülerkonto kann nicht lesen |
+| Danach | Dienste `active`, Abgleich `success`, keine fehlgeschlagene Unit, Gerät meldet sich beim Server |
+
+Damit ist der Profil-Reset mit dem neuen Werkzeug auf Gerät 4 bestanden. Nicht geprüft: C17-048 auf diesem Gerät mit einem echten Rest.
+
+Das Testsystem war nach dem Neustart etwa 45 Minuten heruntergefahren; deshalb wurde erst danach ausgewertet.
