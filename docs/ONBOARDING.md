@@ -2,6 +2,15 @@
 
 Ziel: Ein Schuladministrator richtet einen neuen Xubuntu-Schülercomputer allein mit dem Dashboard und dem Programm **SchulLinux Einrichtung** am Computer ein. Es sind keine GitHub-Anleitung, kein manuelles Kopieren von Schlüsseln, keine Fingerabdruckeingabe, keine Bearbeitung von Konfigurationsdateien und im Standardweg kein Terminal nötig.
 
+## Setup-Paket (Normalfall)
+1. Im Dashboard den Registrierungscode erzeugen.
+2. Am Computer als Administrator `https://<Server>:8443/setup` öffnen, Code eingeben, „Setup-Paket laden“.
+3. `schullinux-setup.deb` doppelklicken und installieren. Der Computer richtet sich selbst ein (`schullinux-autosetup.service`).
+
+Reparatur und Änderungen am Server: neuen Code erzeugen und Schritt 2 und 3 wiederholen. Gerätename und Raum bleiben.
+
+Vertrauensmodell: Das Paket enthält Serveradresse, Zertifikatspins und Code (`/etc/schullinux/autosetup.json`, nur root, wird beim ersten Lauf gelöscht). Seine Herkunft sichert allein die HTTPS-Verbindung beim Download. Wer bei selbst signiertem Zertifikat die Browserwarnung bestätigt, prüft die Herkunft nicht: Ein Angreifer im Schulnetz könnte dann ein eigenes Paket unterschieben, das als root läuft. Abhilfe: ein vom Computer vertrautes Zertifikat (Schul-CA im Basisimage). Das nachfolgend beschriebene Verfahren mit Schulkonfiguration und Fingerabdruck bleibt für Images und Sonderfälle bestehen.
+
 ## Ablauf
 
 | Schritt | Dashboard (Geräteeinrichtung → Neues Gerät einrichten) | Am Schülercomputer |

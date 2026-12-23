@@ -57,8 +57,8 @@ try {
   o.unavailable=qa('#eg-stage input:disabled').length===0||qa('#eg-stage .choice-help.blocked').length>0;
   q('#wiz-name').value='terra-alt';q('#eg-stage form').requestSubmit();await wait(()=>q('#eg-stage output.error').textContent);o.duplicate=/bereits vergeben/.test(q('#eg-stage output.error').textContent);
   q('#wiz-name').value='Terra-Test';q('#eg-stage form').requestSubmit();await wait(()=>q('#eg-stage .eg-url'));
-  o.step3=q('#eg-stage .eg-url').textContent===location.origin+'/setup'&&!!q('#eg-stage .eg-qr svg[role=img]')&&q('#eg-stage').textContent.includes('Ausführungsort')&&!/curl[^\\n]*\\|\\s*(sudo\\s+)?bash/.test(q('#eg-stage').textContent);
-  qa('#eg-stage button').find(b=>b.textContent==='Das Paket ist installiert').click();await wait(()=>q('#wiz-ready'));
+  o.step3=q('#eg-stage .eg-url').textContent===location.origin+'/setup'&&!!q('#eg-stage .eg-qr svg[role=img]')&&!/curl[^\\n]*\\|\\s*(sudo\\s+)?bash/.test(q('#eg-stage').textContent);
+  qa('#eg-stage button').find(b=>b.textContent==='Weiter zum Code').click();await wait(()=>q('#wiz-ready'));
   const mint=qa('#eg-stage button').find(b=>b.textContent==='Code erzeugen');o.gated=mint.disabled===true;q('#wiz-ready').click();o.ungated=mint.disabled===false;mint.click();await wait(()=>q('.eg-code'));
   const first=q('.eg-code').textContent;o.code=codeRe.test(first)&&!location.href.includes(first)&&!JSON.stringify(sessionStorage).includes(first)&&!document.cookie.includes(first)&&q('#eg-stage [role=timer]').textContent.match(/^1?[0-9]:[0-9]{2}$/)!==null;
   qa('#eg-stage button').find(b=>b.textContent==='Neuen Code erzeugen').click();await wait(()=>q('.eg-code')&&q('.eg-code').textContent!==first);o.renewed=codeRe.test(q('.eg-code').textContent)&&q('.eg-code').textContent!==first;

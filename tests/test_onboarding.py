@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Geräteeinrichtung 0.14.0: Voraussetzungen, Schulkonfiguration, öffentliche Seite, Vorbereiten, Codes, Fortschritt, Funktionsprüfung, Diagnose."""
+import tarfile
 import base64, gc, hashlib, io, json, os, re, socket, subprocess, tempfile, threading, time, unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -285,6 +286,63 @@ class PublicPageTest(Base):
             self.assertNotRegex(text, r'\son[a-z]+=', name)
             self.assertNotIn('curl |', text)
             self.assertNotIn('| sudo bash', text)
+
+
+class SetupPackageTest(Base):
+    """/setup/package: mit gültigem Code ein Paket, das sich selbst einrichtet."""
+
+    def real_package(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location('agentpkg_t', ROOT / 'tools' / 'agentpkg.py')
+        agentpkg = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(agentpkg)
+        deb = self.put_package(sign=False)
+        deb.write_bytes(agentpkg.build_deb(app.VERSION))
+        Path(str(deb) + '.sig').write_bytes(openssl('dgst', '-sha256', '-sign', str(self.base / 'sign.key'), str(deb)).stdout)
+
+    def code(self):
+        self.prepare()
+        with app.con() as c:
+            device = c.execute('SELECT id FROM devices').fetchone()['id']
+            return agent_server.create_token(c, device, 'admin')[0]
+
+    def member(self, deb, archive, name):
+        offset = 8
+        while offset < len(deb):
+            size = int(deb[offset + 48:offset + 58])
+            if deb[offset:offset + 16].decode().strip().rstrip('/') == archive:
+                with tarfile.open(fileobj=io.BytesIO(deb[offset + 60:offset + 60 + size]), mode='r:gz') as tar:
+                    return tar.getmember(name), tar.extractfile(name).read()
+            offset += 60 + size + size % 2
+
+    def test_valid_code_gets_a_package_with_config_and_code_and_the_code_stays_usable(self):
+        self.real_package()
+        code = self.code()
+        status, headers, deb = self.call('/setup/package', 'POST', {'code': code.lower()})
+        self.assertEqual(status, '200 OK', deb)
+        self.assertIn('schullinux-setup.deb', headers['Content-Disposition'])
+        info, raw = self.member(deb, 'data.tar.gz', './etc/schullinux/autosetup.json')
+        self.assertEqual(info.mode, 0o600)
+        data = json.loads(raw)
+        self.assertEqual(data['code'], code)
+        self.assertEqual(onboarding.verify_school_config(data['config'])['server']['names'], ['10.1.1.26'])
+        self.assertRegex(self.member(deb, 'control.tar.gz', './control')[1].decode(), r'Version: [0-9.]+\+setup\d+')
+        self.assertIn(b'schullinux-autosetup.service', self.member(deb, 'control.tar.gz', './postinst')[1])
+        self.assertEqual(self.call('/setup/package', 'POST', {'code': code})[0], '200 OK', 'der Download verbraucht den Code nicht')
+
+    def test_without_a_valid_code_there_is_no_package_and_attempts_are_limited(self):
+        self.real_package()
+        self.code()
+        for bad in (None, 'AAAA-BBBB-CCCC', 'x'):
+            self.assertEqual(self.call('/setup/package', 'POST', {'code': bad})[0], '403 Forbidden', bad)
+        for _ in range(agent_server.ENROLL_LIMIT):
+            status = self.call('/setup/package', 'POST', {'code': 'AAAA-BBBB-CCCC'})[0]
+        self.assertEqual(status, '429 Too Many Requests')
+
+    def test_an_old_package_without_autosetup_is_refused_with_a_reason(self):
+        self.put_package()
+        status, _, d = self.call('/setup/package', 'POST', {'code': self.code()})
+        self.assertEqual(status, '503 Service Unavailable', d)
 
 
 class PrepareTest(Base):

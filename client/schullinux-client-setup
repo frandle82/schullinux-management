@@ -1,7 +1,7 @@
 #!/usr/bin/python3 -I
 """SchulLinux Client-Einrichtung: Ersteinrichtung, Reparatur, Übernahme bestehender Clients, Diagnose und Image-Vorbereitung.
 
-  sudo schullinux-client-setup                       Ersteinrichtung (Schulkonfiguration, sonst Server und Fingerabdruck; Code wird verdeckt abgefragt)
+  sudo schullinux-client-setup                       Ersteinrichtung (Schulkonfiguration, sonst Server und Fingerabdruck)
   sudo schullinux-client-setup --config DATEI        Schulkonfiguration von einem Datenträger (vorbereitete Schulinstallation)
   sudo schullinux-client-setup --repair              Einrichtung vervollständigen; Geräteidentität bleibt erhalten
   sudo schullinux-client-setup --diagnose            nur prüfen (ändert nichts, startet nichts neu), --report meldet das Ergebnis dem Dashboard
@@ -14,13 +14,14 @@ Der private Geräteschlüssel entsteht auf diesem Gerät und verlässt es nie. D
 das Serverzertifikat der Schulkonfiguration (oder dem angegebenen Fingerabdruck) entspricht. Vertrauensmodell: docs/ONBOARDING.md.
 Mit --json schreibt das Programm Zeilen mit JSON statt Text (für den grafischen Assistenten).
 """
-import argparse, getpass, hashlib, hmac, http.client, importlib.machinery, importlib.util, json, os, pwd, re, shutil, socket, ssl, subprocess, sys, tempfile, time
+import argparse, hashlib, hmac, http.client, importlib.machinery, importlib.util, json, os, pwd, re, shutil, socket, ssl, stat, subprocess, sys, tempfile, time
 from pathlib import Path
 from urllib.parse import urlsplit
 
 LIB = Path(os.getenv("SCHULLINUX_CLIENT_LIB", "/usr/lib/schullinux-client"))
 STATE = Path(os.getenv("SCHULLINUX_AGENT_STATE", "/var/lib/schullinux-agent"))
 SCHOOL = Path(os.getenv("SCHULLINUX_SCHOOL_CONFIG", "/etc/schullinux/school.json"))
+AUTOSETUP = Path("/etc/schullinux/autosetup.json")
 SERVER_CERT = Path("/etc/schullinux-agent-server.crt")
 SSH_DIR = Path("/etc/ssh")
 MACHINE_ID = Path("/etc/machine-id")
@@ -224,9 +225,52 @@ def load_config_file(args):
     return config, document
 
 
+def fetch_pinned_config(server, port, fingerprint):
+    """Schulkonfiguration vom Server mit dem eingegebenen Fingerabdruck. Die Anfrage geht erst raus, wenn das vorgewiesene Zertifikat ihm
+    entspricht; die Konfiguration muss denselben Fingerabdruck nennen. Rückgabe: (geprüfte Konfiguration, Dokument)."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    connection = http.client.HTTPSConnection(server, port, context=context, timeout=15)
+    try:
+        connection.connect()
+        if not hmac.compare_digest(hashlib.sha256(connection.sock.getpeercert(binary_form=True)).hexdigest(), fingerprint):
+            raise ValueError("Das Serverzertifikat entspricht nicht dem Fingerabdruck")
+        connection.request("GET", "/setup/school-config.json", headers={"Accept": "application/json"})
+        response = connection.getresponse()
+        raw = response.read(200001)
+        if response.status != 200:
+            raise ValueError(f"Der Server liefert keine Schulkonfiguration (HTTP {response.status})")
+        document = json.loads(raw)
+        config = school_module().verify(document)
+        if config["server"]["tls_sha256"] != fingerprint:
+            raise ValueError("Die Schulkonfiguration nennt einen anderen Fingerabdruck")
+        return config, document
+    finally:
+        connection.close()
+
+
+def read_autosetup():
+    """Angaben aus dem Setup-Paket. Die Datei wird sofort gelöscht (der Code gilt nur einmal). Das Paket hat der Administrator selbst vom
+    Server geladen; es ist damit die Herkunft der Schulkonfiguration."""
+    try:
+        info = os.stat(AUTOSETUP)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise ValueError("Datei gehört nicht root")
+        data = json.loads(AUTOSETUP.read_text(encoding="utf-8"))
+        return school_module().verify(data["config"]), data["config"], str(data["code"])
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        fail("Setup-Paket lesen", f"{error}. Bitte unter /setup ein neues Setup-Paket laden.", "package-invalid")
+    finally:
+        AUTOSETUP.unlink(missing_ok=True)
+
+
 def establish_trust(args):
     """Liefert (Trust, Dokument oder None). Reihenfolge: --config, gespeicherte Schulkonfiguration, verifiziertes HTTPS, Fingerabdruck (Experten)."""
     document = None
+    if args.auto:
+        config, document, args.code = read_autosetup()
+        return Trust(config["server"]["names"][0], int(config["server"]["https_port"]), "package", config), document
     if args.config:
         config, document = load_config_file(args)
         name = config["server"]["names"][0]
@@ -639,9 +683,18 @@ def run_repair(args):
             say("Schulkonfiguration speichern", True, str(SCHOOL))
         except OSError as error:
             fail("Schulkonfiguration speichern", str(error), "config-not-saved")
+    elif args.fingerprint and not stored_config():
+        try:
+            fingerprint = normalize(args.fingerprint)
+            previous = urlsplit(json.loads((STATE / "agent.json").read_text())["agent_url"]).hostname
+            _config, document = fetch_pinned_config(args.server or previous, args.port or 8443, fingerprint)
+            write_school(document)
+            say("Schulkonfiguration speichern", True, str(SCHOOL))
+        except (OSError, ValueError, KeyError, http.client.HTTPException) as error:
+            fail("Schulkonfiguration laden", str(error), "config-not-saved")
     elif not stored_config():
         fail("Schulkonfiguration prüfen", "Auf diesem Gerät ist keine Schulkonfiguration gespeichert (Registrierung vor 0.14 oder über den Fingerabdruck). "
-             "Schulkonfiguration vom Dashboard laden und mit --config und --config-fingerprint angeben; die Registrierung bleibt bestehen.", "config-needed")
+             "Den Fingerabdruck aus dem Dashboard mit --fingerprint angeben oder die Schulkonfiguration mit --config und --config-fingerprint; die Registrierung bleibt bestehen.", "config-needed")
     try:
         data = clean_extras(mtls("GET", "/v1/setup-extras", trusted=True))
         say("Einrichtungsangaben vom Server holen", True, "über den gesicherten Agentenkanal")
@@ -710,7 +763,7 @@ def main():
     parser.add_argument("--config", help="Schulkonfiguration (schulkonfiguration.json) von einem Datenträger")
     parser.add_argument("--config-fingerprint", help="Fingerabdruck des Servers aus dem Dashboard; bei --config Pflicht, bestätigt die Herkunft der Datei")
     parser.add_argument("--fingerprint", help="Erweiterte Einrichtung: SHA-256-Fingerabdruck des Serverzertifikats (im Dashboard angezeigt)")
-    parser.add_argument("--code", help="Registrierungscode (besser leer lassen oder --code-stdin: er wird sonst verdeckt abgefragt)")
+    parser.add_argument("--code", help="Registrierungscode (besser leer lassen oder --code-stdin: er steht sonst in der Befehlsliste)")
     parser.add_argument("--code-stdin", action="store_true", help="Code aus der ersten Zeile der Standardeingabe lesen")
     parser.add_argument("--migrate", action="store_true", help="vorhandene Registrierung behalten und nur die neue Agent-Generation installieren")
     parser.add_argument("--repair", action="store_true", help="Einrichtung vervollständigen, Geräteidentität behalten")
@@ -722,8 +775,9 @@ def main():
     parser.add_argument("--prepare-image", action="store_true")
     parser.add_argument("--confirm-hostname", help="bei --prepare-image eines registrierten Geräts: Rechnername zur Bestätigung")
     parser.add_argument("--yes", action="store_true", help="keine Rückfrage bei --prepare-image eines nicht registrierten Geräts")
+    parser.add_argument("--auto", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    JSON = args.json
+    JSON = args.json or args.auto
     if os.geteuid() != 0:
         print("Bitte als root ausführen: sudo schullinux-client-setup", file=sys.stderr)
         return 1
@@ -748,7 +802,7 @@ def main():
     already = registered()
     if args.migrate and not already:
         fail("Vorhandene Registrierung prüfen", "Dieses Gerät ist nicht registriert; --migrate gilt nur für bereits registrierte Clients", "not-registered")
-    if already and not (args.migrate or args.reenroll):
+    if already and not (args.migrate or args.reenroll or args.auto):
         fail("Vorhandene Registrierung prüfen", f"Dieses Gerät ist bereits registriert (Gerät {device_id()}). Eine Neuregistrierung ersetzt Zertifikat und Schlüssel. "
              "Fehlt etwas, genügt: --repair. Wirklich neu registrieren: --reenroll (der Code muss zu diesem Gerät passen).", "already-registered")
     trust, document = establish_trust(args)
@@ -761,7 +815,7 @@ def main():
     if not trust.matches(der):
         fail("Serveridentität überprüfen", "Das Serverzertifikat entspricht nicht der Schulkonfiguration beziehungsweise dem Fingerabdruck. Es wurde nichts gesendet. "
              "Wurde das Zertifikat erneuert, die neue Schulkonfiguration vom Administrator holen.", "identity-mismatch")
-    say("Serveridentität überprüfen", True, {"config": "Schlüssel entspricht der Schulkonfiguration", "stored": "Schlüssel entspricht der gespeicherten Schulkonfiguration",
+    say("Serveridentität überprüfen", True, {"package": "Schlüssel entspricht den Angaben des Setup-Pakets", "config": "Schlüssel entspricht der Schulkonfiguration", "stored": "Schlüssel entspricht der gespeicherten Schulkonfiguration",
                                            "https": "Schlüssel entspricht der über gesichertes HTTPS geladenen Schulkonfiguration", "fingerprint": "Fingerabdruck stimmt"}[trust.method])
     server = trust.server
     url = f"https://{server if ':' not in server else '[' + server + ']'}:{trust.port}"
@@ -778,16 +832,26 @@ def main():
         elif JSON:
             fail("Registrierungscode", "kein Code übergeben", "code-missing")
         else:
-            code = getpass.getpass("Registrierungscode: ").strip()
+            code = input("Registrierungscode: ").strip()
         if not (CODE.fullmatch(code.upper()) or re.fullmatch(r"[A-Za-z0-9_-]{43}", code)):
             fail("Registrierungscode prüfen", "Der Code hat nicht das Format XXXX-XXXX-XXXX", "code-format")
         ok, detail = enroll(url, observed, code.upper() if CODE.fullmatch(code.upper()) else code)
+        if not ok and args.auto and already:
+            # Das Paket wurde erneut installiert (Code verbraucht oder abgelaufen): die vorhandene Registrierung behalten und reparieren.
+            write_school(document)
+            args.config = args.fingerprint = None
+            return run_repair(args)
         if not say("Geräteschlüssel erzeugen, Gerätezertifikat beziehen", ok, detail):
             return finish(False, "Registrierung abgelehnt. Prüfen Sie den Code (er gilt 15 Minuten und nur einmal) und erzeugen Sie im Dashboard bei Bedarf einen neuen.", "enroll-refused")
         data = extras()
         step("code", "ok")
         step("cert", "ok")
-    if document and trust.method in ("config", "https"):
+    if trust.method == "fingerprint":
+        try:
+            _config, document = fetch_pinned_config(trust.server, trust.port, trust.fingerprint)
+        except (OSError, ValueError, http.client.HTTPException) as error:
+            say("Schulkonfiguration laden", False, str(error))
+    if document and trust.method in ("package", "config", "https", "fingerprint"):
         try:
             write_school(document)
             say("Schulkonfiguration speichern", True, str(SCHOOL))

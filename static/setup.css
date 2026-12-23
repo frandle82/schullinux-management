@@ -8,6 +8,12 @@ h1{margin:.2rem 0;font-size:2rem;line-height:1.2}
 h2{margin:0 0 .6rem;font-size:1.15rem}
 .lead{margin:.2rem 0 0;color:var(--muted)}
 .card{background:var(--card);border:1px solid var(--line);border-radius:.75rem;padding:1.1rem 1.25rem;margin:0 0 1rem}
+label{display:block;margin:0 0 .35rem;font-weight:600}
+.code{display:block;width:100%;max-width:20rem;margin:0 0 .8rem;padding:.7rem .9rem;font-size:1.35rem;letter-spacing:.06em;text-transform:uppercase;border:1px solid var(--line);border-radius:.4rem;background:var(--card);color:var(--ink)}
+button.button{border:0;font:inherit;font-weight:600;cursor:pointer}
+button.button:disabled{opacity:.5;cursor:not-allowed}
+input:focus-visible{outline:3px solid #f59e0b;outline-offset:2px}
+details.card>summary{margin:0}
 .facts{margin:0 0 1rem;display:grid;gap:.5rem}
 .facts div{display:grid;grid-template-columns:8rem 1fr;gap:.5rem}
 .facts dt{color:var(--muted)}

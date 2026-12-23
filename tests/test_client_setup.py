@@ -55,13 +55,14 @@ class Fixture(unittest.TestCase):
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 self.send_response(200 if self.path == '/setup/school-config.json' else 404)
-                self.send_header('Content-Length', str(len(doc)))
+                self.send_header('Content-Length', str(len(self.server.doc)))
                 self.end_headers()
-                self.wfile.write(doc if self.path == '/setup/school-config.json' else b'')
+                self.wfile.write(self.server.doc if self.path == '/setup/school-config.json' else b'')
 
             def log_message(self, *args):
                 pass
         httpd = http.server.HTTPServer(('127.0.0.1', 0), Handler)
+        httpd.doc, self.httpd = doc, httpd
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         context.load_cert_chain(crt or self.crt, key or self.key)
         httpd.socket = context.wrap_socket(httpd.socket, server_side=True)
@@ -77,6 +78,11 @@ class Fixture(unittest.TestCase):
 
     def der(self, crt=None):
         return ssl.PEM_cert_to_DER_cert(Path(crt or self.crt).read_text())
+
+
+class StatImportTest(unittest.TestCase):
+    def test_root_owned_file_runs_on_an_existing_file(self):
+        self.assertIn(setup.root_owned_file(__file__), (True, False))
 
 
 class SchoolModuleTest(Fixture):
@@ -113,7 +119,7 @@ def document_fp(test, port):
 
 class TrustTest(Fixture):
     def args(self, **kw):
-        values = dict(server=None, port=None, config=None, fingerprint=None, config_fingerprint=None)
+        values = dict(server=None, port=None, config=None, fingerprint=None, config_fingerprint=None, auto=False)
         values.update(kw)
         return type('A', (), values)()
 
@@ -316,6 +322,66 @@ class MainFlowTest(Fixture):
         self.assertTrue(self.school_file.is_file(), 'Vertrauensanker wurde gespeichert')
         self.assertIn(('install',), self.calls)
         self.assertEqual([c for c in self.calls if c[0] == 'enroll'], [])
+
+    def serve_config(self):
+        port = self.serve()
+        self.httpd.doc = json.dumps(self.document(port)).encode()
+        return port, hashlib.sha256(self.der()).hexdigest()
+
+    def test_enrollment_by_fingerprint_stores_the_school_config(self):
+        port, fingerprint = self.serve_config()
+        code, out = self.main('--json', '--server', '127.0.0.1', '--port', str(port), '--fingerprint', fingerprint, '--code-stdin', stdin='K7MX-48PW-Q9RT\n')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(school.verify(json.loads(self.school_file.read_text()))['server']['tls_sha256'], fingerprint)
+
+    def test_repair_by_fingerprint_stores_the_config_and_refuses_a_wrong_one(self):
+        port, fingerprint = self.serve_config()
+        env = self.repair_env()
+        with env[0], env[1]:
+            code, out = self.main('--json', '--repair', '--port', str(port), '--fingerprint', '0' * 64)
+            self.assertEqual(code, 1)
+            self.assertFalse(self.school_file.exists())
+            code, out = self.main('--json', '--repair', '--port', str(port), '--fingerprint', fingerprint)
+        self.assertEqual(code, 0, out)
+        self.assertTrue(self.school_file.is_file())
+        self.assertEqual([c for c in self.calls if c[0] == 'enroll'], [])
+
+    def autosetup(self, port):
+        path = self.base / 'autosetup.json'
+        path.write_text(json.dumps({'config': self.document(port), 'code': 'K7MX-48PW-Q9RT'}))
+        os.chmod(path, 0o600)
+        return path, patch.object(setup, 'AUTOSETUP', path), None
+
+    def test_setup_package_enrolls_without_any_input_and_removes_the_code(self):
+        port = self.serve()
+        path, place, user = self.autosetup(port)
+        with place, patch.object(setup.os, 'geteuid', lambda: 0), patch.object(setup.os, 'stat', self.root_stat()):
+            code, out = self.main('--auto')
+        self.assertEqual(code, 0, out)
+        self.assertFalse(path.exists())
+        self.assertNotIn('K7MX', out)
+        self.assertEqual([c for c in self.calls if c[0] == 'enroll'][0][3], 'K7MX-48PW-Q9RT')
+        self.assertTrue(self.school_file.is_file())
+
+    def root_stat(self):
+        real = os.stat
+
+        def fake(path, *a, **k):
+            info = real(path, *a, **k)
+            if str(path).endswith('autosetup.json'):
+                return os.stat_result((info.st_mode, info.st_ino, info.st_dev, info.st_nlink, 0, 0, info.st_size, info.st_atime, info.st_mtime, info.st_ctime))
+            return info
+        return fake
+
+    def test_setup_package_with_a_spent_code_repairs_the_existing_registration(self):
+        port = self.serve()
+        path, place, _user = self.autosetup(port)
+        env = self.repair_env()
+        with place, env[0], env[1], patch.object(setup.os, 'stat', self.root_stat()), patch.object(setup, 'enroll', lambda *a: (False, 'Code verbraucht')):
+            code, out = self.main('--auto')
+        self.assertEqual(code, 0, out)
+        self.assertTrue(self.school_file.is_file())
+        self.assertIn(('install',), self.calls)
 
     def test_repair_refuses_an_unconfirmed_file_and_a_foreign_server(self):
         port = self.serve()

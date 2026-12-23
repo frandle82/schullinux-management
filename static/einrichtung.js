@@ -36,8 +36,7 @@ const EG_HELP = {
   download: { title: "Installationspaket herunterladen", text: "Am Schülercomputer im Browser die Einrichtungsadresse dieses Servers öffnen und das Paket herunterladen. Die Adresse muss mit https:// beginnen und darf keine Zertifikatswarnung zeigen. Bei einer Warnung abbrechen und die Schulkonfiguration vom Datenträger verwenden." },
   install: { title: "Installationspaket installieren", text: "Die heruntergeladene Datei per Doppelklick öffnen und die Installation bestätigen. Funktioniert das nicht, im Terminal installieren.",
     rows: f => [egRow(EG_CLIENT, "Administrator des Computers", "Administratorrechte erforderlich (sudo)", 'cd "$(xdg-user-dir DOWNLOAD 2>/dev/null || echo "$HOME/Downloads")"\nsudo apt install ./' + f)] },
-  code: { title: "Registrierungscode eingeben", text: "Im Menü Anwendungen, System, SchulLinux Einrichtung öffnen und den Code eintragen. Der Code gilt 15 Minuten und nur einmal. Er wird verdeckt abgefragt und nicht gespeichert.",
-    rows: () => [egRow(EG_CLIENT, "Administrator des Computers", "Administratorrechte erforderlich (sudo)", "sudo schullinux-client-setup")] },
+  code: { title: "Setup-Paket laden", text: "Am Schülercomputer als Administrator anmelden, die Einrichtungsadresse öffnen, den Code eingeben und „Setup-Paket laden“ wählen. Die Datei doppelklicken und installieren. Mehr ist nicht nötig." },
   zertifikat: { title: "Zertifikatsprüfung erklären", text: "Der Computer sendet den Code erst, nachdem er den Server erkannt hat: entweder über eine gesicherte HTTPS-Verbindung mit gültigem Zertifikat oder anhand der Schulkonfiguration vom Datenträger. Meldet die Einrichtung „Serveridentität nicht bestätigt“, wurde das Serverzertifikat geändert. Der Code wird dann nicht gesendet. Eine neue Schulkonfiguration unter Installationspakete exportieren." },
   anmeldung: { title: "Schüler erstmals anmelden", text: "Der Sitzungsdienst (Benutzererkennung, Bildschirmübertragung) startet erst mit der Anmeldung des Schülerkontos. Bis dahin zeigt die Funktionsprüfung „Der Sitzungsdienst wird nach der nächsten Anmeldung des Schülers verfügbar“. Das ist kein Fehler." },
   sitzung: { title: "Sitzung neu starten", text: "Zeigt ein Gerät nach der Anmeldung keine Benutzererkennung, meldet sich der Schüler ab und wieder an. Es wird nichts automatisch neu gestartet und kein Schüler wird ohne Ankündigung abgemeldet." },
@@ -46,10 +45,7 @@ const EG_HELP = {
   einsammeln: { title: "Dateien einsammeln", text: "Im Dashboard unter Dateien Geräte auswählen und „Einsammeln“ starten. Abgaben werden nie stillschweigend gelöscht; die Dateien kommen als ZIP-Archiv." },
   internet: { title: "Internetsperre prüfen", text: "Im Dashboard unter Internet das Gerät auswählen und „Status aktualisieren“ wählen. Die Anzeige stammt vom Gerät selbst. Ohne hinterlegtes Schulnetz kann die Sperre nicht eingerichtet werden." },
   update: { title: "Agent aktualisieren", text: "Agenten werden zentral unter „Agenten und Updates“ aktualisiert: zuerst ein Pilotgerät, danach raumweise, höchstens vier gleichzeitig (einstellbar). Ein fehlgeschlagener Start setzt den Agenten automatisch auf die gesicherte Version zurück. Am einzelnen Computer ist nichts zu tun." },
-  reparatur: { title: "Fehlerhafte Installation reparieren", text: "Die Reparatur behält die Geräteidentität und ergänzt nur, was fehlt. Zertifikate und Schlüssel werden nicht gelöscht.",
-    rows: () => [egRow(EG_CLIENT, "Administrator des Computers", "Administratorrechte erforderlich (sudo)", "sudo schullinux-client-setup --repair")] },
-  neuregistrieren: { title: "Gerät erneut registrieren", text: "Nur bei Identitätsproblemen (gesperrte Registrierung, doppelte Geräteidentität, geklontes Image). Zuerst im Dashboard einen neuen Code für das Gerät erzeugen, danach am Computer die Einrichtung mit Neuregistrierung starten. Die alte Registrierung wird dabei ersetzt.",
-    rows: () => [egRow(EG_CLIENT, "Administrator des Computers", "Administratorrechte erforderlich (sudo)", "sudo schullinux-client-setup --reenroll")] },
+  reparatur: { title: "Computer reparieren", text: "Beim Gerät auf „Neuen Code erzeugen“ gehen, am Computer die Einrichtungsadresse öffnen, den Code eingeben, das Setup-Paket laden und installieren. Das gilt auch nach Änderungen am Server. Gerätename und Raum bleiben erhalten." },
   ausser: { title: "Gerät sicher außer Betrieb nehmen", text: "Erst im Dashboard unter Geräte die Registrierung des Geräts widerrufen, damit es sich nicht mehr verbinden kann. Danach am Computer den Agenten beenden und das Paket entfernen. Schülerdateien und Abgaben bleiben unberührt.",
     rows: () => [egRow(EG_CLIENT, "Administrator des Computers", "Administratorrechte erforderlich (sudo)", "sudo systemctl disable --now schullinux-agent\nsudo apt remove schullinux-client")] }
 };
@@ -168,22 +164,22 @@ async function egDownloadConfig(button) {
 $("#pkg-reload").addEventListener("click", egLoadPackages);
 
 // Diagnose und Reparatur
-const egRepairs = { code: "Neuen Code erzeugen", reenroll: "Kontrolliert neu registrieren", client_repair: "Am Computer reparieren", update: "Agent aktualisieren", recheck: "Später erneut prüfen" };
+const egRepairs = { code: "Neuen Code erzeugen", reenroll: "Kontrolliert neu registrieren", client_repair: "Neues Setup-Paket installieren", update: "Agent aktualisieren", recheck: "Später erneut prüfen" };
 async function egLoadDiag() {
   const box = $("#diag-list"); stateLine(box, "loading", "Diagnose wird gelesen …");
   try {
     egDiag = await api("/api/onboarding/diagnosis");
-    if (!egDiag.devices.length) return box.replaceChildren(el("p", { className: "state empty" }, "Bei keinem registrierten Gerät liegt ein Problem vor."), egHelp("reparatur"), egHelp("neuregistrieren"), egHelp("ausser"));
+    if (!egDiag.devices.length) return box.replaceChildren(el("p", { className: "state empty" }, "Bei keinem registrierten Gerät liegt ein Problem vor."), egHelp("reparatur"), egHelp("ausser"));
     const cards = egDiag.devices.map(d => el("article", { className: "eg-diag-card" }, el("h3", {}, text(d.name), " ", el("span", { className: "hint" }, text(d.room || "Ohne Raum"))),
       el("ul", { className: "eg-problems" }, ...d.problems.map(p => el("li", {}, egChip(p.level === "error" ? "bad" : "warn", p.level === "error" ? "Fehler" : "Hinweis"), " ", text(p.text), " ", egRepairButton(d, p)))),
       el("button", { type: "button", className: "quiet small", onclick: () => wizOpen(d.device_id) }, "Funktionsprüfung öffnen")));
-    box.replaceChildren(...cards, egHelp("reparatur"), egHelp("neuregistrieren"), egHelp("update"), egHelp("ausser"));
+    box.replaceChildren(...cards, egHelp("reparatur"), egHelp("update"), egHelp("ausser"));
   } catch (e) { egErr(box, e); }
 }
 function egRepairButton(d, p) {
   if (p.repair === "update") return el("button", { type: "button", className: "quiet small", onclick: () => egUpdateOne(d) }, egRepairs.update);
   if (p.repair === "code" || p.repair === "reenroll") return el("button", { type: "button", className: "quiet small", onclick: () => wizOpen(d.device_id) }, p.repair === "code" ? egRepairs.code : egRepairs.reenroll);
-  return el("span", { className: "hint" }, "Reparatur: " + egRepairs[p.repair] + (p.repair === "client_repair" ? " (Befehl unten)" : ""));
+  return el("span", { className: "hint" }, "Reparatur: " + egRepairs[p.repair] + (p.repair === "client_repair" ? " (Anleitung unten)" : ""));
 }
 async function egUpdateOne(d) {
   try { const r = await api("/api/agent-updates/start", { method: "POST", body: JSON.stringify({ device_ids: [d.device_id] }) }); message(r.created && r.created.length ? "Update für " + d.name + " vorgemerkt" : "Nichts vorgemerkt: " + ((r.skipped || [])[0] || {}).reason, !(r.created && r.created.length)); egLoadDiag(); }

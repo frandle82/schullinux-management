@@ -330,6 +330,24 @@ def create_token(c, device_id, username, features=None):
     return display_code(code), now + TOKEN_TTL
 
 
+def peek_code(connect, token, address=None):
+    """Prüft einen Registrierungscode, ohne ihn zu verbrauchen (Download des Setup-Pakets). Rückgabe: Anzeigeform. Fehlversuche zählen wie bei der Registrierung."""
+    wait = enroll_wait(address)
+    if wait:
+        raise EnrollLocked(wait)
+    try:
+        token = normalize_token(token)
+    except PermissionError:
+        enroll_failed(address)
+        raise
+    with connect() as c:
+        row = c.execute("SELECT 1 FROM enrollment_tokens WHERE token_hash=? AND used_at IS NULL AND expires_at>?", (token_hash(token), int(time.time()))).fetchone()
+    if not row:
+        enroll_failed(address)
+        raise PermissionError("Registrierungscode ungültig, abgelaufen oder bereits verwendet")
+    return display_code(token)
+
+
 def clean_features(value):
     """Gewählte Funktionen des Geräts; unbekannte Schlüssel fallen weg, fehlende gelten als aktiviert (außer Fernsteuerung)."""
     value = value if isinstance(value, dict) else {}

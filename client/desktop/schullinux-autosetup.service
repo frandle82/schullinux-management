@@ -1,0 +1,11 @@
+[Unit]
+Description=SchulLinux Einrichtung aus dem Setup-Paket
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/schullinux/autosetup.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/schullinux-client-setup --auto
+StandardOutput=truncate:/run/schullinux-autosetup.jsonl
+TimeoutStartSec=600

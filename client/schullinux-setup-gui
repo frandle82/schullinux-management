@@ -14,6 +14,7 @@ import schullinux_school as school  # noqa: E402
 
 SCHOOL = Path("/etc/schullinux/school.json")
 HELPER = str(LIB / "schullinux-setup-helper")
+AUTO_LOG = Path("/run/schullinux-autosetup.jsonl")
 MESSAGES = {
     "code-format": "Der Code hat nicht das Format XXXX-XXXX-XXXX.",
     "enroll-refused": "Der Code wurde abgelehnt. Er gilt 15 Minuten und nur einmal. Bitten Sie den Administrator, im Dashboard einen neuen Code zu erzeugen.",
@@ -173,6 +174,43 @@ def main():
             box.pack_start(scroll, True, True, 0)
             self.load_stored()
             self.refresh()
+            self.auto_seen = 0
+            if AUTO_LOG.is_file():
+                self.busy = True
+                self.say("Die Einrichtung aus dem Setup-Paket läuft …")
+                if self.follow_auto():
+                    GLib.timeout_add(1000, self.follow_auto)
+
+        def follow_auto(self):
+            """Zeigt den Verlauf der automatischen Einrichtung; liefert False, sobald das Ergebnis da ist."""
+            try:
+                lines = AUTO_LOG.read_text(encoding="utf-8").split("\n")[:-1]
+            except OSError:
+                return True
+            fresh, self.auto_seen = lines[self.auto_seen:], len(lines)
+            for line in fresh:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if self.show_event(event):
+                    self.busy = False
+                    self.registered = agent_registered() or self.registered
+                    self.progress.set_fraction(1.0 if event.get("ok") else 0.0)
+                    self.say(("✓ " if event.get("ok") else "✗ ") + event.get("message", "") + ("" if event.get("ok") else " Bitte unter /setup ein neues Setup-Paket laden."))
+                    self.refresh()
+                    return False
+            self.progress.pulse()
+            return True
+
+        def show_event(self, event):
+            """Fügt einen Schritt oder eine Prüfung an; True beim Ergebnis."""
+            kind = event.get("event")
+            if kind == "step":
+                self.add_row("✓" if event.get("ok") else "✗", event.get("name", "") + (" – " + event["detail"] if event.get("detail") else ""))
+            elif kind == "check":
+                self.add_row(MARKS.get(event.get("state"), "?"), f"{event.get('id')}: {event.get('detail', '')}")
+            return kind == "result"
 
         # Zustand
         def refresh(self):
@@ -326,13 +364,10 @@ def main():
                             event = json.loads(line)
                         except ValueError:
                             continue
-                        kind = event.get("event")
-                        if kind == "step":
-                            GLib.idle_add(self.add_row, "✓" if event.get("ok") else "✗", event.get("name", "") + (" – " + event["detail"] if event.get("detail") else ""))
-                        elif kind == "check":
-                            GLib.idle_add(self.add_row, MARKS.get(event.get("state"), "?"), f"{event.get('id')}: {event.get('detail', '')}")
-                        elif kind == "result":
+                        if event.get("event") == "result":
                             outcome = event
+                        else:
+                            GLib.idle_add(lambda e: self.show_event(e) and False, event)
                     code = process.wait()
                     if code in (126, 127) and not outcome.get("message"):
                         outcome = {"ok": False, "message": "Die Anmeldung als Administrator wurde abgebrochen oder abgelehnt.", "code": "auth"}

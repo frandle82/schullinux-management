@@ -4,7 +4,7 @@ Alles hier ist Lesen, Prüfen oder Speichern von Meldungen. Das Modul führt nic
 noch private Geräteschlüssel. Prüfungen melden nur, was tatsächlich geprüft wurde (Datei gelesen, Port verbunden, Signatur verifiziert).
 Vertrauensmodell: docs/ONBOARDING.md.
 """
-import base64, certlife, hashlib, importlib.machinery, importlib.util, ipaddress, json, os, re, socket, ssl, subprocess, tempfile, time
+import base64, certlife, hashlib, importlib.machinery, importlib.util, io, ipaddress, json, os, re, socket, ssl, subprocess, tarfile, tempfile, time
 from pathlib import Path
 
 _loader = importlib.machinery.SourceFileLoader("schullinux_school", str(Path(__file__).resolve().parent / "client" / "schullinux_school.py"))
@@ -452,6 +452,49 @@ def build_school_config(ctx, at=None):
 def verify_school_config(document, at=None):
     """Prüfung wie auf dem Client (dieselbe Datei client/schullinux_school.py): beweist Unversehrtheit, nicht Herkunft (docs/ONBOARDING.md)."""
     return school.verify(document, at)
+
+
+def personal_package(raw, document, code, stamp):
+    """Das Installationspaket mit den Angaben dieses Servers und dem Registrierungscode: Die Installation richtet den Computer ohne weitere Eingaben ein.
+    Ergänzt wird nur die Datei /etc/schullinux/autosetup.json (nur root lesbar); die Version erhält einen Zusatz, damit sich ein neu geladenes
+    Paket über ein bereits installiertes installieren lässt. ValueError, wenn das Paket die automatische Einrichtung nicht kann."""
+    members, offset = [], 8
+    while offset + 60 <= len(raw):
+        name, size = raw[offset:offset + 16].decode().strip().rstrip("/"), int(raw[offset + 48:offset + 58])
+        members.append((name, raw[offset + 60:offset + 60 + size]))
+        offset += 60 + size + size % 2
+    parts = dict(members)
+
+    def rewrite(data, change, extra=()):
+        out = io.BytesIO()
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as source, tarfile.open(fileobj=out, mode="w:gz", format=tarfile.GNU_FORMAT) as target:
+            for info in source.getmembers():
+                content = source.extractfile(info).read() if info.isfile() else None
+                if content is not None:
+                    content = change(info.name, content)
+                    info.size = len(content)
+                target.addfile(info, None if content is None else io.BytesIO(content))
+            for info, content in extra:
+                target.addfile(info, None if content is None else io.BytesIO(content))
+        return out.getvalue()
+
+    def entry(name, content, mode):
+        info = tarfile.TarInfo(name)
+        info.type, info.size, info.mode = (tarfile.DIRTYPE if content is None else tarfile.REGTYPE), len(content or b""), mode
+        info.uname = info.gname = "root"
+        return info, content
+
+    with tarfile.open(fileobj=io.BytesIO(parts["control.tar.gz"]), mode="r:gz") as control:
+        if "./postinst" not in control.getnames():
+            raise ValueError("Das Installationspaket auf dem Server ist veraltet und kann sich nicht selbst einrichten: Paket neu bauen")
+    control = rewrite(parts["control.tar.gz"], lambda name, content: re.sub(rb"(?m)^(Version: [^\n]+)$", rb"\1+setup%d" % stamp, content) if name == "./control" else content)
+    settings = json.dumps({"config": document, "code": code}).encode()
+    data = rewrite(parts["data.tar.gz"], lambda name, content: content,
+                   [entry("./etc", None, 0o755), entry("./etc/schullinux", None, 0o755), entry("./etc/schullinux/autosetup.json", settings, 0o600)])
+    out = b"!<arch>\n"
+    for name, content in (("debian-binary", parts["debian-binary"]), ("control.tar.gz", control), ("data.tar.gz", data)):
+        out += f"{name + '/':<16}{0:<12}{0:<6}{0:<6}{'100644':<8}{len(content):<10}`\n".encode() + content + (b"\n" if len(content) % 2 else b"")
+    return out
 
 
 def public_info(ctx):

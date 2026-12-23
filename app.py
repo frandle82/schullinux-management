@@ -1748,6 +1748,16 @@ def setup_public(env,start,path):
   raw=json.dumps(document,indent=1,ensure_ascii=True).encode()
   start("200 OK",[("Content-Type","application/json"),("Content-Length",str(len(raw))),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),("Content-Disposition",'attachment; filename="schulkonfiguration.json"')]);return [raw]
  return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
+def setup_package(env,start):
+ """Setup-Paket für genau den Computer, zu dem der Code gehört. Ohne gültigen Code gibt es nichts; der Code wird erst bei der Einrichtung verbraucht."""
+ d=body(env)
+ try:code=agent_server.peek_code(con,d.get("code") if isinstance(d,dict) else None,enroll_address(env))
+ except agent_server.EnrollLocked as e:return respond(start,"429 Too Many Requests",{"error":f"Zu viele Fehlversuche. Bitte {e.wait} Sekunden warten."},[("Retry-After",str(e.wait))])
+ package=onboarding_ctx().get("package")
+ if not package:return respond(start,"503 Service Unavailable",{"error":"Auf dem Server liegt kein Installationspaket"})
+ try:raw=onboarding.personal_package((client_dir()/package["file"]).read_bytes(),school_config_cached(),code,int(time.time()))
+ except (OSError,ValueError) as e:return respond(start,"503 Service Unavailable",{"error":str(e)})
+ start("200 OK",[("Content-Type","application/vnd.debian.binary-package"),("Content-Length",str(len(raw))),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),("Content-Disposition",'attachment; filename="schullinux-setup.deb"')]);return [raw]
 def update_api(env,start,path,method):
  """Verwaltung der zentralen Agent-Updates; ausschließlich Administratoren (docs/AGENT_UPDATE.md)."""
  def names():
@@ -2561,6 +2571,7 @@ def application(env,start):
   if env["PATH_INFO"]=="/favicon.ico":start("204 No Content",[("Cache-Control","max-age=86400")]);return [b""]  # kein Symbol: ohne Antwort meldet jeder Browser einen Konsolenfehler (C17-018)
   if env["PATH_INFO"].startswith("/static/"): return static_file(env["PATH_INFO"],start)
   if env["PATH_INFO"].startswith("/client/") and env["REQUEST_METHOD"] in ("GET","HEAD"):return client_download(env["PATH_INFO"],start)
+  if env["PATH_INFO"]=="/setup/package" and env["REQUEST_METHOD"]=="POST":return setup_package(env,start)
   if (env["PATH_INFO"]=="/setup" or env["PATH_INFO"].startswith("/setup/")) and env["REQUEST_METHOD"] in ("GET","HEAD"):return setup_public(env,start,env["PATH_INFO"])
   if env["PATH_INFO"] in ("/","/index.html"):
    raw=(Path(__file__).parent/"static/index.html").read_bytes();start("200 OK",[("Content-Type","text/html; charset=utf-8"),("Content-Length",str(len(raw))),("Content-Security-Policy","default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; base-uri 'none'; frame-ancestors 'none'")]);return [raw]

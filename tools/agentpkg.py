@@ -206,8 +206,20 @@ def deb_payload():
     files["usr/bin/schullinux-setup-gui"] = ((ROOT / "client" / "schullinux-setup-gui").read_bytes(), 0o755)
     files["usr/share/applications/schullinux-setup.desktop"] = ((ROOT / "client" / "desktop" / "schullinux-setup.desktop").read_bytes(), 0o644)
     files["usr/share/polkit-1/actions/de.schullinux.setup.policy"] = ((ROOT / "client" / "desktop" / "de.schullinux.setup.policy").read_bytes(), 0o644)
+    files["usr/lib/systemd/system/schullinux-autosetup.service"] = ((ROOT / "client" / "desktop" / "schullinux-autosetup.service").read_bytes(), 0o644)
     files["usr/lib/systemd/system/schullinux-firstboot.service"] = ((ROOT / "client" / "desktop" / "schullinux-firstboot.service").read_bytes(), 0o644)
     return files
+
+
+# Aus dem Setup-Paket (onboarding.personal_package) liegt autosetup.json bei: dann richtet sich der Computer selbst ein. Ohne die Datei geschieht nichts.
+POSTINST = b"""#!/bin/sh
+set -e
+if [ "$1" = configure ] && [ -f /etc/schullinux/autosetup.json ] && [ -d /run/systemd/system ]; then
+ rm -f /run/schullinux-autosetup.jsonl
+ systemctl daemon-reload || true
+ systemctl restart --no-block schullinux-autosetup.service || true
+fi
+"""
 
 
 def build_deb(version):
@@ -220,7 +232,7 @@ def build_deb(version):
                f"Depends: {DEB_DEPENDS}\nMaintainer: SchulLinux <noreply@schullinux.invalid>\n"
                "Description: SchulLinux Client-Einrichtung\n Installiert den SchulLinux-Agenten samt Wartungs-, Update- und Dateiuebertragungskomponenten.\n"
                " Einrichtung: Menue Anwendungen, System, SchulLinux Einrichtung (oder sudo schullinux-client-setup)\n").encode()
-    control_entries = [("./", b"", 0o755, True), ("./control", control, 0o644, False), ("./md5sums", md5, 0o644, False)]
+    control_entries = [("./", b"", 0o755, True), ("./control", control, 0o644, False), ("./md5sums", md5, 0o644, False), ("./postinst", POSTINST, 0o755, False)]
     data = [("./" + n if not n.startswith("./") else n, d, m, dr) for n, d, m, dr in data_entries]
     return ar_archive([("debian-binary", b"2.0\n"), ("control.tar.gz", gz_tar(control_entries)), ("data.tar.gz", gz_tar(data))])
 

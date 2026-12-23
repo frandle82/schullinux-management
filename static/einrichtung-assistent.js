@@ -1,7 +1,7 @@
 "use strict";
 // Einrichtungsassistent (fünf Schritte) und Serienanlage. Registrierungscodes liegen nur im Arbeitsspeicher dieser Seite:
 // nicht in der Adresse, nicht im Speicher des Browsers, nicht im Protokoll. Nach einem Neuladen werden sie nie wiederhergestellt.
-const WIZ_STEPS = ["Voraussetzungen", "Gerät festlegen", "Paket bereitstellen", "Code eingeben", "Funktionen prüfen"];
+const WIZ_STEPS = ["Voraussetzungen", "Gerät festlegen", "Seite öffnen", "Code eingeben", "Funktionen prüfen"];
 let wiz = null, wizTick = null, bulk = null;
 function wizFresh() { return { step: 1, pre: null, catalog: null, form: { name: "", room: "", newRoom: "", features: null }, device: null, detail: null, code: null, dom: {}, busy: false }; }
 wiz = wizFresh();
@@ -90,14 +90,15 @@ async function wizStep2(stage) {
   stage.append(el("p", { className: "hint" }, "Das Gerät wird jetzt noch nicht registriert: Es entsteht ein vorbereiteter Eintrag ohne Adresse und ohne Code."), form);
 }
 
-// Schritt 3: Paket am Computer bereitstellen
+// Schritt 3: Einrichtungsseite am Computer öffnen
 function wizStep3(stage) {
-  const url = location.origin + "/setup", p = egInfo && egInfo.package, copy = el("button", { type: "button", className: "quiet", onclick: () => egCopy(url, copy) }, "Adresse kopieren");
+  const url = location.origin + "/setup", copy = el("button", { type: "button", className: "quiet", onclick: () => egCopy(url, copy) }, "Adresse kopieren");
   const qr = el("figure", { className: "eg-qr" }); try { qr.append(qrSvg(url, "QR-Code der Einrichtungsadresse")); } catch (e) { qr.append(el("p", { className: "state error" }, "QR-Code nicht möglich")); } qr.append(el("figcaption", {}, "Zum Abtippen am Computer"));
-  stage.append(el("h2", {}, "3. Installationspaket bereitstellen"), el("p", {}, "Am Schülercomputer im Browser diese Adresse öffnen und das Paket herunterladen, danach per Doppelklick installieren:"),
-    el("div", { className: "eg-pkg" }, el("div", {}, el("p", { className: "eg-url mono" }, url), el("div", { className: "eg-actions" }, copy, p ? el("a", { className: "button quiet", href: p.url, download: p.file }, "Paket hier herunterladen (für USB-Stick)") : ""),
-      p ? el("p", { className: "hint" }, "Paket: " + p.file) : el("p", { className: "state error", role: "alert" }, "Auf dem Server liegt kein Installationspaket.")), qr),
-    el("p", { className: "hint" }, "Öffnet der Browser die Adresse mit einer Zertifikatswarnung, nicht fortfahren. Dann stattdessen die Schulkonfiguration vom Datenträger verwenden (Installationspakete)."), egHelp("download"), egHelp("install"), wizNav(wiz.device ? null : () => wizGo(2), () => wizGo(4), "Das Paket ist installiert", !p));
+  const p = egInfo && egInfo.package;
+  stage.append(el("h2", {}, "3. Einrichtungsseite öffnen"), el("p", {}, "Am Schülercomputer als Administrator anmelden und im Browser diese Adresse öffnen:"),
+    el("div", { className: "eg-pkg" }, el("div", {}, el("p", { className: "eg-url mono" }, url), el("div", { className: "eg-actions" }, copy),
+      egInfo && !p ? el("p", { className: "state error", role: "alert" }, "Auf dem Server liegt kein Installationspaket.") : ""), qr),
+    el("p", { className: "hint" }, "Die Seite fragt nach dem Code aus dem nächsten Schritt und liefert dann das fertige Setup-Paket."), wizNav(wiz.device ? null : () => wizGo(2), () => wizGo(4), "Weiter zum Code", !!egInfo && !p));
 }
 
 // Schritt 4: Code erzeugen, anzeigen, Fortschritt beobachten
@@ -118,13 +119,13 @@ function wizStep4(stage) {
     if (wiz.code && wiz.code.expires_at > Math.floor(Date.now() / 1000)) {
       const code = el("p", { className: "eg-code mono", "aria-label": "Registrierungscode " + wiz.code.code.split("").join(" ") }, wiz.code.code), left = el("span", { className: "mono", role: "timer" }, egLeft(wiz.code.expires_at)); wiz.dom.left = left;
       const copy = el("button", { type: "button", className: "quiet", onclick: () => egCopy(wiz.code.code, copy) }, "Code kopieren");
-      area.replaceChildren(code, el("p", { className: "hint" }, "Noch gültig: ", left, " Minuten. Am Computer im Programm „SchulLinux Einrichtung“ eingeben. Server: " + wiz.code.server), el("div", { className: "eg-actions" }, copy,
+      area.replaceChildren(code, el("p", { className: "hint" }, "Noch gültig: ", left, " Minuten. Am Computer auf der Einrichtungsseite eingeben, Setup-Paket laden und installieren."), el("div", { className: "eg-actions" }, copy,
         el("button", { type: "button", className: "quiet", onclick: () => act(true) }, "Neuen Code erzeugen"), el("button", { type: "button", className: "quiet danger-text", onclick: cancel }, "Abbrechen und Code widerrufen")));
       wizTick = setInterval(() => { if (!wiz.code || wiz.code.expires_at <= Math.floor(Date.now() / 1000)) { wiz.code = null; wiz.expired = true; clearInterval(wizTick); show(); } else left.textContent = egLeft(wiz.code.expires_at); }, 1000);
     } else if (state === "code_aktiv" || state === "code_abgelaufen" || wiz.expired) {
       area.replaceChildren(el("p", { className: "state " + (state === "code_aktiv" ? "" : "error"), role: "status" }, state === "code_aktiv" ? "Ein Code ist aktiv. Aus Sicherheitsgründen wird er nicht erneut angezeigt. Erzeugen Sie bei Bedarf einen neuen." : "Der Code ist abgelaufen."),
         el("button", { type: "button", onclick: () => act(true) }, "Neuen Code erzeugen"));
-    } else area.replaceChildren(el("label", { className: "check-row" }, ready, " Das Paket ist installiert und das Programm „SchulLinux Einrichtung“ ist geöffnet."), revoked ? el("p", { className: "notice" }, "Die bisherige Registrierung dieses Geräts ist gesperrt. Beim Erzeugen des Codes wird sie durch eine neue ersetzt.") : "", go);
+    } else area.replaceChildren(el("label", { className: "check-row" }, ready, " Die Einrichtungsseite ist am Computer geöffnet."), revoked ? el("p", { className: "notice" }, "Die bisherige Registrierung dieses Geräts ist gesperrt. Beim Erzeugen des Codes wird sie durch eine neue ersetzt.") : "", go);
   };
   const act = async replace => { error.textContent = ""; try { await wizMint(replace); wiz.expired = false; show(); wizProgress(); } catch (e) { error.textContent = e.message; } };
   const cancel = async () => { if (!confirm("Code widerrufen? Das Gerät bleibt vorbereitet.")) return; try { await api("/api/onboarding/revoke-code", { method: "POST", body: JSON.stringify({ device_id: wiz.device }) }); wiz.code = null; await wizLoadDevice(); wizGo(3); } catch (e) { error.textContent = e.message; } };
@@ -164,7 +165,7 @@ function wizChecks() {
       el("div", {}, el("strong", {}, c.label), " ", el("span", { className: "level" }, "Stufe: " + (egLevels[c.level] || c.level)), c.detail ? el("p", { className: "hint" }, text(c.detail)) : "")))))));
   const problems = d.diagnosis.problems;
   wiz.dom.problems.replaceChildren(el("h3", {}, "Hinweise zur Reparatur"), problems.length ? el("ul", { className: "eg-problems" }, ...problems.map(p => el("li", {}, egChip(p.level === "error" ? "bad" : "warn", p.level === "error" ? "Fehler" : "Hinweis"), " ", text(p.text), " ", wizRepair(p)))) : el("p", { className: "state empty" }, "Keine bekannten Probleme."),
-    problems.some(p => p.repair === "client_repair") ? egHelp("reparatur") : "", problems.some(p => p.repair === "reenroll" || p.repair === "code") ? egHelp("neuregistrieren") : "");
+    problems.some(p => p.repair === "client_repair") ? egHelp("reparatur") : "", problems.some(p => p.repair === "reenroll" || p.repair === "code") ? egHelp("reparatur") : "");
 }
 function wizRepair(p) {
   if (p.repair === "update") return el("button", { type: "button", className: "quiet small", onclick: () => egUpdateOne({ device_id: wiz.device, name: wiz.detail.device.name }) }, egRepairs.update);
