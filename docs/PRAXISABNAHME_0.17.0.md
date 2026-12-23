@@ -1267,3 +1267,12 @@ Die Aufträge enden erwartungsgemäß `failed` (Geräte nicht erreichbar); kein 
 
 
 Manifest Agent 0.9.0: Der Testserver hat die Fassung aus `c51f7ea` eingetragen und liegen (`9688f4e5b992`), der Zweig behält die ältere (`2d078443a256`). Wird der Paketordner des Zweigs dort eingespielt, ist laut Code für 0.9.0 „Manifest weicht von der bereits freigegebenen Version ab“ zu erwarten; neuere Pakete sind nicht betroffen.
+
+## Nachtrag: Release-Schlüssel erzeugt (23.12.2026)
+
+Auf Auftrag von Andreas mit `agentpkg.py keygen --role release` erzeugt, Kennung `ab3e0e03b98a5a20`, Signaturprobe mit dem Paar bestanden; Kennung in `deployment/release-keys.txt` freigeschaltet (`scripts/test.sh` Exit 0, 1321 Tests).
+
+- Privater Teil: `~/.schullinux-signing/release-signing.key` auf dem Entwicklungsrechner, Rechte 0600, **ohne Passwort, ohne Zweitkopie**; lesbar für jedes Programm des Kontos, auch Agenten. Das erfüllt `docs/UPDATE_SECURITY.md` (offline, eigene Signaturstation) noch nicht.
+- Öffentlicher Teil: liegt neben dem privaten Schlüssel, noch nicht in `deployment/trust/` (sonst weicht das vorhandene `.deb` von `client/` ab).
+- **C17-045 bleibt offen:** noch kein Paket mit dem Release-Schlüssel signiert, Entwicklungsschlüssel nicht widerrufen.
+
