@@ -1,5 +1,7 @@
 # Übergabe
 
+**Stand 23.12.2026:** Entwicklungszweig, Prüfbericht und `main` zusammengeführt; Arbeit geht von `main` aus, frühere Zweignamen unten sind historisch. Gesamturteil weiterhin **BLOCKIERT** (`docs/PRAXISABNAHME_0.17.0.md`): Release-Schlüssel `ab3e0e03b98a5a20` freigeschaltet, aber noch nichts damit signiert (C17-045); die aus `main` übernommenen Härtungen (Wiederherstellung, Größenprüfung beim Einsammeln, Agent 0.9.14, Nginx-Upload) sind mit diesem Gesamtstand nicht praktisch geprüft. Kein Tag, kein Release.
+
 ## Verbindlicher Sitzungsstart
 Vor der ersten fachlichen Anfrage die Skill-Prüfung gemäß `docs/SKILL_PREFLIGHT.md` durchführen. REA ist für UI-Arbeit verbindlich; ohne verifizierten Original-Skill keine UI-Implementierung. Fehlende Skills und Installationsbedarf ausdrücklich melden.
 Start: Repository und Branch prüfen, AGENTS.md lesen, docs/CURRENT_STATE.md und ROADMAP.md abgleichen. Keine Installation oder Veröffentlichung ohne Freigabe.
