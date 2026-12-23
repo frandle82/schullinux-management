@@ -1289,7 +1289,9 @@ Eingespielt mit `scripts/update.sh` (Sicherung `/var/backups/schullinux-CFn1qMkw
 
 ### C17-049 (P1) – Einsammeln verwirft jede Datei
 
-`sftp_submission_size` (aus `8290dbd`, über `main` übernommen) erwartet in `ls -ln` eine Zahl als Linkanzahl. OpenSSH auf dem Testserver gibt `?` aus (`-rw-r-----    ? 994      977             9 Dec 23 07:43 abgabe/...`). Folge: Jede Abgabe wird mit „Dateigröße vor dem Abruf nicht feststellbar“ abgelehnt, auch eine Datei mit 9 Byte; der Auftrag endet `failed`. Betroffen sind Einsammeln und nach Quelltext auch Prüfungsabgaben (gleiche Funktion, nicht separat geprüft). Die Dateien bleiben auf dem Gerät. Die Unittests bildeten die Ausgabe mit einer Zahl nach. Status: offen.
+`sftp_submission_size` (aus `8290dbd`, über `main` übernommen) erwartet in `ls -ln` eine Zahl als Linkanzahl. OpenSSH auf dem Testserver gibt `?` aus (`-rw-r-----    ? 994      977             9 Dec 23 07:43 abgabe/...`). Folge: Jede Abgabe wird mit „Dateigröße vor dem Abruf nicht feststellbar“ abgelehnt, auch eine Datei mit 9 Byte; der Auftrag endet `failed`. Betroffen sind Einsammeln und nach Quelltext auch Prüfungsabgaben (gleiche Funktion, nicht separat geprüft). Die Dateien bleiben auf dem Gerät. Die Unittests bildeten die Ausgabe mit einer Zahl nach. Status: behoben (Nachprüfung unten).
 
 Testdateien, Testkonto und Arbeitsverzeichnisse entfernt. Gerät 3 läuft mit 0.9.14, Gerät 4 unverändert.
+
+**Behoben und nachgeprüft (`aab501b`, 23.12.2026).** Das Muster lässt `?` zu; Regressionstest mit den echten Zeilen (schlägt ohne die Korrektur fehl), `scripts/test.sh` Exit 0 (1325 Tests). Am Testserver: manuelles Einsammeln holt die 9-Byte-Datei ab und verwirft die 101-MiB-Datei „vor dem Abruf“; Prüfungsende mit Einsammeln `ok`, Zusammenfassung „vollständig“, Archiv enthält die Schülerdatei; kein Traceback. Testdateien und Testkonto entfernt, die Testprüfung „QA C17-049“ bleibt in der Historie. Sicherung: `/var/backups/c49-20261223`.
 
