@@ -291,6 +291,16 @@ class PublicPageTest(Base):
 class SetupPackageTest(Base):
     """/setup/package: mit gültigem Code ein Paket, das sich selbst einrichtet."""
 
+    def setUp(self):
+        super().setUp()
+        # Die Sperre nach Fehlversuchen ist prozessweit; ohne Rücksetzen scheitern spätere Testmodule an ihr.
+        def unlock():
+            agent_server.ENROLL_FAILS.clear()
+            agent_server.ENROLL_ADDR.clear()
+            agent_server.ENROLL_LOCKED[0] = 0.0
+        unlock()
+        self.addCleanup(unlock)
+
     def real_package(self):
         import importlib.util
         spec = importlib.util.spec_from_file_location('agentpkg_t', ROOT / 'tools' / 'agentpkg.py')
