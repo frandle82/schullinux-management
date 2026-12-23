@@ -1276,3 +1276,20 @@ Auf Auftrag von Andreas mit `agentpkg.py keygen --role release` erzeugt, Kennung
 - Öffentlicher Teil: liegt neben dem privaten Schlüssel, noch nicht in `deployment/trust/` (sonst weicht das vorhandene `.deb` von `client/` ab).
 - **C17-045 bleibt offen:** noch kein Paket mit dem Release-Schlüssel signiert, Entwicklungsschlüssel nicht widerrufen.
 
+## Nachtrag: `main` (`cc85de3`) auf dem Testserver, Härtungen geprüft (23.12.2026)
+
+Eingespielt mit `scripts/update.sh` (Sicherung `/var/backups/schullinux-CFn1qMkw`), Gerät 3 per Agenten-Update.
+
+| Härtung | Ergebnis |
+| --- | --- |
+| Nginx-Upload-Route auf `Connection "close"` | alte Route migriert, `nginx -t` ok, `--check` Exit 0; 3 Abschnitte zu 8 MiB über 8443 angenommen (0,2 bis 0,6 s) |
+| Wiederherstellung verlangt erwartete Version | Gerät 3: 0.9.14 → zurück auf 0.9.12 `success`; manipulierte Zielversion 9.9.9 → `failed`, Code `version` |
+| Kurze Pause nach Agentenstart | keine Verschlechterung (0.9.12: 0,7 bis 1,4 s; 0.9.14: 0,7 bis 1,2 s); ein Nutzen ist in diesem Aufbau nicht messbar |
+| Größenprüfung vor dem Einsammeln | **durchgefallen, C17-049** |
+
+### C17-049 (P1) – Einsammeln verwirft jede Datei
+
+`sftp_submission_size` (aus `8290dbd`, über `main` übernommen) erwartet in `ls -ln` eine Zahl als Linkanzahl. OpenSSH auf dem Testserver gibt `?` aus (`-rw-r-----    ? 994      977             9 Dec 23 07:43 abgabe/...`). Folge: Jede Abgabe wird mit „Dateigröße vor dem Abruf nicht feststellbar“ abgelehnt, auch eine Datei mit 9 Byte; der Auftrag endet `failed`. Betroffen sind Einsammeln und nach Quelltext auch Prüfungsabgaben (gleiche Funktion, nicht separat geprüft). Die Dateien bleiben auf dem Gerät. Die Unittests bildeten die Ausgabe mit einer Zahl nach. Status: offen.
+
+Testdateien, Testkonto und Arbeitsverzeichnisse entfernt. Gerät 3 läuft mit 0.9.14, Gerät 4 unverändert.
+
