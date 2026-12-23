@@ -895,7 +895,7 @@ Geprüft wurde über mehrere Stände; die Korrekturen sind in `main`. Testumgebu
 | Profil-Reset mit Sicherung der Abgaben | **bestanden** | Gerät 4 mit Neustart (23.12.). |
 | Agent-Update, Rückstufung, Mischbetrieb | **teilweise** | Update, Rückstufung, Fehlerpfade, voller Datenträger, widerrufener Schlüssel, Rollout bis 0.9.14 bestanden. Offen: Stromverlust am Client. |
 | Serverneustart, Netzunterbrechung, Prozessabbruch | **teilweise** | Serverneustart, Stromausfall Server, Prozessabbruch, Adresswechsel bestanden. Offen: echter WLAN-Funkwechsel. |
-| Browserkompatibilität | **teilweise** | Chrome (1280/820/390 px) bestanden. Safari (Mac, iPad), Firefox, Edge nicht geprüft. |
+| Browserkompatibilität | **teilweise** | Chrome (1280/820/390 px) bestanden. Safari (Mac, iPad) und Firefox von Andreas anhand der Prüfliste abgearbeitet (23.12.2026), in den Server-Logs nur teilweise belegt (Nachtrag „Browserprüfung“). Edge nicht geprüft. |
 | Lasttest | **teilweise** | 25 Geräte (überwiegend simuliert) auf VMs; keine Hardwareabnahme. |
 | Kompatibilität mit v0.16.0 | **bestanden** | Stand 21.12.2026; nach den späteren Änderungen nicht wiederholt. |
 | Async-Server als künftiger Standard | **nicht bewertet** | Empfehlung: Thread-Server bleibt Standard. |
@@ -957,6 +957,7 @@ Geprüft wurde über mehrere Stände; die Korrekturen sind in `main`. Testumgebu
 | C17-050 | P3 | Abschnitt mit falschem Offset bekommt teilweise 502 von Nginx statt 409 | behoben (`4aa1879`), am Testserver nachgeprüft |
 | C17-051 | P3 | Abgelaufene Teildatei wird erst als verwaist gelöscht (nur bei Frist unter 24 h spürbar) | behoben (`4aa1879`), am Testserver nachgeprüft |
 | C17-052 | P3 | Root-Helfer endet mit `BrokenPipeError`, wenn der Aufrufer die Verbindung schon geschlossen hat; die Instanz bleibt als fehlgeschlagene Unit stehen | behoben (`4aa1879`, Agent 0.9.15), auf Gerät 3 nachgestellt und nachgeprüft |
+| C17-053 | P2 | `scripts/update.sh` behält bei jedem Update eine Vollkopie aller Daten (auf dem Testserver je rund 3,1 GB, samt Abgaben) und löscht alte nie; unter 2 GB freiem Platz (Reserve) wird jeder Upload abgelehnt | offen |
 | – | P3 | Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen, seit dem Erstbefund nicht erneut geprüft |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
@@ -966,12 +967,12 @@ Geprüft wurde über mehrere Stände; die Korrekturen sind in `main`. Testumgebu
 | 1 | Korrekturen in `main`; Server und Agent mit dem Release-Schlüssel gebaut und signiert (`check --release`, `debcheck --release` fehlerfrei) | Korrekturen in `main`; Signatur **offen** (C17-045) |
 | 2 | Prüfungsabschluss geprüft, C17-026 auf allen Geräten ausgerollt, C17-033 behoben | erfüllt für die beiden Testgeräte (Gerät 3 auf Stand `main`; Gerät 4 ebenso bis auf die Änderung an C17-052) |
 | 3 | C17-003 am echten Server bestätigt und Lasttest mit 25 Geräten bestanden | C17-003 erfüllt (Testserver); Lasttest auf Zielhardware **offen** |
-| 4 | Safari (Mac, iPad) und Firefox geprüft; C17-016 für Tablets bewertet | **offen** |
+| 4 | Safari (Mac, iPad) und Firefox geprüft; C17-016 für Tablets bewertet | **teilweise**: laut Andreas alle Punkte abgearbeitet, Menü noch unübersichtlich (später); Einzelergebnisse nicht erfasst, mehrere Schritte nicht in den Logs belegt |
 | 5 | Upload von 100 MiB in 8-MiB-Teilen im schnellen Netz | erfüllt an der Schnittstelle (23.12.); Zeitlimit der Oberfläche nicht geprüft |
 
 **Auflagen nach der Freigabe (P3, nicht blockierend):** C17-012, C17-013, C17-016, Zeitlimit der Oberfläche (C17-006) und die Kleinbefunde.
 
-**Nächste Schritte:** Lasttest und C17-037 auf Zielhardware; Safari und Firefox; beim Ausrollen auf weitere Geräte den Stand je Gerät prüfen; zuletzt mit dem Release-Schlüssel signieren. Oberflächenarbeit (C17-016) nur mit REA. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
+**Nächste Schritte:** Lasttest und C17-037 auf Zielhardware; C17-053; in den Logs nicht belegte Browser-Schritte; beim Ausrollen auf weitere Geräte den Stand je Gerät prüfen; zuletzt mit dem Release-Schlüssel signieren. Oberflächenarbeit (C17-016) nur mit REA. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
 
 ### Nachtrag 22.12.2026: C17-034 behoben und geprüft
 
@@ -1407,3 +1408,17 @@ Auf den Testserver wurden nur die geänderten Dateien aus `afe5040` eingespielt 
 | C17-052, Gerät 3, Agent 0.9.15 | dieselbe Probe | 0 fehlgeschlagene Instanzen, 3 mal Meldung „nicht zustellbar“ |
 
 Gerät 3: Agent 0.9.14 → 0.9.15 über den Server `success` (19 Fähigkeiten), Einrichtungspaket 0.17.0 neu installiert, Dienste `active`. Testkonto und Testdateien entfernt, kein Traceback. Gerät 4 bleibt auf Agent 0.9.14 und Paket 0.14.0.
+
+## Nachtrag: Browserprüfung Safari, iPad und Firefox (23.12.2026)
+
+Durchgeführt von Andreas anhand von `docs/PRUEFLISTE_BROWSER_0.17.0.md`. Rückmeldung am Ende: alle Punkte abgearbeitet, die Menüstruktur sei noch etwas unübersichtlich (kann später geändert werden), Firefox funktioniere wie gewollt. Einzelergebnisse je Schritt und die iPad-Tabelle zu C17-016 wurden nicht erfasst.
+
+Zwischenbefunde im Verlauf:
+
+- **Firefox-Anmeldung (Mac):** zunächst mehrfach `401`, Safari vom selben Rechner und Firefox auf Gerät 3 meldeten sich erfolgreich an. Später Anmeldung `200`, Liveansicht und eine Aktion in Firefox. Ursache vermutlich ausgefülltes altes Passwort oder Tippfehler; nicht belegt.
+- **Alle Uploads abgelehnt (`507`):** 1,6 GB frei, Reserve 2 GB. Ursache C17-053; ältere Sicherung `/var/backups/schullinux-CFn1qMkw` mit Zustimmung gelöscht, danach 4,7 GB frei.
+- Zum Zeitpunkt des Tests war auf dem Testserver vermutlich nicht mehr der reine `main`-Stand eingespielt (Aufruf von `/setup/package` um 13:26 Uhr); nicht verglichen.
+
+In den Server-Logs nach Freigabe des Speichers belegt (Safari, Mac): Bibliotheks-Upload (10 kB), Prüfen und Verteilen, Liveansichten, Prüfungsstart, Einsammeln, Prüfungsende; keine Tracebacks. Einzelne Fehlantworten bei Liveansichten (`504` zweimal, `400` einmal) und Bildschirmabrufen (`502` zweimal); nicht untersucht.
+
+**Nicht in den Logs belegt:** großer Upload, WLAN-Ausfall während des Uploads, Fortsetzen nach Schließen des Browsers, ZIP-Download, Archiv-Bestätigung, Abmelden; vom iPad kein schreibender Aufruf nach Freigabe des Speichers.
