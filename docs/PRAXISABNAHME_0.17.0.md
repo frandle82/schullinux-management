@@ -1,6 +1,6 @@
 # Praxisabnahme 0.17.0 (Dateiverwaltung, Zertifikatslebenszyklus) – für Codex
 
-**Status: BLOCKIERT** (Stand 20.12.2026: kein P0/P1 offen, aber Pflichtprüfungen unvollständig; siehe „Gesamtbewertung“ am Ende des Dokuments). Die Abnahme führt Codex unabhängig durch. Ein Punkt gilt nur als BESTANDEN, wenn das Ergebnis am echten Gerät beobachtet wurde; Simulationen und automatisierte Tests ersetzen keinen Punkt. Die Hardware-Mindestanforderungen bleiben unverändert. Abnahmekandidat: `69033b41c5fc7e4f2e9777ecacb9ea0719c3aa53`; Übergabe `UEBERGABE_CODEX_0.17.0.md`. Ergebnisspalten verwenden ausschließlich: BESTANDEN, NICHT BESTANDEN, NICHT AUSGEFÜHRT oder BLOCKIERT.
+**Status: BLOCKIERT** (Stand 23.12.2026; maßgeblich ist der Abschnitt „Gesamtbewertung“, die Nachträge sind die Historie). Die Abnahme führt Codex unabhängig durch. Ein Punkt gilt nur als BESTANDEN, wenn das Ergebnis am echten Gerät beobachtet wurde; Simulationen und automatisierte Tests ersetzen keinen Punkt. Die Hardware-Mindestanforderungen bleiben unverändert. Abnahmekandidat: `69033b41c5fc7e4f2e9777ecacb9ea0719c3aa53`; Übergabe `UEBERGABE_CODEX_0.17.0.md`. Ergebnisspalten verwenden ausschließlich: BESTANDEN, NICHT BESTANDEN, NICHT AUSGEFÜHRT oder BLOCKIERT.
 
 ## A. Offene und teilweise bestandene Szenarien aus 0.16.0 (gelten nicht als erledigt)
 Quelle: PRAXISABNAHME_0.16.0.md. Der Thread-Server ist Standard; die Szenarien mit Kanal einmal mit `"engine": "async"` wiederholen (Anleitung: ASYNC_SERVER.md).
@@ -880,24 +880,26 @@ Nicht wiederholt: Abbruch auch des Aufsehers (unverändert: kein Sitzungsagent b
 
 ### Gesamtbewertung
 
-**Urteil (Stand 21.12.2026): BLOCKIERT.** Kein P0 und kein P1 ist offen; C17-032 (leere Sammelarchive nach Stromausfall) ist behoben und nachgeprüft. C17-033 (P2) ist behoben und nachgeprüft. C17-024 ist behoben und auf Gerät 3 nachgeprüft. Die beiden fehlgeschlagenen Teilfälle (C17-019, C17-020) sind behoben und nachgeprüft. Die Freigabe wird trotzdem nicht erteilt, weil mehrere sicherheitsrelevante Pflichtprüfungen noch nicht oder nur teilweise ausgeführt sind und die Korrekturen noch nicht im Hauptzweig und nicht mit dem Release-Schlüssel signiert vorliegen. „Nicht ausgeführt“ zählt nicht als bestanden. Das Urteil wechselt auf **FREIGABEFÄHIG MIT AUFLAGEN**, sobald die Bedingungen unten erfüllt sind; ein Befund P2 oder höher bleibt dann nicht offen.
+**Urteil (Stand 23.12.2026): BLOCKIERT.** Offen sind C17-045 (P1, nur für ein Release), C17-037 (P2) und C17-003 (P2, nur noch auf Zielhardware) sowie die Bedingungen unten. „Nicht ausgeführt“ zählt nicht als bestanden. Das Urteil wechselt auf **FREIGABEFÄHIG MIT AUFLAGEN**, sobald die Bedingungen erfüllt sind; ein Befund P2 oder höher bleibt dann nicht offen.
 
-Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrekturen aus `fix/c17-007-delivered-at`, Commits `9b37b52` bis `406564d`, nicht gepusht und nicht gemergt), Agent 0.9.3 (Paket mit dem Entwicklungsschlüssel `5ea374e86d65911c` signiert, Testartefakt), Testserver Debian 13, zwei Ubuntu-26.04-Testclients, Netz zum Server 28 KiB/s.
+Geprüft wurde über mehrere Stände; die Korrekturen sind in `main`. Testumgebung: Testserver Debian 13 (VM), zwei Ubuntu-26.04-Testclients (Geräte 3 und 4), Pakete mit dem Entwicklungsschlüssel `5ea374e86d65911c` signiert. Korrekturen und ein Teil der Nachprüfungen stammen von derselben Instanz (Claude); für diese gibt es keine unabhängige Zweitprüfung.
 
 **Pflichtprüfungen**
 
 | Pflichtprüfung | Stand | Anmerkung |
 | --- | --- | --- |
-| HTTPS-Upload, Wiederaufnahme, SHA-256 | **bestanden, eingeschränkt** | Mit 3 MiB in 1-MiB-Teilen statt 100 MiB in 8-MiB-Teilen (Netz zu langsam, C17-006). Falsche SHA-256, falscher Offset und Fremdzugriff abgewiesen. |
-| Dateiübertragung, Bibliothek, Kontingente | **teilweise** | Bibliothek (Version, Suche, Besitzerrechte, Download-SHA-256), Quote 507, Einzelgrenze 413, Reservierungen bestanden. Verteilung an viele Geräte, Abbruch/Wiederholen laufender Aufträge und Gesamtgrenze nicht geprüft. |
-| Zertifikatserneuerung, Widerruf, Wiederanmeldung | **bestanden** | Grundablauf und sieben Abbruchfälle bestanden. Abgelaufenes Zertifikat mit Registrierungscode bestanden (21.12.2026). Serverabsturz während der Bestätigung bestanden (21.12.2026). Client-Neustart an drei Stellen bestanden (21.12.2026). |
-| Prüfungsabschluss, Archiv, Datensicherheit | **teilweise** | Mischbetrieb (Gerät mit und ohne `exam-close/1`), Archiv, Nachsammeln, Archivbestätigung bestanden, in diesen Fällen ohne falsches „ok“. Automatisches Ende im Normalbetrieb und bei Einsammelfehler bestanden, nach Serverausfall über das Ende nach der Korrektur bestanden (C17-020). Ende mit Dateiverteilung geprüft (21.12.2026), dabei C17-026 gefunden; behoben und auf Gerät 3 nachgeprüft. Offen: viele Geräte. Neustart beim Einsammeln geprüft (21.12.2026): Serverneustart bestanden, Client-Neustart zunächst fehlgeschlagen (C17-024), nach Korrektur bestanden. |
-| Agent-Update, Rückstufung, Mischbetrieb | **teilweise** | Update und Rückstufung, Fehlerpfade (Manipulation, Signatur, Gesundheitsprüfung, Abbruch), Rollout 0.9.1 über den Server bestanden. Rückstufungsschutz bestanden (21.12.2026). Kompatibilitätsverstoß, voller Datenträger und widerrufener Schlüssel bestanden (21.12.2026; C17-030, C17-031). Offen: Stromverlust. |
-| Serverneustart, Netzunterbrechung, Prozessabbruch | **teilweise** | Upload: Verbindungsabbruch, Serverneustart, `kill -9`, Sitzungsablauf bestanden. Abbruch des Agenten (`kill -9`) geprüft: Root-Agent bestanden, Sitzungsagent bei aktiver Sperre nach der Korrektur bestanden (C17-019). Abbruch während eines laufenden Auftrags geprüft (21.12.2026, C17-029). Stromunterbrechung des Servers geprüft (21.12.2026): zunächst nicht bestanden (C17-032), nach der Korrektur bestanden. Netzverlust und Adresswechsel am Client geprüft (21.12.2026, kabelgebundene VM): A2 bestanden, A3 nur teilweise (C17-034, C17-035). Offen: echter WLAN-Funkwechsel. |
-| Browserkompatibilität, Lasttest | **teilweise / offen** | Chrome (1280/820/390 px) bestanden, nur kosmetische Befunde. Safari (Mac, iPad), Firefox, Edge nicht geprüft. Lasttest nicht ausgeführt. |
-| Kompatibilität mit v0.16.0 | **bestanden** | Server 0.16.0 mit Agent 0.8.0/0.9.0 und Rückkehr zu 0.17.0 verlustfrei; Server 0.17.0 mit Agent 0.7.2/0.8.0/0.9.0. |
-| Async-Server als künftiger Standard | **nicht bewertet** | Entscheidungsgrundlage fehlt (Lasttest, Dauerbetrieb). Empfehlung: Thread-Server bleibt Standard. |
-| Bestehende Unterrichtsfunktionen erhalten | **bestanden (Stichprobe)** | Nachricht, Sperren, Live-Ansicht, Vorschau, Fernsteuerung, Screenshot, Eingabesperre, Abmelden, Neustart in allen Mischkombinationen. |
+| HTTPS-Upload, Wiederaufnahme, SHA-256 | **bestanden an der Schnittstelle** | 100 MiB in 8-MiB-Teilen (23.12.). Offen: über das Dashboard im Browser. |
+| Dateiübertragung, Bibliothek, Kontingente | **teilweise** | Bibliothek, Quote, Einzelgrenze, Reservierungen, Einsammeln (nach C17-049) bestanden. Verteilung an viele Geräte im Lasttest an der Netzgrenze der VM gescheitert; Gesamtgrenze nicht geprüft. |
+| Zertifikatserneuerung, Widerruf, Wiederanmeldung | **bestanden** | Grundablauf, Abbruchfälle, abgelaufenes Zertifikat, Serverabsturz, Client-Neustart. |
+| Prüfungsabschluss, Archiv, Datensicherheit | **teilweise** | Mischbetrieb, Archiv, Nachsammeln, automatisches Ende, Neustarts bestanden; 24 überwiegend simulierte Geräte `ok`. Offen: viele echte Geräte. |
+| Profil-Reset mit Sicherung der Abgaben | **bestanden** | Gerät 4 mit Neustart (23.12.). |
+| Agent-Update, Rückstufung, Mischbetrieb | **teilweise** | Update, Rückstufung, Fehlerpfade, voller Datenträger, widerrufener Schlüssel, Rollout bis 0.9.14 bestanden. Offen: Stromverlust am Client. |
+| Serverneustart, Netzunterbrechung, Prozessabbruch | **teilweise** | Serverneustart, Stromausfall Server, Prozessabbruch, Adresswechsel bestanden. Offen: echter WLAN-Funkwechsel. |
+| Browserkompatibilität | **teilweise** | Chrome (1280/820/390 px) bestanden. Safari (Mac, iPad), Firefox, Edge nicht geprüft. |
+| Lasttest | **teilweise** | 25 Geräte (überwiegend simuliert) auf VMs; keine Hardwareabnahme. |
+| Kompatibilität mit v0.16.0 | **bestanden** | Stand 21.12.2026; nach den späteren Änderungen nicht wiederholt. |
+| Async-Server als künftiger Standard | **nicht bewertet** | Empfehlung: Thread-Server bleibt Standard. |
+| Bestehende Unterrichtsfunktionen erhalten | **bestanden (Stichprobe)** | |
 
 **Befunde**
 
@@ -908,7 +910,7 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-003 | P2 | Upload-Zeitlimits bei belegten Plätzen (100/200 Clients) | am Testserver nachgeprüft (Nachtrag), Zielhardware offen |
 | C17-004 | – | Versionierte Sperrdatei | behoben |
 | C17-005 | P2 | Wiederherstellungsauftrag meldete `restored` als Fehler | **behoben**, Commit `99f51e2`, Praxis (Gerät 3, Gerät 4) bestanden |
-| C17-006 | war P1, jetzt P3 | HTTPS-Chunk-Upload ohne Antwort | Ursache Messaufbau (langsames Netz); Auflage: Zeitlimit der Oberfläche bei langsamen Strecken |
+| C17-006 | war P1, jetzt P3 | HTTPS-Chunk-Upload ohne Antwort | Ursache Messaufbau (langsames Netz); 100 MiB im schnellen Netz an der Schnittstelle bestanden (23.12.2026); Auflage offen: Zeitlimit der Oberfläche bei langsamen Strecken |
 | C17-007 | war P1 | Zustellzeit/Fähigkeitsmeldung nach Agentenstart (107 s) | **behoben**, Commits `9b37b52`, `b05446b`, Agent 0.9.1; Praxis: Fähigkeiten nach 7 s (eine Messung), Konsistenz von `delivered_at` bestanden |
 | C17-008 | P2 | Eingabesperre scheitert bei aktivem Bildschirmschoner | **behoben**, Commit `1c4336e`, Agent 0.9.1; Praxis auf beiden Geräten bestanden; nicht geprüft: Sperr-/Anmeldebildschirm, echte Tasten |
 | C17-009 | P3 | Leeres Archiv und Prüfung `ended`, wenn alle Geräte scheitern | behoben, praktisch nachgewiesen (21.12.2026) |
@@ -926,9 +928,9 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-021 | P3 | Falsche Warnung „Beim Start nicht erreicht“ | behoben (`842f36b`), auf dem Testserver nachgewiesen (= C17-028) |
 | C17-022 | P2 | Ausgeblendetes Sperrfenster bleibt weg, Server meldet weiter gesperrt | behoben (Agent 0.9.4), nach Rollout auf Gerät 3 und 4 praktisch nachgewiesen |
 | C17-023 | P3 | Geräteverwaltung zeigt beim Zertifikat den Fehler eines früheren, verworfenen Erneuerungsantrags weiter an | behoben (`20ae5a0`), am Testserver praktisch nachgewiesen |
-| C17-024 | P1 | Nach Client-Neustart (Profilreset) gilt eine leere Abgabe als vollständig | behoben (`b092f9e`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
+| C17-024 | P1 | Nach Client-Neustart (Profilreset) gilt eine leere Abgabe als vollständig | behoben (`b092f9e`), auf Gerät 3 praktisch nachgewiesen; Gerät 4 seit 23.12.2026 auf Stand `main`; Rollout auf weitere Geräte offen |
 | C17-025 | P3 | Gerätezustand des Abschlusses nach Serverneustart bleibt `fetched` | behoben (`cb8ce1f`), am Testserver praktisch nachgewiesen |
-| C17-026 | P2 | Abgaben der vorigen Prüfung landen ohne Neustart im Archiv der nächsten | behoben (`9245dc3`), auf Gerät 3 praktisch nachgewiesen; Client-Rollout offen |
+| C17-026 | P2 | Abgaben der vorigen Prüfung landen ohne Neustart im Archiv der nächsten | behoben (`9245dc3`), auf Gerät 3 praktisch nachgewiesen; Gerät 4 seit 23.12.2026 auf Stand `main`; Rollout auf weitere Geräte offen |
 | C17-027 | P3 | Verteilte Dateien mit Kennung im Namen, ohne Umlaute, Doppel bei erneuter Verteilung | behoben, auf Testserver und Gerät 3 nachgeprüft |
 | C17-028 | P3 | Prüfungskarte meldet im Agentenbetrieb erreichte Geräte als „nicht erreicht“ | behoben (`842f36b`), auf dem Testserver praktisch nachgewiesen |
 | C17-029 | P3 | Nach Agentenabbruch während einer Sperre wird sie nicht festgehalten | behoben (`f2bff8d`, Agent 0.9.8), auf Gerät 3 praktisch nachgewiesen |
@@ -938,31 +940,37 @@ Geprüfte Version: Server 0.17.0 (Abnahmekandidat `69033b41…` mit den Korrektu
 | C17-033 | P2 | Erneutes Einsammeln nach einer späteren Prüfung ordnet deren Abgaben der älteren zu (aus dem Quelltext) | behoben (`f673294`), am Testserver nachgeprüft |
 | C17-034 | P3 | Nach einem Adresswechsel zeigt der Server den Agenten rund eine Minute weiter als „verbunden“; Aufträge in dieser Zeit enden `unknown` und werden nicht wiederholt, ein Prüfungsabschluss dauert dann 3 min und wird `unvollstaendig` | behoben (PING-Prüfung vor Zustellung, 5 s Stille) und auf Gerät 3 verifiziert |
 | C17-035 | P3 | Einsammeln und Verteilen nutzen die eingetragene Geräteadresse; bekommt das Gerät eine neue, scheitern sie, während Liveaktionen weiter funktionieren. Voraussetzung (feste Adresse oder Name) ist nicht dokumentiert, die Oberfläche weist nicht darauf hin | dokumentiert (`docs/FILE_TRANSFER.md`, Abschnitt „Adressen der Geräte“) und praktisch bestätigt (siehe Nachtrag: Einsammeln scheitert ehrlich, Wiederholung nach Rückkehr der Adresse vollständig); Oberflächenhinweis im Gerätedialog, in der Abgabenübersicht und im Dialog „Prüfung beenden“ umgesetzt und am Testserver geprüft (siehe Nachtrag) |
+| C17-036 | P2 | Über Hochladen verteilte Dateien heißen auf dem Gerät `<32 Zeichen>-Name` (Schülerordner `~/Unterricht`); gleiches Verhalten auf `main`, Bibliotheksverteilung nicht betroffen | behoben und am Testserver nachgeprüft (siehe Nachtrag) |
+| C17-037 | P2 (vorläufig) | Unter Last (25 Geräte, 3 Lehrkräfte) `database is locked`: HTTP 500 bei Aktionen und Auftragsabfragen, Agentenkanäle werden getrennt, Aufträge `unknown`; in beiden Läufen auf der Laptop-VM reproduziert, Ursache offen | **offen**: Ursache eingegrenzt (Commit-`fsync` unter gleichzeitigen Uploads), Upload-Abschnitte auf 2 begrenzt; im Lauf vom 22.12. kein `database is locked` mehr, Abstand zur Fehlergrenze gering; Zielhardware offen |
+| C17-038 | P3 | Das Dashboard zeigt in der Seitenleiste fest „Management Center 0.15.0“ (`static/index.html`), unabhängig von der Serverversion | behoben, am Testserver nachgeprüft (Anzeige 0.17.0) |
+| C17-039 | P3 | Nachricht mit „Bestätigung der Schüler verlangen“: Ohne Bestätigung am Gerät wird der Auftrag nach 10 Minuten `unknown` („Kein eindeutiges Ergebnis“), obwohl das Fenster angezeigt wurde (`executed: true`); für die Lehrkraft nicht von einem Fehler zu unterscheiden | behoben, am Testserver nachgeprüft |
+| C17-040 | P3 | Hinweis an Prüflinge: Ergebnis „Hinweis an 1 von 2 Geräten übergeben“ nennt das nicht erreichte Gerät nicht (der Prüfungsstart nennt es) | behoben, am Testserver nachgeprüft |
 | C17-041 | Umgebung | Gerät 3: virtuelle Platte meldete unter rund 500 MB Testschreiblast E/A-Fehler, Wurzeldateisystem `emergency_ro`; Produktfehler nicht belegt, nach Neustart wieder in Ordnung | geklärt als Prüfumgebung (keine Wiederholung bei 2 × 40 MiB) |
 | C17-042 | P3 | `static/index.html` enthielt ein Inline-`style`-Attribut (Feld „Gleichzeitig“ der Agentenverwaltung); die eigene CSP (`style-src 'self'`) blockiert es, bei jedem Laden eine Konsolenfehlermeldung, die Breite wurde nicht angewendet | behoben (Klasse `au-narrow`, Test gegen Inline-Stile), am Testserver nachgeprüft (Konsole leer) |
 | C17-043 | Prozess | Der Entwicklungszweig `fix/c17-007-delivered-at` enthält den Abnahmekandidaten `c51f7ea` (C17-001, C17-003, C17-004: Release-Dateien, Platzreservierung für kurze Aufrufe in `transfers.py`) nicht; ein Gesamtabgleich Repository gegen Testserver zeigte, dass der Server bis dahin die Platzreservierung hatte und der Zweig sie nicht | erledigt: zusammengeführt (`7f79ce9`, 1321 Tests), C17-003 am Testserver neu geprüft |
 | C17-044 | Umgebung | Der Testserver (emulierte VM auf dem Mac) liefert nach außen nur rund 0,12 MB/s (TCP, 2,4 MB in 20 s), in Richtung Server rund 8 MB/s; Verteilungen von 20 MiB und Archiv-Downloads scheitern bzw. dauern Minuten | Umgebungsgrenze, kein Produktfehler belegt; Verteilen und Herunterladen auf Zielnetz wiederholen |
-| C17-045 | P1 (nur für ein Release) | Alle Agentenpakete 0.7.0 bis 0.9.7 und beide Installationspakete (0.14.2, 0.16.0) sind ausschließlich mit dem Entwicklungsschlüssel `5ea374e86d65911c` signiert; `deployment/release-keys.txt` ist leer, `deployment/trust/` enthält nur den Entwicklungsschlüssel. `check --release` und `debcheck --release` schlagen fehl (0.9.7, 0.16.0 und Vertrauensanker) | Erwartetes Verhalten der Sperre, aber Release-Blocker: Freigabe durch Andreas, Release-Schlüssel erzeugen und aufbewahren, Übergang gemäß `docs/UPDATE_SECURITY.md`, Pakete neu bauen |
-| C17-046 | P3 | `agentpkg.py check` bricht bei beschädigtem `package.tar.gz` mit Traceback (`tarfile.ReadError`) statt mit einer Fehlermeldung ab (Exit 1, Paket wird abgelehnt) | behoben im Code |
+| C17-045 | P1 (nur für ein Release) | Alle Agentenpakete 0.7.0 bis 0.9.7 und beide Installationspakete (0.14.2, 0.16.0) sind ausschließlich mit dem Entwicklungsschlüssel `5ea374e86d65911c` signiert; `deployment/release-keys.txt` ist leer, `deployment/trust/` enthält nur den Entwicklungsschlüssel. `check --release` und `debcheck --release` schlagen fehl (0.9.7, 0.16.0 und Vertrauensanker) | **offen**: Release-Schlüssel `ab3e0e03b98a5a20` erzeugt und freigeschaltet (23.12.2026), noch kein Paket damit signiert, Entwicklungsschlüssel nicht widerrufen |
+| C17-046 | P3 | `agentpkg.py check` bricht bei beschädigtem `package.tar.gz` mit Traceback (`tarfile.ReadError`) statt mit einer Fehlermeldung ab (Exit 1, Paket wird abgelehnt) | behoben, Regressionstest |
 | C17-047 | P3 | Nach dem Übergang meldet `check --release` für jedes noch im Ordner liegende, mit dem Entwicklungsschlüssel signierte ältere Paket (hier 0.9.8) "Signatur stimmt mit keinem vertrauenswürdigen Schlüssel überein" und endet mit Exit 1; nur ein Ordner mit dem Release-Paket besteht (Exit 0) | behoben im Code (Hinweis und `docs/RELEASING.md`) |
 | C17-048 | P3 | Abgebrochene SFTP-Übertragungen lassen `.part-*`-Dateien in der Ablage des Geräts liegen (Gerät 3: 5 Dateien, zusammen rund 35 MB, aus den Abbruchtests); weder Server noch Abgleich räumen sie auf | behoben, auf Gerät 3 nachgeprüft |
-| C17-036 | P2 | Über Hochladen verteilte Dateien heißen auf dem Gerät `<32 Zeichen>-Name` (Schülerordner `~/Unterricht`); gleiches Verhalten auf `main`, Bibliotheksverteilung nicht betroffen | behoben und am Testserver nachgeprüft (siehe Nachtrag) |
-| C17-037 | P2 (vorläufig) | Unter Last (25 Geräte, 3 Lehrkräfte) `database is locked`: HTTP 500 bei Aktionen und Auftragsabfragen, Agentenkanäle werden getrennt, Aufträge `unknown`; in beiden Läufen auf der Laptop-VM reproduziert, Ursache offen | Ursache eingegrenzt (Commit-`fsync` unter gleichzeitigen Uploads, siehe Nachtrag), nicht behoben; Zielhardware offen |
-| C17-038 | P3 | Das Dashboard zeigt in der Seitenleiste fest „Management Center 0.15.0“ (`static/index.html`), unabhängig von der Serverversion | offen |
-| C17-039 | P3 | Nachricht mit „Bestätigung der Schüler verlangen“: Ohne Bestätigung am Gerät wird der Auftrag nach 10 Minuten `unknown` („Kein eindeutiges Ergebnis“), obwohl das Fenster angezeigt wurde (`executed: true`); für die Lehrkraft nicht von einem Fehler zu unterscheiden | behoben, am Testserver nachgeprüft |
-| C17-040 | P3 | Hinweis an Prüflinge: Ergebnis „Hinweis an 1 von 2 Geräten übergeben“ nennt das nicht erreichte Gerät nicht (der Prüfungsstart nennt es) | behoben, am Testserver nachgeprüft |
-| – | P3 | Dashboard-Kopf zeigt feste Version „0.15.0“; Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen |
+| C17-049 | P1 | Größenprüfung vor dem Abruf verwirft jede Datei (`sftp` zeigt `?` als Linkanzahl) | behoben (`aab501b`), am Testserver nachgeprüft |
+| C17-050 | P3 | Abschnitt mit falschem Offset bekommt teilweise 502 von Nginx statt 409 | **offen**; laut Quelltext fängt der Browser das ab, kein Datenverlust |
+| C17-051 | P3 | Abgelaufene Teildatei wird erst als verwaist gelöscht (nur bei Frist unter 24 h spürbar) | **offen** |
+| – | P3 | Hinweisfeld der Fernsteuerung als großes Quadrat; Client-Paket 0.13.2 ohne `--reenroll`; Anmeldeziel 8443 in der Doku | offen, seit dem Erstbefund nicht erneut geprüft |
 
 **Bedingungen für FREIGABEFÄHIG MIT AUFLAGEN**
-1. Die Korrekturen (`fix/c17-007-delivered-at`) sind geprüft im Hauptzweig; Server und Agent 0.9.1 (oder höher) mit dem **Release-Schlüssel** gebaut und signiert (`check --release` und `debcheck --release` fehlerfrei; heute meldet `check --release` das Paket 0.9.1 erwartungsgemäß als mit dem Entwicklungsschlüssel signiert).
-2. Die offenen Sicherheits- und Datenpflichtprüfungen sind ausgeführt: Prüfungsabschluss (C17-026 behoben; Client-Rollout auf alle Geräte nachgewiesen), C17-033 behoben und nachgeprüft (erfüllt).
-3. C17-003 am echten Server mit belegten Übertragungsplätzen bestätigt und mindestens ein Lasttest mit 25 Geräten (oder dem tatsächlichen Schulbetrieb) bestanden.
-4. Safari (Mac und iPad) und Firefox sind geprüft; C17-016 ist für Tablets bewertet (820 px war ohne Befund).
-5. Der Upload ist mindestens einmal mit 100 MiB in 8-MiB-Teilen auf einem schnellen Netz geprüft (Hinweis: Auflage zum Zeitlimit der Oberfläche, C17-006).
 
-**Auflagen nach der Freigabe (P3, nicht blockierend):** C17-009 bis C17-018 und die genannten Kleinbefunde, davon zuerst C17-015 (Hinweis an Clients, 409 `state` zu wiederholen).
+| Nr. | Bedingung | Stand 23.12.2026 |
+| --- | --- | --- |
+| 1 | Korrekturen in `main`; Server und Agent mit dem Release-Schlüssel gebaut und signiert (`check --release`, `debcheck --release` fehlerfrei) | Korrekturen in `main`; Signatur **offen** (C17-045) |
+| 2 | Prüfungsabschluss geprüft, C17-026 auf allen Geräten ausgerollt, C17-033 behoben | C17-033 erfüllt; Rollout **offen** (Gerät 4 auf Stand `main`, Gerät 3 nicht erneut abgeglichen) |
+| 3 | C17-003 am echten Server bestätigt und Lasttest mit 25 Geräten bestanden | C17-003 erfüllt (Testserver); Lasttest auf Zielhardware **offen** |
+| 4 | Safari (Mac, iPad) und Firefox geprüft; C17-016 für Tablets bewertet | **offen** |
+| 5 | Upload von 100 MiB in 8-MiB-Teilen im schnellen Netz | erfüllt an der Schnittstelle (23.12.); Zeitlimit der Oberfläche nicht geprüft |
 
-**Korrekturaufträge an Claude (Entwicklung):** C17-033 ist erledigt; danach (0) C17-024 erledigt, (1) C17-014 erledigt, (2) C17-009 und C17-010 erledigt (bis `6490200`, Server, Installer und Dashboard; praktisch nachgewiesen), (3) C17-016 bis C17-018 nur mit REA (Skill vor der Oberflächenarbeit prüfen), (4) C17-012/013 bewerten, (5) C17-019 und C17-020 im Code behoben (bis `406564d`, praktisch nachgewiesen), danach C17-021, C17-025, C17-027 und C17-029 bis C17-031. C17-028 ist erledigt. C17-026 ist auf Gerät 3 erledigt, der Client-Rollout steht aus. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
+**Auflagen nach der Freigabe (P3, nicht blockierend):** C17-012, C17-013, C17-016, C17-050, C17-051, Zeitlimit der Oberfläche (C17-006) und die Kleinbefunde.
+
+**Nächste Schritte:** Lasttest und C17-037 auf Zielhardware; Safari und Firefox; Rollout auf alle Geräte nachweisen; zuletzt mit dem Release-Schlüssel signieren. Oberflächenarbeit (C17-016) nur mit REA. Keine Veröffentlichung, keine Produktivinstallation und kein Pushen ohne ausdrückliche Freigabe.
 
 ### Nachtrag 22.12.2026: C17-034 behoben und geprüft
 

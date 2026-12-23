@@ -1,6 +1,6 @@
 # Übergabe
 
-**Stand 23.12.2026:** Entwicklungszweig, Prüfbericht und `main` zusammengeführt; Arbeit geht von `main` aus, frühere Zweignamen unten sind historisch. Gesamturteil weiterhin **BLOCKIERT** (`docs/PRAXISABNAHME_0.17.0.md`): Release-Schlüssel `ab3e0e03b98a5a20` freigeschaltet, aber noch nichts damit signiert (C17-045); die aus `main` übernommenen Härtungen (Wiederherstellung, Größenprüfung beim Einsammeln, Agent 0.9.14, Nginx-Upload) sind mit diesem Gesamtstand nicht praktisch geprüft. Kein Tag, kein Release.
+**Stand 23.12.2026:** Entwicklungszweig, Prüfbericht und `main` zusammengeführt; Arbeit geht von `main` aus, frühere Zweignamen unten sind historisch. Gesamturteil weiterhin **BLOCKIERT** (`docs/PRAXISABNAHME_0.17.0.md`): Release-Schlüssel `ab3e0e03b98a5a20` freigeschaltet, aber noch nichts damit signiert (C17-045); die aus `main` übernommenen Härtungen sind am Testserver und an den Testgeräten nachgeprüft (C17-049 dabei gefunden und behoben). Kein Tag, kein Release.
 
 ## Verbindlicher Sitzungsstart
 Vor der ersten fachlichen Anfrage die Skill-Prüfung gemäß `docs/SKILL_PREFLIGHT.md` durchführen. REA ist für UI-Arbeit verbindlich; ohne verifizierten Original-Skill keine UI-Implementierung. Fehlende Skills und Installationsbedarf ausdrücklich melden.
@@ -17,14 +17,16 @@ Lasttest (21.12.2026, Laptop-VM, keine Hardwareabnahme): 30 min mit 25 Geräten 
 C17-037 (21.12.2026, lokal, nicht am Testserver): Lesepfade nehmen die Schreibsperre nur noch bei fälligem `sweep()` (`sweep_needed`); Sperrwartezeiten über 1 s werden mit Anweisungsanfang und Aufrufstelle protokolliert (Journal: „Datenbanksperre gewartet/gescheitert“). Stoßtest auf dem Testserver (Laptop-VM) danach: Die Haltezeiten bis 13 s bestehen aus dem Commit (`fsync`, Rechenzeit des Threads 0,00 s), nicht aus Rechenarbeit oder langen Transaktionen; der Entlastungsfix von `sweep` änderte die Fehlerzahl nicht. Verdacht: `fsync` der 8-MiB-Abschnitte der gleichzeitigen Uploads (`uploads.py`) staut sich mit den Datenbank-Commits auf dem selben Datenträger; auf Zielhardware zu prüfen. Optionen (nicht umgesetzt, Freigabe nötig): `SCHULLINUX_SQLITE_SYNCHRONOUS=NORMAL` oder Uploads begrenzen.
 C17-037 Abhilfe 1 (22.12.2026): gleichzeitig schreibende Upload-Abschnitte auf 2 begrenzt (`SCHULLINUX_UPLOAD_WRITERS`). Stoßtest auf dem Testserver (Laptop-VM, ein Lauf): weniger und kürzere Sperren, aber nicht beseitigt; die übrigen Haltezeiten (Anmeldung, Audit, Heartbeat) bestehen ebenfalls aus dem Commit. Die Netzwerk- und Datenträgerleistung des Testaufbaus ist deutlich schlechter als im Live-Betrieb; Aussagen zur Zielhardware sind nicht möglich.
 
-## Offene Punkte der Tests (Stand 22.12.2026, Entwicklungszweig `fix/c17-007-delivered-at`)
+## Offene Punkte der Tests (Stand 23.12.2026)
 
-Lasttest (22.12.2026, Testserver als emulierte VM auf dem Mac, 2 vCPU, Lastgenerator auf Gerät 3, Stand `9dceb91`): 30 min Mischlast mit 23 simulierten Geräten, Gerät 3 und 3 Lehrkräften sowie 8 min Stoßtest. Server ohne einen Traceback, ohne `database is locked`, ohne HTTP 500 und ohne wegen Datenbankfehlern geschlossene Kanäle (21.12.: 6 bis 10 Tracebacks je Teil); Wartezeiten über 1 s weiter vorhanden (bis 8,3 s, keine gescheitert). Grenzen: Der Testserver liefert nach außen nur rund 0,12 MB/s (TCP), deshalb scheiterten alle 4 Verteilungen (60-s-Limit je SFTP-Aufruf) und Archiv-Downloads dauerten rund 500 s; Prüfungsabschlüsse (3 von 3, 24 von 24 Geräten) liefen. Einzelheiten im Prüfbericht. Der Entwicklungszweig enthält den Commit `c51f7ea` (C17-001, C17-003, C17-004, Abnahmekandidat) nicht; Zusammenführung und Neuprüfung nötig (C17-043).
-- **Lasttest auf Zielhardware** (A9, Bedingung 3): auf der Laptop-VM nicht aussagekräftig; Wiederholung mit getrenntem Lastgenerator und realer Platte steht aus. Dort prüfen, ob C17-037 (`database is locked`, Commit-`fsync` bis 13 s unter gleichzeitigen Uploads) überhaupt auftritt; Abhilfen bei Bedarf: `SCHULLINUX_SQLITE_SYNCHRONOUS=NORMAL` (Entscheidung nötig), eigener Datenträger für die Datenbank.
-- **Nicht getestet:** Safari und Firefox, echtes WLAN-Funkverhalten, mehr als 25 Geräte, 100-MiB-Upload im schnellen Netz, Synchronisation der Prüfungsstart-Datei nach `~/Unterricht` (C17-036, nur Transferordner geprüft).
-- **P3-Befunde offen:** C17-012, 013, 015–018, 023, 025, 027, 029, 030, 031 (C17-034 behoben und auf dem Testserver geprüft; C17-035 in `docs/FILE_TRANSFER.md` dokumentiert, Hinweise im Gerätedialog und in der Abgabenübersicht).
-- **Nicht gemergt, nicht signiert:** Korrekturen liegen nur auf Entwicklungszweigen; Agentenpakete sind nicht mit dem Release-Schlüssel signiert; kein Release vorbereitet.
-- **Testlauf:** `bash scripts/test.sh` Exit 0 (1302 Unittests, 236 übersprungen, Browsertest, Installations- und Profilreset-Prüfungen); Praxisnachweise je Befund in `docs/PRAXISABNAHME_0.17.0.md` (Zweig `audit/v0.17.0-practical-update`).
+Maßgeblich ist die „Gesamtbewertung“ in `docs/PRAXISABNAHME_0.17.0.md`.
+
+- **Release (C17-045, P1):** noch nichts mit dem Release-Schlüssel signiert, Entwicklungsschlüssel nicht widerrufen; kein Release vorbereitet.
+- **Zielhardware:** Lasttest mit getrenntem Lastgenerator und realer Platte; dabei C17-037 (`database is locked`, P2) und C17-003 prüfen. Abhilfen bei Bedarf: `SCHULLINUX_SQLITE_SYNCHRONOUS=NORMAL` (Entscheidung nötig), eigener Datenträger für die Datenbank.
+- **Nicht getestet:** Safari und Firefox, Upload über das Dashboard, echter WLAN-Funkwechsel, Stromverlust am Client, mehr als 25 Geräte, Synchronisation der Prüfungsstart-Datei nach `~/Unterricht`.
+- **Rollout:** Gerät 4 auf Stand `main`; Gerät 3 nicht erneut abgeglichen.
+- **P3-Befunde offen:** C17-012, 013, 016, 050, 051, Zeitlimit der Oberfläche (006) und Kleinbefunde.
+- **Testlauf:** `bash scripts/test.sh` Exit 0 (1325 Tests, Stand `aab501b`).
 
 
 C17-018/023 (22.12.2026, behoben, am Testserver verifiziert), C17-025 (behoben, am Testserver verifiziert), C17-030 (Agent 0.9.9 nur teilweise wirksam; Rest mit Agent 0.9.12 behoben, auf Gerät 3 verifiziert).
