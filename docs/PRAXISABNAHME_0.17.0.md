@@ -1295,3 +1295,19 @@ Testdateien, Testkonto und Arbeitsverzeichnisse entfernt. Gerät 3 läuft mit 0.
 
 **Behoben und nachgeprüft (`aab501b`, 23.12.2026).** Das Muster lässt `?` zu; Regressionstest mit den echten Zeilen (schlägt ohne die Korrektur fehl), `scripts/test.sh` Exit 0 (1325 Tests). Am Testserver: manuelles Einsammeln holt die 9-Byte-Datei ab und verwirft die 101-MiB-Datei „vor dem Abruf“; Prüfungsende mit Einsammeln `ok`, Zusammenfassung „vollständig“, Archiv enthält die Schülerdatei; kein Traceback. Testdateien und Testkonto entfernt, die Testprüfung „QA C17-049“ bleibt in der Historie. Sicherung: `/var/backups/c49-20261223`.
 
+## Nachtrag: Gerät 4 auf Agent 0.9.14 (23.12.2026)
+
+| Prüfung | Ergebnis |
+| --- | --- |
+| Update 0.9.6 → 0.9.14, Wiederherstellung auf 0.9.6, erneutes Update | jeweils `success` (14 bis 20 s); Wiederherstellung meldet die erwartete Version |
+| Nachricht, Sperren, Entsperren | `success`, 0,8 bis 1,3 s |
+| Bildschirmfoto | gültiges PNG |
+| Manuelles Einsammeln | `done`, Teilauftrag `ok` (vorhandene Testdateien) |
+| Dienst nach dem Update | `active`, keine Fehlermeldung im Journal |
+| Nachricht nach Dienstneustart, angenommen/erledigt (je 3 Läufe) | 0.9.6: 7,4 bis 7,6 s / 8,4 bis 8,6 s; 0.9.14: 6,5 bis 7,4 s / 7,4 bis 8,4 s (kleiner Unterschied, wenige Läufe) |
+| Nachricht im Moment des Neustarts (0,3 s danach, 5 Läufe) | Server nimmt sie noch an, Endstand `unknown`, keine Wiederholung |
+
+**Korrektur zur Messung auf Gerät 3** (Zeile „Kurze Pause nach Agentenstart“ weiter oben): Das Messskript startete den Dienst sofort statt kurz vor dem Auftrag (Fehler in der Zeitberechnung). Die dort genannten 0,7 bis 1,4 s sagen über die Zustellung nach einem Neustart nichts aus; maßgeblich ist die Messung auf Gerät 4.
+
+Nicht geprüft: Der Dateiabgleich auf Gerät 4 ist älter (kommt mit dem Clientpaket, nicht mit dem Agenten-Update); C17-048 ist dort also nicht wirksam.
+
