@@ -1345,3 +1345,27 @@ Vor dem Neustart je eine Testdatei in `~/Abgabe`, `~/Arbeitsdateien` und `~/Doku
 Damit ist der Profil-Reset mit dem neuen Werkzeug auf Gerät 4 bestanden. Nicht geprüft: C17-048 auf diesem Gerät mit einem echten Rest.
 
 Das Testsystem war nach dem Neustart etwa 45 Minuten heruntergefahren; deshalb wurde erst danach ausgewertet.
+
+## Nachtrag: Upload 100 MiB in 8-MiB-Abschnitten (23.12.2026)
+
+Testserver mit Stand `main`, Nginx HTTPS 8443, Client auf dem Mac im selben kabelgebundenen/lokalen Netz; eigener Python-Client gegen die API (nicht das Dashboard im Browser). 100 MiB Zufallsdaten, temporäres Administratorkonto. Damit ist Szenario 10 und Freigabebedingung 5 auf Ebene der Schnittstelle geprüft.
+
+| Prüfung | Ergebnis |
+| --- | --- |
+| 100 MiB + 1 Byte | 413 `file_max` |
+| 4. offener Upload | 429 `uploads_open` |
+| Sitzung | 201, Abschnittsgröße 8 MiB; Nginx: `proxy_request_buffering off`, `client_max_body_size 9m` |
+| Übertragung | 32 MiB in 0,9 s; nach der Wiederaufnahme 60 MiB in 7,1 s |
+| Verbindungsabbruch mitten im Abschnitt | Stand bleibt beim letzten vollständigen Abschnitt; derselbe Abschnitt wird sofort angenommen |
+| Serverneustart bei offener Sitzung | Sitzung und Anmeldung bleiben; vor dem Ende keine fertige Datei sichtbar, Teildatei `0600` |
+| Erneutes Anlegen mit gleichem Namen, Größe, SHA-256 | 200 `resumed`, gleiche Sitzung, Stand 40 MiB |
+| Abschluss | `consumed`; Datei auf dem Server 104857600 Byte, SHA-256 gleich, `0600` |
+| Falsche SHA-256 | 422 `checksum`, Sitzung `failed`, Teildatei gelöscht |
+| Ablauf (Frist in der Datenbank vorgezogen, Änderungszeit auf 25 h gesetzt) | Sitzung `expired`, Reservierung 0, Teildatei nach dem Abgleich gelöscht |
+| Serverprotokoll | keine Tracebacks, kein `database is locked` |
+
+**C17-050 (P3, offen):** Ein Abschnitt mit falschem Offset bekommt teilweise 502 (HTML von Nginx) statt 409 mit `received` (8 MiB: 2 von 6, 1 MiB: 1 von 6, 64 KiB: 0 von 6). Der Server antwortet, ohne den Körper zu lesen (`writev() failed … sending request to upstream`), bereits oben als Beobachtung notiert. Laut Quelltext (`static/files.js`) wiederholt der Browser nach 502 und fragt den Stand neu ab; Datenverlust entsteht nicht.
+
+**C17-051 (P3, offen):** `storage_tick` setzt eine abgelaufene Sitzung in `storage.reconcile` auf `expired`, bevor `uploads.cleanup` sie sieht; die Teildatei fällt dann erst unter die Regel für verwaiste Dateien (älter als 24 h) und wird als `orphan` protokolliert. Mit der Standardfrist von 24 h geschieht das im selben Lauf; nur bei kürzer eingestellter Frist bleibt die Datei länger liegen.
+
+Testkonto, Testdateien und `/root/qa` entfernt. Nicht geprüft: Dashboard im Browser (Dateiauswahl nach Browserneustart, Zeitlimit der Oberfläche), echter WLAN-Ausfall, natürlicher Ablauf nach 24 h.
