@@ -4,6 +4,7 @@
 
 **Advanced File Management und Lebenszyklus der Client-Zertifikate.** Entwicklung auf `feat/v0.17.0-dateiverwaltung` (Basis `049512f`); praktische Abnahme durch Codex (docs/UEBERGABE_CODEX_0.17.0.md). Der Thread-Server bleibt Standard (docs/ASYNC_SERVER.md).
 
+- **Update-Sicherungen (C17-053):** `update.sh` behält nach erfolgreichem Update nur die zwei neuesten eigenen Sicherungen, prüft vor dem Kopieren den freien Platz und entfernt unvollständige Sicherungen.
 - **Upload-Antworten (C17-050, C17-051):** Ein abgelehnter Abschnitt wird vor der Antwort zu Ende gelesen (statt 502 von Nginx kommt 409/429); die Teildatei abgelaufener Sitzungen wird sofort gelöscht.
 - **Agent 0.9.15 (C17-052):** Der Root-Helfer endet ohne Fehler, wenn der Aufrufer die Verbindung schon geschlossen hat.
 - **Automatische Zertifikatserneuerung (P0):** `certlife.py`, Tabelle `agent_certs`, zentrale Prüfung `certlife.authenticate` in allen Authentifizierungspfaden, zweiphasiger Wechsel (`/v1/renew`, `/v1/renew/confirm`) mit Schlüsselbesitz-Gegenbeweis, 60 Tage Fenster, Widerruf erfasst alle Zertifikate und beendet offene Kanäle, abgelaufene Zertifikate nur über Registrierungscode. Agent 0.9.0 (Agent 0.8.0 bleibt kompatibel ohne Erneuerung). CERTIFICATE_LIFECYCLE.md.

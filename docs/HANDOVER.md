@@ -24,7 +24,7 @@ Maßgeblich ist die „Gesamtbewertung“ in `docs/PRAXISABNAHME_0.17.0.md`.
 - **Release (C17-045, P1):** noch nichts mit dem Release-Schlüssel signiert, Entwicklungsschlüssel nicht widerrufen; kein Release vorbereitet.
 - **Zielhardware:** Lasttest mit getrenntem Lastgenerator und realer Platte; dabei C17-037 (`database is locked`, P2) und C17-003 prüfen. Abhilfen bei Bedarf: `SCHULLINUX_SQLITE_SYNCHRONOUS=NORMAL` (Entscheidung nötig), eigener Datenträger für die Datenbank.
 - **Browser:** Safari (Mac, iPad) und Firefox laut Andreas durchgetestet (23.12.2026), Menü noch unübersichtlich; offen belegt: großer Upload, Abbruch und Fortsetzen, ZIP-Download, Archiv-Bestätigung.
-- **C17-053 (P2):** `update.sh` räumt alte Sicherungen nicht auf; volle Platte blockiert alle Uploads.
+- **C17-053 (P2):** behoben und lokal getestet; Nachprüfung beim nächsten Update auf dem Testserver offen (dort werden dabei alte Sicherungen bis auf zwei gelöscht).
 - **Nicht getestet:** echter WLAN-Funkwechsel, Stromverlust am Client, mehr als 25 Geräte, Synchronisation der Prüfungsstart-Datei nach `~/Unterricht`.
 - **Rollout:** Gerät 3 auf Stand `main` (Agent 0.9.15, Einrichtungspaket 0.17.0); Gerät 4 auf Agent 0.9.14 und Paket 0.14.0.
 - **P3-Befunde offen:** C17-012, 013, 016, Zeitlimit der Oberfläche (006) und Kleinbefunde.

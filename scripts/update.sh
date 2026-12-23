@@ -28,6 +28,32 @@ else old_version=""; fi
 sl_compile
 SCHULLINUX_APP_DIR="$APP_DIR" SCHULLINUX_DATA_DIR="$DATA_DIR" SCHULLINUX_DB="$DATA_DIR/db.sqlite" python3 manage.py check-compatibility
 mkdir -p "$BACKUP_BASE"
+# Sicherungen enthalten eine Vollkopie aller Daten (C17-053): Es bleiben nur die neuesten erhalten, und kopiert wird nur, wenn danach genug Platz für den Betrieb bleibt.
+BACKUP_KEEP=${SCHULLINUX_BACKUP_KEEP:-2}
+[[ "$BACKUP_KEEP" =~ ^[1-9][0-9]*$ ]] || { echo 'SCHULLINUX_BACKUP_KEEP muss eine Zahl ab 1 sein'; exit 1; }
+[[ ${SCHULLINUX_BACKUP_RESERVE_MB:-0} =~ ^[0-9]+$ ]] || { echo 'SCHULLINUX_BACKUP_RESERVE_MB muss eine Zahl sein'; exit 1; }
+# Von diesem Skript angelegte Sicherungen: schullinux- und genau acht Zeichen, mit code/ und data/. Andere Ordner (z. B. von Hand angelegte) bleiben unberührt.
+list_backups() { # neueste zuerst
+ local d found=()
+ for d in "$BACKUP_BASE"/schullinux-????????; do
+  [[ "${d##*/}" =~ ^schullinux-[A-Za-z0-9]{8}$ && -d "$d" && ! -L "$d" && -d "$d/code" && -d "$d/data" ]] && found+=("$d")
+ done
+ [[ ${#found[@]} == 0 ]] || ls -1td -- "${found[@]}"
+}
+# Platzprüfung vor dem Anhalten des Dienstes: Liegen Sicherung und Daten auf demselben Dateisystem, muss die Mindestreserve der Anwendung (10 %, mindestens 2 GiB) frei bleiben.
+need_kb=$({ du -sk "$APP_DIR" "$DATA_DIR" "$DATA_DIR/db.sqlite" 2>/dev/null || true; } | awk '{s+=$1} END {print s+0}')
+read -r total_kb free_kb mount_point < <(df -Pk "$BACKUP_BASE" | awk 'NR==2 {print $2, $4, $6}')
+reserve_kb=0
+if [[ "$mount_point" == "$(df -Pk "$DATA_DIR" | awk 'NR==2 {print $6}')" ]]; then
+ if [[ -n ${SCHULLINUX_BACKUP_RESERVE_MB:-} ]]; then reserve_kb=$((SCHULLINUX_BACKUP_RESERVE_MB*1024))
+ else reserve_kb=$((total_kb/10)); [[ $reserve_kb -ge 2097152 ]] || reserve_kb=2097152; fi
+fi
+if ((free_kb < need_kb + reserve_kb)); then
+ echo "Zu wenig Speicherplatz für die Sicherung in $BACKUP_BASE: $((free_kb/1024)) MB frei, $(((need_kb+reserve_kb)/1024)) MB nötig (Sicherung $((need_kb/1024)) MB, Reserve $((reserve_kb/1024)) MB). Es wurde nichts geändert." >&2
+ echo 'Vorhandene Sicherungen (neueste zuerst); nicht mehr benötigte nach Prüfung von Hand entfernen:' >&2
+ while IFS= read -r old; do [[ -z "$old" ]] || du -sh "$old" >&2; done < <(list_backups)
+ exit 1
+fi
 backup=$(mktemp -d "$BACKUP_BASE/schullinux-XXXXXXXX")
 chmod 700 "$backup"
 restore() {
@@ -50,7 +76,8 @@ restore() {
  exit 1
 }
 [[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || systemctl stop schullinux
-trap '[[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || systemctl start schullinux' ERR
+# Scheitert schon das Kopieren, wird die unvollständige Sicherung entfernt (sie würde sonst den Platz belegen) und der Dienst wieder gestartet.
+trap 'rm -rf -- "$backup"; [[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || systemctl start schullinux' ERR
 cp -a "$APP_DIR" "$backup/code"
 cp -a "$DATA_DIR" "$backup/data"
 sl_backup_db "$DATA_DIR/db.sqlite" "$backup/db.sqlite.snapshot"  # konsistenter Stand der Datenbank (Backup-Schnittstelle), unabhängig von WAL-Dateien
@@ -92,4 +119,11 @@ if [[ ${SCHULLINUX_TEST_MODE:-0} != 1 || -n ${SCHULLINUX_NGINX_CONF:-} ]]; then
  nginx_step nginx-uploads.sh "Die Nginx-Route /api/uploads wurde nicht übernommen (die Konfiguration blieb unverändert oder wurde aus der Sicherung zurückgespielt); der Upload in Stücken ist bis dahin nicht erreichbar, alle übrigen Funktionen laufen weiter."
 fi
 trap - ERR
+# Erst nach erfolgreichem Update: ältere Sicherungen dieses Skripts entfernen. Die neue zählt mit und wird nie gelöscht; jede Löschung wird genannt.
+kept=1
+while IFS= read -r old; do
+ [[ -n "$old" && "$old" != "$backup" ]] || continue
+ if ((kept < BACKUP_KEEP)); then kept=$((kept+1)); continue; fi
+ if rm -rf -- "$old"; then echo "Alte Sicherung entfernt: $old"; else echo "Hinweis: Alte Sicherung konnte nicht entfernt werden: $old" >&2; fi
+done < <(list_backups)
 echo "Update ${old_version:-unbekannt} → $new_version erfolgreich. Sicherung: $backup"

@@ -132,4 +132,32 @@ stage=$(mktemp -d); tar --exclude=./.git --exclude=./graphify-out -cf - . | tar 
 printf '1.0.0-rc1\n' > "$stage/VERSION"
 if (cd "$stage" && SCHULLINUX_TEST_MODE=1 SCHULLINUX_APP_DIR="$app" SCHULLINUX_DATA_DIR="$data" SCHULLINUX_DB="$data/db.sqlite" SCHULLINUX_UNIT_FILE="$unit" SCHULLINUX_UPDATER_BIN="$launcher" SCHULLINUX_BACKUP_BASE="$backup" bash scripts/update.sh >/dev/null 2>&1); then echo 'Ungültige Archivversion nicht verweigert'; exit 1; fi
 rm -rf "$stage"
+# C17-053: nur die neuesten Sicherungen bleiben; fremde Ordner, Verknüpfungen und Handsicherungen werden nicht angefasst; bei zu wenig Platz ändert sich nichts.
+printf '%s\n' "$target" > "$app/VERSION"; rm -rf "$backup"
+mkdir -p "$backup/schullinux-manual-20260101-000000/data" "$backup/schullinux-OhneData/code" "$backup/c49-20260101" "$root/fremd/code" "$root/fremd/data"
+ln -s "$root/fremd" "$backup/schullinux-LinkLink"
+count(){ find "$backup" -mindepth 1 -maxdepth 1 -type d -name 'schullinux-????????' ! -name schullinux-OhneData | wc -l | tr -d ' '; }
+age=1
+for name in Alt00001 Alt00002 Alt00003; do
+ mkdir -p "$backup/schullinux-$name/code" "$backup/schullinux-$name/data"; touch -t "20250101000$age" "$backup/schullinux-$name"; age=$((age+1))
+done
+run_update >"$root/keep.out"
+[[ "$(count)" == 2 && -d "$backup/schullinux-Alt00003" && ! -e "$backup/schullinux-Alt00002" && ! -e "$backup/schullinux-Alt00001" ]] || die "Aufräumen der Sicherungen"
+[[ "$(grep -c '^Alte Sicherung entfernt: ' "$root/keep.out")" == 2 ]] || die "Löschungen nicht genannt"
+for keep in schullinux-manual-20260101-000000 schullinux-OhneData c49-20260101; do [[ -d "$backup/$keep" ]] || die "fremder Ordner gelöscht: $keep"; done
+[[ -L "$backup/schullinux-LinkLink" && -d "$root/fremd/data" ]] || die "Verknüpfung angefasst"
+SCHULLINUX_BACKUP_KEEP=1 run_update >/dev/null; [[ "$(count)" == 1 ]] || die "SCHULLINUX_BACKUP_KEEP=1"
+if SCHULLINUX_BACKUP_KEEP=0 run_update >/dev/null 2>&1; then die "SCHULLINUX_BACKUP_KEEP=0 angenommen"; fi
+printf 'unverändert\n' > "$app/app.py"
+if SCHULLINUX_BACKUP_RESERVE_MB=999999999 run_update >"$root/space.out" 2>&1; then die "Update trotz Platzmangel"; fi
+grep -q 'Es wurde nichts geändert' "$root/space.out" || die "Meldung zum Platzmangel fehlt"
+[[ "$(cat "$app/app.py")" == 'unverändert' && "$(count)" == 1 ]] || die "Platzmangel hat etwas geändert"
+# Scheitert das Kopieren der Sicherung, bleibt kein Bruchstück zurück.
+# Eine unlesbare Datei lässt das Kopieren scheitern (als root nicht nachstellbar; update.sh setzt PATH selbst, eine cp-Attrappe greift deshalb nicht).
+if [[ $EUID != 0 ]]; then
+ printf 'geheim\n' > "$data/unlesbar"; chmod 000 "$data/unlesbar"; before=$(ls -A "$backup")
+ if run_update >/dev/null 2>&1; then die "Kopierfehler nicht bemerkt"; fi
+ [[ "$(ls -A "$backup")" == "$before" ]] || die "unvollständige Sicherung blieb zurück"
+ rm -f "$data/unlesbar"
+fi
 echo 'Update- und Rollback-Test erfolgreich.'

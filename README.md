@@ -75,6 +75,8 @@ Der Installer installiert den Launcher nach `/usr/local/sbin/schullinux-update`.
 
 `scripts/update.sh` prüft zuerst die bestehende Anwendung und SQLite-Datenbank (`PRAGMA integrity_check`), migriert Tabellen nicht destruktiv und sichert Code, Datenbank und die geänderte Systemd-Unit nach `/var/backups/schullinux-*`. Bei Fehlern stellt es alles automatisch wieder her. Nginx- und TLS-Dateien werden nicht angefasst.
 
+Jede Sicherung enthält eine Vollkopie aller Daten, auch der Abgaben. Nach einem erfolgreichen Update bleiben die zwei neuesten Sicherungen des Skripts erhalten, ältere werden mit Meldung gelöscht (`SCHULLINUX_BACKUP_KEEP`); anders benannte Ordner bleiben unberührt. Wer einen älteren Stand länger braucht, kopiert ihn an einen anderen Ort. Reicht der Platz nicht (Sicherung plus Reserve von 10 %, mindestens 2 GiB), bricht das Update ab, bevor etwas geändert wird.
+
 ## Tests
 
 ```bash
