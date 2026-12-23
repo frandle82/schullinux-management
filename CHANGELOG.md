@@ -41,6 +41,7 @@
 - **Migration:** additiv und idempotent; `schema_migrations`-Einträge `0.17.0-*`; DB-Sicherung vor der Migration; Rückfall auf 0.16.0 möglich (neue Tabellen werden ignoriert).
 - **Nicht umgesetzt:** Async-Server als Standard, ASGI/SSE, Freigabe von Bibliotheksmaterial an Kollegen (nur konzeptionell), Deduplizierung, praktische Abnahme, Release-Schlüssel.
 - **Reste abgebrochener Übertragungen (C17-048):** Der Abgleich am Gerät entfernt `.part-*`-Dateien im Austauschordner, die seit einer Stunde nicht mehr beschrieben wurden. Der Abgleich kommt über das Clientpaket (`.deb`) und `install-transfer-client.sh` auf das Gerät, nicht über das Agenten-Update.
+- **Einsammeln (C17-049):** Die Größenprüfung vor dem Abruf verwarf jede Datei, weil `sftp` die Linkanzahl als `?` ausgibt.
 
 ## v0.16.0
 

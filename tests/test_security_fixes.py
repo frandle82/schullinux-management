@@ -228,6 +228,18 @@ class N4NonceScrubTest(ApiCase):
         self.assertEqual(rows, {'n1': '{}', 'n2': '{"closure":"deadbeef"}'})
 
 
+class SubmissionSizeTest(unittest.TestCase):
+    def test_reads_the_size_from_real_sftp_listings(self):
+        """C17-049: Zeilen wie vom Testserver (Linkanzahl "?") und ältere mit Zahl; Unlesbares bleibt abgelehnt."""
+        for line, size in (('-rw-r-----    ? 994      977             9 Dec 23 07:43 abgabe/QA Prüf Datei (1).txt', 9),
+                           ('-rw-r-----    ? 994      977      105906176 Dec 23 07:43 abgabe/QA groß.txt', 105906176),
+                           ('-rw-r--r--    1 1000     1000           50 Jan  1  2025 abgabe/a', 50)):
+            with patch.object(app, 'sftp', lambda host, commands, line=line: 'sftp> ls -ln x\n' + line + '\n'):
+                self.assertEqual(app.sftp_submission_size('h', 'x'), size)
+        with patch.object(app, 'sftp', lambda host, commands: '-rw-r-----    ? 994      977             ? Dec 23 07:43 abgabe/a\n'):
+            self.assertRaises(ValueError, app.sftp_submission_size, 'h', 'a')
+
+
 class LanesReservedTest(ApiCase):
     def test_exam_reserved_lanes_minimum_is_one(self):
         self.assertEqual(storage.SETTINGS['lanes_exam_reserved'][1], 1)

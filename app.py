@@ -626,8 +626,8 @@ def sftp_submission_size(host,filename):
  for line in output.split("\n"):
   line=line.rstrip("\r")
   if not line or line.startswith("sftp> "):continue
-  # OpenSSH-sftp: mode links uid gid size date time-or-year name
-  match=re.match(r"^[bcdlps-][rwxStTs-]{9}\s+\d+\s+\d+\s+\d+\s+(\d+)\s+",line)
+  # OpenSSH-sftp: mode links uid gid size date time-or-year name. Die Linkanzahl kennt SFTP nicht, neuere Versionen geben dort "?" aus (C17-049).
+  match=re.match(r"^[bcdlps-][rwxStTs-]{9}\s+(?:\d+|\?)\s+\d+\s+\d+\s+(\d+)\s+",line)
   if match:return int(match.group(1))
  raise ValueError("Dateigröße vor dem Abruf nicht feststellbar")
 def collect_from_device(device,target):
