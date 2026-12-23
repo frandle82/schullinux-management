@@ -201,6 +201,8 @@ def deb_payload():
         files[LIBDIR + "units/" + unit.name] = (unit.read_bytes(), 0o644)
     for pub in sorted(TRUST.glob("*.pub")):
         files[LIBDIR + "trust/" + pub.name] = (pub.read_bytes(), 0o644)
+    for name in ("profil-einspielen.sh", "profilctl", "schulprofil.service", "lightdm-reset.conf"):
+        files[LIBDIR + "profil/" + name] = ((ROOT / "deployment" / "client" / name).read_bytes(), 0o644)
     files["usr/sbin/schullinux-client-setup"] = ((ROOT / "client" / "schullinux-client-setup").read_bytes(), 0o755)
     files[LIBDIR + "schullinux_school.py"] = ((ROOT / "client" / "schullinux_school.py").read_bytes(), 0o644)
     files["usr/bin/schullinux-setup-gui"] = ((ROOT / "client" / "schullinux-setup-gui").read_bytes(), 0o755)

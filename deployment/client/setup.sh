@@ -19,17 +19,6 @@ case ${1:-} in
   for d in /home/schueler /srv/schullinux-transfer/abgabe; do
    [[ ! -d $d || $(stat -c %d "$d") == "$(stat -c %d /var/lib/schulprofil/abgaben)" ]] || { echo "Nicht unterstützt: $d liegt auf einem anderen Dateisystem als /var/lib/schulprofil"; exit 1; }
   done
-  install -m 755 profilctl /usr/local/sbin/schulprofil; install -m 644 schulprofil.service /etc/systemd/system/; install -d /etc/systemd/system/lightdm.service.d; install -m 644 lightdm-reset.conf /etc/systemd/system/lightdm.service.d/
-  # Schüler darf kein linger einschalten (Prozesse ohne Anmeldung).
-  mkdir -p /etc/polkit-1/rules.d
-  cat >/etc/polkit-1/rules.d/49-schulprofil-linger.rules <<'EOF'
-polkit.addRule(function(action, subject) {
-  if (subject.user == "schueler" && (action.id == "org.freedesktop.login1.set-self-linger" || action.id == "org.freedesktop.login1.set-user-linger")) {
-    return polkit.Result.NO;
-  }
-});
-EOF
-  chmod 644 /etc/polkit-1/rules.d/49-schulprofil-linger.rules
-  systemctl daemon-reload;;
+  bash profil-einspielen.sh;;
  *) echo 'Module: basis | passwort | informatik | wine | localsend DATEI.deb | veyon | profil'; exit 2;;
 esac

@@ -10,8 +10,19 @@ here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # Reset und Synchronisation müssen dieselbe Sperre benutzen; ältere Profilwerkzeuge löschen außerdem Abgaben
 # ohne Sicherung bzw. ~/Arbeitsdateien und das Manifest ohne Rücksicht.
 if [[ -e /usr/local/sbin/schulprofil ]] && ! { grep -q '/run/schullinux-transfer/lock' /usr/local/sbin/schulprofil && grep -q 'zurueckholen' /usr/local/sbin/schulprofil && grep -q 'Arbeitsdateien' /usr/local/sbin/schulprofil && grep -q 'abgaben-reset' /usr/local/sbin/schulprofil; }; then
- echo 'Zuerst das Profilwerkzeug aktualisieren: cd deployment/client && sudo bash setup.sh profil' >&2
- exit 1
+ veraltet=1
+else
+ veraltet=0
+fi
+# Die neue Fassung liegt dem Client-Paket bei (profil/), im Quellbaum unter deployment/client.
+profil=$here/profil; [[ -d $profil ]] || profil=$here/../deployment/client
+if ((veraltet)); then
+ [[ -f $profil/profil-einspielen.sh && -z $(find "$profil" "$profil"/* -maxdepth 0 \( -user schueler -o -perm -002 -o -type l \)) ]] \
+  || { echo 'Zuerst das Profilwerkzeug aktualisieren: cd deployment/client && sudo bash setup.sh profil' >&2; exit 1; }
+ command -v rsync >/dev/null || { echo 'rsync fehlt: apt-get install rsync' >&2; exit 1; }
+ # Sicherungen entstehen durch Umbenennen; wie bei "setup.sh profil" muss alles auf einem Dateisystem liegen.
+ [[ ! -d /var/lib/schulprofil ]] || [[ $(stat -c %d /var/lib/schulprofil) == $(stat -c %d /home) ]] \
+  || { echo '/var/lib/schulprofil und /home liegen auf verschiedenen Dateisystemen.' >&2; exit 1; }
 fi
 if [[ -n "$key_file" && ( ! -f "$key_file" || ! -r "$key_file" ) ]]; then
  echo "Öffentliche Schlüsseldatei nicht lesbar: $key_file" >&2
@@ -37,6 +48,11 @@ flock -x 9
 # Reste einer früheren Abschluss-ID (Prüfungsabschluss) gehören nicht in die neue Installation.
 rm -f /run/schullinux-transfer/closure /run/schullinux-transfer/closure.result
 ! pgrep -u schueler >/dev/null || { echo "Schüler vor Installation abmelden"; exit 1; }
+# Erst jetzt ersetzen: Schüler abgemeldet, und die Sperre schließt einen gleichzeitigen Reset aus.
+if ((veraltet)); then
+ bash "$profil/profil-einspielen.sh"
+ echo 'Veraltetes Profilwerkzeug aktualisiert (vorherige Fassung unter /var/lib/schulprofil).'
+fi
 # Bestehende Ordner und Dateien bleiben unverändert; Arbeitsdateien kommt neu hinzu. Der Abgleich schützt
 # Unterricht danach selbst (0555) und legt Schülerkopien nur an, wo noch keine Datei liegt (idempotent).
 for d in Unterricht Abgabe Arbeitsdateien; do
