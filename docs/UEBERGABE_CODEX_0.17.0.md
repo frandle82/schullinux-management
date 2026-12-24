@@ -83,13 +83,13 @@ Bundle, Binärpatch (`git diff --binary e5267ff HEAD`) und `SHA256SUMS` liegen m
 | ID | Einstufung | Stand |
 | --- | --- | --- |
 | C17-045 | P1, nur Release | signiert, Wechsel auf der Teststellung beobachtet; Vertrauensordner der Geräte nach 0.9.17 laut Andreas nur noch mit Release und Reserve (nach der Prüfung durch Codex festgestellt); offen: Reserve |
-| C17-054 | P1 | Prüfungsende und nicht gesperrte Geräte: behoben, praktisch offen |
+| C17-054 | P1 | Prüfungsende und nicht gesperrte Geräte: behoben, laut Andreas praktisch in Ordnung |
 | C17-037 | P2 | behoben in der Reproduktion, auf ext4/Zielhardware offen |
 | C17-061 | P3, Betrieb | Eingesammelte Abgaben (3,0 GB) gehen in jede Update-Sicherung ein; Testserver-Platte auf 30 GB vergrößert, 8,3 GB frei |
 | ohne ID | niedrig | `ResourceWarning`: Prüfungs- und Aufbewahrungstests schließen `.transfer.lock` nicht; `transfers.wait_idle` kann vor dem letzten `pump()` zurückkehren; laut Codex außerdem ungeschlossene Downloaddateien, SQLite-Verbindungen, Sockets und Async-Transporte in mehreren Testmodulen |
 | C17-059 (Sicherheit S4) | P3 | Wartezeit auf die Schreibsperre im Grenzfall 30 s statt 15 s |
 | C17-060 | P3 | `GET /api/exams` nimmt die Schreibsperre, solange Prüfungsaufträge offen oder `unknown` sind |
-| C17-016 | P3 | Menü bei 390 px neu, am Gerät offen |
+| C17-016 | P3 | Menü bei 390 px neu, am Gerät offen (Safari, iPad, Firefox laut Andreas in Ordnung) |
 | C17-012, C17-013 | siehe Praxisabnahme | offen |
 | ohne ID | Release | Überschrift im `CHANGELOG.md` muss vor dem Release exakt `## v0.17.0` lauten, sonst findet `publish.yml` den Abschnitt nicht |
 | ohne ID | CI | `.github/workflows/stabilisierung.yml` läuft nur für den alten Branch `stabilisierung-0.4.1` |

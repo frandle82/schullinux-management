@@ -54,21 +54,21 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 
 ## Offen
 Maßgeblich: die Befundtabelle und das Urteil in [PRAXISABNAHME_0.17.0.md](PRAXISABNAHME_0.17.0.md). Kurz:
-- Freigabeblocker: C17-037 auf Zielhardware, Lasttest auf Zielhardware, unabhängige Prüfung des signierten Kandidaten, praktische Abnahme. Release-Signatur (C17-045) auf der Teststellung durchgeführt (24.12.2026).
+- Freigabeblocker: C17-037 auf Zielhardware, Lasttest auf Zielhardware, restliche praktische Pflichtnachweise (PRAXISABNAHME_0.17.0.md). Der signierte Stand ist von Codex geprüft. Release-Signatur (C17-045) auf der Teststellung durchgeführt (24.12.2026).
 - Entscheidungen Andreas: Verschlüsselung des Release-Schlüssels und getrennte Verwahrung der Reserve; Anpassung von `AGENTS.md`/`CLAUDE.md`/Veyon-Skill; Async-Server als Standard (vorerst nein).
-- Nach dem Menü- und Veyon-Umbau erneut praktisch zu prüfen: Unterrichtsaktionen, Prüfungsstart/-ende, Browser (Safari, iPad, Firefox), Update eines Bestands.
+- Nach dem Menü- und Veyon-Umbau erneut praktisch zu prüfen: Anmeldebildschirm, Wake-on-LAN, Update eines Bestands, Menü bei 390 px. Unterrichtsaktionen, Prüfungsstart/-ende und Browser (Safari, iPad, Firefox) laut Andreas am 24.12.2026 in Ordnung.
 - Ältere Praxisabnahmen (0.11.1 bis 0.15.0) sind durch 0.17.0 überholt und bleiben als Protokoll erhalten.
 
 ## Stand 0.17.0 (Abnahmekandidat, Zweig `release/v0.17.0-rc`, nicht veröffentlicht, kein Tag)
-Stabilisierung vom 24.12.2026: **implementiert** und **automatisch getestet**, **praktisch nicht getestet**. Die früheren praktischen Nachweise (PRAXISABNAHME_0.17.0.md) gelten für den Stand `e5267ff` und decken die Änderungen danach nicht ab.
+Stabilisierung vom 24.12.2026: **implementiert** und **automatisch getestet**, **praktisch teilweise getestet** (letzte Nachträge in PRAXISABNAHME_0.17.0.md). Die früheren praktischen Nachweise (PRAXISABNAHME_0.17.0.md) gelten für den Stand `e5267ff` und decken die Änderungen danach nicht ab.
 
 | Bereich (Stabilisierung) | implementiert | automatisch | praktisch | veröffentlicht |
 | --- | --- | --- | --- | --- |
 | Faire Schreibreihenfolge SQLite (C17-037) | ja | ja (verzögerter Commit, macOS) | nein | nein |
 | Release-Signierung, Schlüsselwechsel (C17-045) | ja | ja (Wegwerfschlüssel; `--release`-Prüfungen) | Teststellung mit 2 Geräten; Reserve nicht erprobt | nein |
-| Betrieb nur mit Agent, Veyon entfernt | ja | ja | nein | nein |
-| Gruppiertes Menü | ja | ja (Chrome 1280/390 px) | nein | nein |
-| Anzeige nicht gesperrter Geräte am Prüfungsende | ja | ja | nein | nein |
+| Betrieb nur mit Agent, Veyon entfernt | ja | ja | Unterrichtsaktionen (Angabe Andreas) | nein |
+| Gruppiertes Menü | ja | ja (Chrome 1280/390 px) | Safari, iPad, Firefox (Angabe Andreas) | nein |
+| Anzeige nicht gesperrter Geräte am Prüfungsende | ja | ja | ja (Angabe Andreas) | nein |
 
 ### Funktionsstand 0.17.0 (früher)
 Alle Bereiche **implementiert** und **automatisch getestet** (`bash scripts/test.sh`, Ergebnisse in UEBERGABE_CODEX_0.17.0.md); **praktisch nicht getestet**, nicht veröffentlicht, nicht produktiv freigegeben. Simulierte Lasttests: LASTTEST_0.17.0.md (keine Hardwareabnahme). Identität, Prüfsummen und Übergabeweg des Kandidaten: UEBERGABE_CODEX_0.17.0.md. Befunde der unabhängigen Prüfung: C17-001, C17-003 und C17-004 behoben (simuliert/automatisch), **C17-002 (praktische Pflichtnachweise) offen**.

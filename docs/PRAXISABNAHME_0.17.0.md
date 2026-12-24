@@ -1482,3 +1482,15 @@ In den Server-Logs nach Freigabe des Speichers belegt (Safari, Mac): Bibliotheks
 **Nicht geprüft:** Wechsel auf den Reserveschlüssel, Installation des release-signierten `.deb` auf einem Gerät, Ablehnung eines dev-signierten Pakets am Gerät, Rücksicherung, Funktionen im Unterricht.
 
 **Zur Vorgeschichte.** Beide Geräte waren am 24.12. zeitweise ohne Verbindung (letzter Kontakt 12:42 Uhr, am Abend wieder verbunden); eine Ursache wurde nicht untersucht. Beide melden denselben Hostnamen `terra-test-01`. Die Zahl abgebrochener Aufträge sank beim letzten Update von 470 auf 468; nicht untersucht.
+
+## Nachtrag: Praktische Prüfung durch Andreas (24.12.2026, Testserver `6a222e6`, Agent 0.9.17)
+
+**Gesamturteil unverändert: BLOCKIERT.** Rückmeldung von Andreas je Gruppe („geht“); Einzelschritte, Geräte und Browserversionen wurden nicht protokolliert.
+
+| Nr | Prüfung | Ergebnis |
+| --- | --- | --- |
+| P17-UNTERRICHT-01 | Bildschirm sperren und entsperren, Nachricht, Programm oder Adresse öffnen, Vorschau und Live-Bild, Dateien verteilen und einsammeln, Internetsperre | BESTANDEN (Angabe Andreas) |
+| P17-PRUEFUNG-01 | Prüfungsstart und -ende, auch mit ausgeschaltetem Gerät (Meldung „nicht gesperrt“) | BESTANDEN (Angabe Andreas) |
+| P17-MENUE-01 | Gruppiertes Menü in Safari (Mac, iPad) und Firefox | BESTANDEN (Angabe Andreas) |
+
+**Damit nicht abgedeckt:** C17-037 und Lasttest auf Zielhardware, Menü bei 390 px (C17-016), Verhalten am Anmeldebildschirm, Wake-on-LAN, Update eines Bestands mit `control_mode=legacy` oder ohne wirksame `agent.json`, Rückstufung, praktische Rücksicherung, Wechsel auf den Reserveschlüssel, Installation des release-signierten `.deb`.
