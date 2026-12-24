@@ -1,3 +1,3 @@
 # Projektkontext
-SchulLinux verwaltet 20–50 gemeinsam genutzte Xubuntu/XFCE-X11-Schülergeräte (Terra N4000, 4 GB RAM, 64 GB eMMC) über einen Debian-13-Server. Python WSGI, SQLite, statisches HTML/CSS/JS, Nginx, systemd, Veyon 4.11.7 und eingeschränktes SFTP. Kein Home Assistant.
+SchulLinux verwaltet 20–50 gemeinsam genutzte Xubuntu/XFCE-X11-Schülergeräte (Terra N4000, 4 GB RAM, 64 GB eMMC) über einen Debian-13-Server. Python WSGI, SQLite, statisches HTML/CSS/JS, Nginx, systemd, eigener Agent (mTLS) und eingeschränktes SFTP. Kein Home Assistant.
 Quellen: app.py, manage.py, static/, scripts/, client/, deployment/, tests/. Installationsdetails in deployment/README.md. Produktivkonfiguration ist nicht Teil des Git-Checkouts.

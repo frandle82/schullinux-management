@@ -21,7 +21,7 @@ Privates Repository: GitHub-Anmeldung mit Entwicklungsberechtigung erforderlich.
 - Server (Terminal am Managementserver): `sudo schullinux-update v0.14.0`. Danach im Dashboard: **Geräteeinrichtung → Agenten und Updates**, Pakete prüfen und freigeben, „Veraltete auswählen“ → Aktualisieren ([docs/AGENT_MANAGEMENT.md](docs/AGENT_MANAGEMENT.md)).
 - Einmalig je vorhandenem Client (Agent 0.6.0 kann sich nicht selbst aktualisieren): [docs/CLIENT_UPDATE.md](docs/CLIENT_UPDATE.md).
 - Neue Clients: Dashboard → Geräteeinrichtung → Neues Gerät einrichten, dazu [docs/CLIENT_INSTALLATION.md](docs/CLIENT_INSTALLATION.md).
-- Betrieb ohne Veyon und Grenzen: [docs/VEYON_MIGRATION.md](docs/VEYON_MIGRATION.md). Sicherheit der Updates: [docs/UPDATE_SECURITY.md](docs/UPDATE_SECURITY.md).
+- Keine Veyon-Anbindung mehr, Folgen beim Update: [docs/VEYON_DEPENDENCIES.md](docs/VEYON_DEPENDENCIES.md). Sicherheit der Updates: [docs/UPDATE_SECURITY.md](docs/UPDATE_SECURITY.md).
 
 ## Hardware und Kapazitätsplanung
 

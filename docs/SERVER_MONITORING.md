@@ -24,7 +24,7 @@ Ab 0.15.0. Dashboard-Bereich **Systemzustand**, nur für Administratoren. Er zei
 | `dateiuebertragungen` | laufende Uploads, Downloads, ZIP-Erstellungen, Verteilungen; Übertragungen der letzten 24 h | Zähler im Dienst (`sysmon.activity`), Tabelle `transfers` |
 | `anfragen_aktiv` | gleichzeitig bearbeitete Web-Anfragen (Obergrenze `MAX_REQUESTS` = 32) | Zähler im Dienst |
 | `datenbank` | `journal_mode`, Seitenzahl, Seitengröße | `PRAGMA` |
-| `dienste` | `schullinux`, `nginx`, bei Betriebsart ≠ `agent-only` zusätzlich `veyon`: `active`, `inactive`, `failed`, `activating`, `deactivating`, `unbekannt` | `systemctl is-active` (ohne Rechte, 3 s Frist, 15 s zwischengespeichert) |
+| `dienste` | `schullinux`, `nginx`: `active`, `inactive`, `failed`, `activating`, `deactivating`, `unbekannt` | `systemctl is-active` (ohne Rechte, 3 s Frist, 15 s zwischengespeichert) |
 | `version` | Server, Python, SQLite, Betriebssystem, Kernel, Architektur, Laufzeit des Rechners | `VERSION`, `platform`, `/etc/os-release`, `/proc/uptime` |
 
 ## Bewertung in der Oberfläche

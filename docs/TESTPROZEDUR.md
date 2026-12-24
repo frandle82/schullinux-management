@@ -54,7 +54,7 @@ Der Schüler meldet sich neu an (Sitzungs-Agent 0.11.0). Im Dashboard ist der Cl
 Zuerst, damit Fehler nicht neuen Funktionen angelastet werden. Reihenfolge laut PRAXISABNAHME.md, Abschnitte 1 bis 4a, mindestens:
 
 1. Anmeldung, Geräteliste, Vorschaubild (1.1, 1.2).
-2. Veyon-Aktionen je ein Mal: Sperren/Entsperren, Nachricht, Webseite, Programm (2.x). Herunterfahren und Neustart zuletzt.
+2. Unterrichtsaktionen je ein Mal: Sperren/Entsperren, Nachricht, Webseite, Programm (2.x). Herunterfahren und Neustart zuletzt.
 3. Datei verteilen und einsammeln (4.x).
 4. Internetsperre ein und aus (4a), mit Schulnetz-Einstellung.
 
@@ -133,7 +133,7 @@ Ablauf mit Beobachter am Schülergerät:
 5. Abbrüche, jeweils mit gehaltener Strg-Taste und Maustaste: Tab wechseln, Browser schließen, iPad sperren, WLAN am iPad aus, Schüler meldet sich ab, Netzwerkkabel/WLAN am Client aus. Nach jedem Abbruch am Client prüfen: Hinweis weg, keine Taste hängt (Texteditor öffnen und tippen), keine veränderte Tastaturbelegung (`xmodmap -pke | grep -c NoSymbol` vorher/nachher gleich).
 6. Zeitgrenzen: 5 Minuten Höchstdauer, 2 Minuten ohne Eingabe, 6 Sekunden ohne Browser-Lebenszeichen.
 7. iPad: Tippen, langes Halten (Rechtsklick), Ziehen, Zweifinger-Scrollen, Bildschirmtastatur, Strg/Alt rastend, Esc/Tab/Enter/Pfeile.
-8. Während der Steuerung die Internetsperre ein- und ausschalten (P3.9) und eine Veyon-Aktion auslösen: weder die Sperre noch die Steuerung dürfen hängen bleiben.
+8. Während der Steuerung die Internetsperre ein- und ausschalten (P3.9) und eine Unterrichtsaktion auslösen: weder die Sperre noch die Steuerung dürfen hängen bleiben.
 9. Berechtigung: Gerät ohne Freischaltung und Client mit alter Version dürfen keine Steuerung starten; eine zweite Lehrkraft darf ein bereits gesteuertes Gerät nicht übernehmen.
 10. Protokoll im Dashboard: Beginn und Ende je mit Lehrkraft, Gerät, Zeit; **keine** Eingaben.
 
@@ -160,7 +160,7 @@ sudo FERNSTEUERUNG=0 bash client/install-agent-client.sh https://SERVER:8443 tls
 sudo /usr/local/libexec/schullinux-internet off           # Internetsperre aufheben
 sudo systemctl restart lightdm
 sudo schulprofil aus                                      # Profilreset abschalten
-sudo systemctl disable --now schullinux-agent             # Agent ganz aus (Veyon bleibt)
+sudo systemctl disable --now schullinux-agent             # Agent ganz aus (ohne Agent keine Steuerung)
 ```
 
 Server: `sudo schullinux-update` legt vorher eine Sicherung an; Rückkehr auf die vorige Version über den Rollback des Update-Skripts (docs/RELEASING.md, scripts/update.sh). Vor einer Rückkehr eines Clients auf einen älteren Stand `/etc/schullinux-remote-control` entfernen.

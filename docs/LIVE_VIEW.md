@@ -6,7 +6,7 @@ Status: Einzelansicht am Gerät bestätigt (0.9.0/0.9.1); Kartenströme und adap
 - Sitzungs-Agent in der X11-Schülersitzung: `ximagesrc` → H.264 → `webrtcbin` (GStreamer). Er spricht nur lokal mit `slmc-agent`.
 - Der Server vermittelt genau ein Angebot und eine Antwort (SDP) je Sitzung. ICE wird vollständig gesammelt, daher reicht HTTPS; kein WebSocket, keine neue Python-Abhängigkeit (Abweichung von der ursprünglichen Vorgabe).
 - Bildstrom direkt zwischen iPad und Client, kein STUN/TURN. Der Server speichert keine Bilder.
-- Veyon bleibt als Rückfall, solange ein Gerät die Fähigkeit `live` nicht meldet.
+- Kein Rückfall: meldet ein Gerät die Fähigkeit `live` nicht, gibt es kein Livebild.
 
 ## Schnittstellen
 - `POST /api/live-sessions {"device_id", "offer"}` → `{"id", "answer", "renew_after"}` (angemeldet, CSRF); 504, wenn der Client nicht antwortet.
@@ -30,6 +30,6 @@ Status: Einzelansicht am Gerät bestätigt (0.9.0/0.9.1); Kartenströme und adap
 - Vorrang: Läuft an einem Gerät eine Einzelansicht, werden dessen Vorschauen beendet und neue abgelehnt. Die Einzelansicht wird als Auftrag zuerst zugestellt. Der Browser beendet beim Öffnen der Einzelansicht seine Vorschauen.
 - Auftrag `live-start {"id","offer","mode"}`; lokal `{"op":"start","session","offer","mode"}`. Der Sitzungs-Agent meldet in der Antwort auf `sync` `"preview": true`; nur dann meldet der Agent die Fähigkeit `preview` (ein älterer Sitzungs-Agent sendete sonst 720p).
 - Profile: `ansehen` 1280x720, 10 fps, 2000 kbit/s; `vorschau` 480x270, 2 fps, 200 kbit/s. Stufen abwärts nach CPU-Last des Clients: Einzelansicht 720p/10, 720p/7, 540p/7, 360p/5; Vorschau 270p/2, 180p/1. Zurück nach länger geringer Last.
-- Dashboard: höchstens 4 Ströme; nur sichtbare Karten bei sichtbarem Tab; alles andere weiter Standbild über Veyon. Fehler eines Stroms: Standbild, neuer Versuch frühestens nach 60 s (wachsend).
+- Dashboard: höchstens 4 Ströme; nur sichtbare Karten bei sichtbarem Tab; alles andere Standbild über den Agenten. Fehler eines Stroms: Standbild, neuer Versuch frühestens nach 60 s (wachsend).
 - Protokoll der Vorschauen: ein Eintrag `live_vorschau` je Lehrkraft, Gerät und 10 Minuten statt Beginn/Ende. Einzelansichten weiter mit `live_start`/`live_ende`.
 - Der Browser baut Vorschauen nach 9,5 Minuten neu auf, da der Server jede Sitzung nach 10 Minuten beendet.

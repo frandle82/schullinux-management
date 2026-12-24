@@ -1,18 +1,22 @@
-# Verbleibende Veyon-Abhängigkeiten (Stand 0.12.0)
+# Veyon-Abhängigkeiten (Stand: Stabilisierung 0.17.0)
 
-Veyon wird weder automatisch deinstalliert noch umkonfiguriert. Das Ziel bleibt der Betrieb ohne installierte Veyon-Komponenten (spätere Entwicklungsphase).
+**Keine Laufzeitabhängigkeit mehr.** Der Server spricht weder die Veyon-WebAPI (11080) noch den Veyon-Dienst (11100) an; Betriebsarten, Feature-UUIDs, Standbild-Rückfall und der Veyon-Demo-Präsentationsmodus sind entfernt. Kein Ersatz-Präsentationsmodus.
 
-| Funktion | Weg in 0.12.0 | Veyon nötig |
-| --- | --- | --- |
-| Sperren, Entsperren, Eingabesperre, Nachricht, Programm, Webseite, Benutzer, Abmelden, Neustart, Herunterfahren | Agent-Auftrag; Veyon nur bei `agent-first` ohne passende Agent-Fähigkeit oder `legacy` | nur für ältere Clients |
-| Internetsperre | Agent (seit 0.7.0), Wartungskanal als Rückfall | nein |
-| Live-Einzelansicht, bewegte Vorschauen, Fernsteuerung | Agent/WebRTC (seit 0.9.0 bis 0.11.0) | nein (Veyon-Standbild nur Rückfall) |
-| Standbilder/Screenshots, Livebild-Rückfall | Veyon-WebAPI Framebuffer | ja |
-| Prüfungsmodus (Sperren, Nachrichten beim Prüfungsende) und Präsentationsmodus | nutzen die Veyon-Pfade (`app.py`, FEATURES, DEMO) | ja |
-| Benutzerabfrage im Dashboard (Sammelabfrage), Dateiverteilung/Einsammeln | SFTP bzw. Veyon-Benutzerabfrage | Abfrage ja, SFTP nein |
-| Wake-on-LAN | serverseitig (Magic Packet) | nein |
+| Bleibt | Grund |
+| --- | --- |
+| `/etc/schullinux/veyon.json`, `SCHULLINUX_CONFIG` | nur noch `wol_broadcast`/`wol_port` für Wake-on-LAN; Name aus Kompatibilität beibehalten |
+| Tabelle `presentations`, Setting `control_mode` | keine destruktive Migration; Rückstufung auf 0.16.0 |
+| Feld `veyon` in `client/schullinux-maint` | reine Versionsauskunft; Änderung würde neue signierte Pakete erfordern |
+| `deployment/server/backup.sh` | sichert `/etc/veyon`, falls vorhanden |
+| Audit-Namen in `static/extras.js` | alte Protokolleinträge bleiben lesbar |
+| Vorhandene Veyon-Installationen, Gruppen, Schlüssel | werden nie verändert |
 
-Der Server arbeitet im Modus `agent-only` ohne erreichbare Veyon-WebAPI für die genannten Agent-Funktionen (automatisch getestet, `tests/test_jobs.py`).
+## Folgen beim Update eines Bestands
+- Geräte ohne registrierten und verbundenen Agenten sind nicht mehr steuerbar und gelten als offline, auch wenn sie bisher über Veyon bedient wurden.
+- Ohne wirksame `/etc/schullinux/agent.json` gibt es gar keine Gerätesteuerung (`update.sh` warnt).
+- Der Präsentationsmodus entfällt ersatzlos; Programme starten nur aus dem Katalog.
 
-## Stand 0.13.0
-Ohne Veyon (`agent-only`): Online-Status, Benutzer, Einzel- und ZIP-Screenshots, Vorschaubild, Prüfungsnachricht und -sperre. Weiterhin Veyon-abhängig: Präsentationsmodus; in `agent-first` außerdem die Rückfälle bei Geräten ohne Agent. Details: VEYON_MIGRATION.md.
+## Offen für Andreas
+`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/`, `.agent/` nennen noch Veyon-WebAPI, Skill und Subagent `veyon`. Agentenanweisungen wurden nicht ohne Freigabe geändert.
+
+Frühere Stände: [VEYON_MIGRATION.md](VEYON_MIGRATION.md) (historisch).

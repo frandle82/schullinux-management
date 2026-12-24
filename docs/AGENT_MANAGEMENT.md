@@ -21,5 +21,5 @@ Ein Gerät wird nicht aktualisiert, solange eine Prüfung, Fernsteuerung, Präse
 ## Alte Agenten (0.6.0 und älter)
 Agenten ohne Update-Fähigkeit können sich nicht selbst aktualisieren. Einmalig am Client: [CLIENT_UPDATE.md](CLIENT_UPDATE.md) (`sudo schullinux-client-setup --migrate`). Danach geschieht jede weitere Aktualisierung zentral.
 
-## Betriebsart und Benutzeranzeige
-Die Spalte „Benutzer“ der Gerätekarte kommt ausschließlich aus der Agent-Meldung: Name, „Niemand angemeldet“, „Offline“, „Status unbekannt“, „Nicht registriert“, „Agent-Update erforderlich“. Veyon wird dafür nie befragt (VEYON_MIGRATION.md).
+## Benutzeranzeige
+Die Spalte „Benutzer“ der Gerätekarte kommt ausschließlich aus der Agent-Meldung: Name, „Niemand angemeldet“, „Offline“, „Status unbekannt“, „Nicht registriert“, „Agent-Update erforderlich“. Sie braucht keine weitere Komponente.

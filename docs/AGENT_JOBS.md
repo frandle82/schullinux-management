@@ -64,15 +64,11 @@ Regeln:
 - Rechte: angemeldet; `reboot`/`shutdown` nur Administratoren, `logout`, `reboot`, `shutdown` brauchen `"confirm": true`. Leistungsaktionen gegen Geräte eines laufenden Prüfungslaufs werden verweigert, außer `"force_exam": true` (nur Administrator). Höchstens 100 Geräte je Anfrage, höchstens 30 auftragserzeugende Anfragen je Benutzer und Minute.
 - Beobachtung: nach `success` von `reboot`/`shutdown` zeigt die Abfrage `completion` (`offline`, `wieder erreichbar`, `abgeschaltet`) anhand des Agent-Lebenszeichens; `reboot` gilt als abgeschlossen, wenn nach dem Ausfall wieder ein Lebenszeichen kommt, nach 10 min ohne beides `unknown`.
 
-## Betriebsart und Rückfall
-Einstellung `control_mode` (Tabelle `settings`, nur Administrator ändert): `agent-first` (Standard), `agent-only`, `legacy`.
-1. `legacy`: wie bisher nur Veyon.
-2. `agent-first`/`agent-only`: Der Server prüft **vor** dem Anlegen eines Auftrags, ob der Agent verbunden ist und die Fähigkeit meldet. Ja → Auftrag. Nein → bei `agent-first` über Veyon (der Agent hat den Auftrag nie gesehen, also keine Doppelausführung), bei `agent-only` Fehler `agent-unsupported`.
-3. Nach dem Anlegen eines Agent-Auftrags gibt es **keinen automatischen Fallback**, auch nicht bei `failed` mit `executed: false`. Die Lehrkraft kann den Auftrag danach ausdrücklich über Veyon wiederholen (eigener, neuer Aufruf mit `"via": "veyon"`, nur erlaubt, wenn der Auftrag `failed` mit `executed: false`, `expired` oder `cancelled` ist).
-Veyon wird weder deinstalliert noch umkonfiguriert.
+## Kein Rückfall
+Der Server legt einen Auftrag nur an, wenn der Agent verbunden ist und die Fähigkeit meldet; sonst lautet das Ergebnis `agent-unsupported`. Es gibt keine Betriebsarten und keinen zweiten Weg (bis zur Stabilisierung von 0.17.0: `control_mode` mit Veyon-Rückfall). Ein in der Datenbank gespeichertes `control_mode` wird ignoriert, aber nicht gelöscht (Rückstufung). Vorhandene Veyon-Installationen werden weder deinstalliert noch umkonfiguriert.
 
 ## Programmkatalog
-Tabelle `app_catalog(id, name, enabled)`, vorbelegt mit den sechs Programmen oben. Lehrkräfte sehen und starten nur aktivierte Einträge (`GET /api/app-catalog`), Administratoren ändern (`PUT /api/app-catalog`). `launch` akzeptiert nur Katalog-IDs; der Client hat das Zielprogramm lokal festgelegt. Der Veyon-Rückfall `programm` bleibt für Legacy erhalten.
+Tabelle `app_catalog(id, name, enabled)`, vorbelegt mit den sechs Programmen oben. Lehrkräfte sehen und starten nur aktivierte Einträge (`GET /api/app-catalog`), Administratoren ändern (`PUT /api/app-catalog`). `launch` akzeptiert nur Katalog-IDs; der Client hat das Zielprogramm lokal festgelegt.
 
 ## Internetsperre und Webseiten
 `open-url` wird für Geräte mit aktiver Internetsperre verweigert, außer die Domain steht in der Freigabeliste (serverseitige Prüfung vor dem Anlegen); der Client kann das nicht beurteilen.
@@ -80,10 +76,9 @@ Tabelle `app_catalog(id, name, enabled)`, vorbelegt mit den sechs Programmen obe
 ## Verwaltungs-API (Zusammenfassung)
 | Endpunkt | Wer | Zweck |
 | --- | --- | --- |
-| `POST /api/action` | angemeldet, CSRF | wie bisher; Antwort ergänzt um `batch` und je Gerät `via` (`agent`/`veyon`), `job`, `status` |
+| `POST /api/action` | angemeldet, CSRF | wie bisher; Antwort ergänzt um `batch` und je Gerät `via` (`agent` oder `null`), `job`, `status` |
 | `GET /api/jobs?batch=ID` | Auftraggeber, Administrator alle | Aufträge mit Status, `summary` je Status, `done` |
 | `POST /api/jobs/<id>/cancel` | Auftraggeber/Administrator, CSRF | nur `pending` |
-| `GET/PUT /api/control-mode` | angemeldet / Administrator | Betriebsart |
 | `GET/PUT /api/app-catalog` | angemeldet / Administrator | Programmkatalog |
 | `GET /api/agents` | angemeldet | zusätzlich `report` je Gerät |
 

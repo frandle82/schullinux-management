@@ -1,5 +1,7 @@
 # Testprotokoll
 
+> Historischer Teil: Angaben zu Veyon und zum Präsentationsmodus gelten seit der Stabilisierung von 0.17.0 nicht mehr (docs/VEYON_DEPENDENCIES.md). Aktueller Testweg: `bash scripts/test.sh` (docs/TESTING.md).
+
 ## Abnahmekandidat 0.17.0 (19. Dezember 2026, nur Testserver, nicht praktisch abgenommen)
 
 `bash scripts/test.sh` auf dem Inhaltscommit des Kandidaten erfolgreich (Exit 0, macOS arm64, Python 3.14.4, Chrome vorhanden): 1212 Python-Tests, davon 231 übersprungen (geerbte Basisklassen und Kanal-/Empfangstests ohne Gegenstelle, wie im unabhängigen Lauf), Update- und Rollback-Test, Profilreset-Test, Chrome-Browsertest; `nginx -t` gegen echtes Nginx **übersprungen** (nicht installiert). Simulierter Lasttest 10–200 Clients ohne Upload-Zeitlimits und ohne Agentenfehler (docs/LASTTEST_0.17.0.md, Abschnitt „Nachlauf C17-003“). Identität, Prüfsummen und Reproduktion: docs/UEBERGABE_CODEX_0.17.0.md. Nicht geprüft: Debian 13, echter Nginx, echtes SFTP, echte Clients, Firefox, Safari/iPad, Zielhardware.
