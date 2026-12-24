@@ -23,7 +23,7 @@ C17-037 Abhilfe 1 (22.12.2026): gleichzeitig schreibende Upload-Abschnitte auf 2
 
 Maßgeblich ist die „Gesamtbewertung“ in `docs/PRAXISABNAHME_0.17.0.md`.
 
-- **Release (C17-045, P1):** noch nichts mit dem Release-Schlüssel signiert, Entwicklungsschlüssel nicht widerrufen; kein Release vorbereitet.
+- **Release (C17-045, P1):** seit 24.12.2026 mit `ab3e0e03b98a5a20` signiert (Agent 0.9.17, `.deb` 0.17.0), Entwicklungsschlüssel auf der Teststellung widerrufen. Nicht veröffentlicht. Offen: Vertrauensordner beider Geräte nach 0.9.17 ansehen, Reserve erproben.
 - **Zielhardware:** Lasttest mit getrenntem Lastgenerator und realer Platte; dabei C17-037 (`database is locked`, P2) und C17-003 prüfen. Abhilfen bei Bedarf: `SCHULLINUX_SQLITE_SYNCHRONOUS=NORMAL` (Entscheidung nötig), eigener Datenträger für die Datenbank.
 - **Browser:** Safari (Mac, iPad) und Firefox laut Andreas durchgetestet (23.12.2026), Menü noch unübersichtlich; offen belegt: großer Upload, Abbruch und Fortsetzen, ZIP-Download, Archiv-Bestätigung.
 - **C17-053 (P2):** behoben; Update-Test lokal und auf dem Testserver bestanden. Offen: echtes Update mit dem neuen Skript (löscht alte Sicherungen bis auf zwei; braucht auf dem Testserver derzeit rund 5,1 GB frei).

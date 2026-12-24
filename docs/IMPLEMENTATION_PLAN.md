@@ -108,7 +108,7 @@ Ziel: zuverlässige und schnelle Agentenkommunikation bei weniger Serverlast (50
 - [x] **P7.13** Architektur- und Sicherheitsprüfung (SICHERHEITSPRUEFUNG_0.16.0.md), Befunde behoben oder dokumentiert.
 - [ ] **P7.14** Zertifikatserneuerung der Clients: geprüft, **nicht vorhanden**, Entwurf liegt vor (SICHERHEITSPRUEFUNG_0.16.0.md, Abschnitt E), nicht implementiert (Zertifikate gelten 825 Tage). **Entscheidung Andreas: spätestens vor der Produktivfreigabe umzusetzen** (Ziel 0.17.0, Blocker).
 - [ ] **P7.15** ASGI und Server-Sent Events: geprüft, nicht umgesetzt (kein nachgewiesener Nutzen, siehe PERFORMANCE_OPTIMIZATION.md und LASTTEST_0.16.0.md).
-- [ ] **P7.17** Release-Schlüssel: Entwicklungsschlüssel `5ea374e86d65911c` ist kein produktiver Vertrauensschlüssel; Werkzeugsperren sind umgesetzt (UPDATE_SECURITY.md), Erzeugung und Freigabe des Release-Schlüssels sowie Übergang stehen vor der Produktivfreigabe an.
+- [x] **P7.17** Release-Schlüssel: Übergang vom Entwicklungs- zum Release-Schlüssel am 24.12.2026 auf der Teststellung durchgeführt (PRAXISABNAHME_0.17.0.md, letzter Nachtrag).
 - [ ] **P7.16** Praxisabnahme auf x86-64 und Raspberry Pi 5 (PRAXISABNAHME_0.16.0.md), danach Entscheidung über `async` + Kanal als Standard und über die Hardware-Mindestanforderungen.
 - [ ] **P7.17** Dateiverwaltung: Übertragungswarteschlange mit Fortschritt und Wiederaufnahme von Uploads (asynchrones Auftragsmodell, Upload in Stücken) – für 0.17 vorgesehen; Download-Wiederaufnahme ist umgesetzt.
 
@@ -133,7 +133,7 @@ Vertrag: [KONZEPT_0.17.0_ADVANCED_FILE_MANAGEMENT.md](KONZEPT_0.17.0_ADVANCED_FI
 ## 0.17.0 – Abschließende Stabilisierung (24.12.2026, `release/v0.17.0-rc`, Basis `e5267ff`)
 `[x]` = umgesetzt und automatisch geprüft, nicht praktisch abgenommen.
 - [x] C17-037: faire Schreibreihenfolge, fsync beim Ein-Anfrage-Upload. [ ] Nachweis auf ext4/Zielhardware.
-- [x] C17-045: Werkzeug, Sperren, Workflow-Gate, Anleitung. [ ] Signieren und Schlüsselwechsel durch Andreas.
+- [x] C17-045: Werkzeug, Sperren, Workflow-Gate, Anleitung; Signieren durch Andreas und Schlüsselwechsel auf der Teststellung. [ ] Wechsel auf die Reserve erproben.
 - [x] Release-Kandidat mit Übergabe. [ ] Unabhängige Prüfung durch Codex.
 - [x] Vergleich Thread-/Async-Server (simuliert, ASYNC_SERVER.md). Standard unverändert.
 - [x] Menü neu gruppiert (REA). [ ] Safari, iPad, Firefox mit neuem Menü.

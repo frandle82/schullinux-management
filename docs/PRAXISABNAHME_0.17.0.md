@@ -1466,3 +1466,19 @@ In den Server-Logs nach Freigabe des Speichers belegt (Safari, Mac): Bibliotheks
 
 **Nicht geprüft:** Funktionen am Gerät (Sperren, Nachrichten, Bildschirm, Prüfungsende), neues Menü, praktische Rücksicherung, Zielhardware.
 
+
+## Nachtrag: Schlüsselwechsel auf der Teststellung (24.12.2026, Signatur und Bedienung Andreas, Prüfung Claude)
+
+**Gesamturteil unverändert: BLOCKIERT.** Keine unabhängige Abnahme. Protokolle im Übergabeverzeichnis (`testserver-update-d6376c6*.log`, `testserver-update-6a222e6.log`); Zustände aus der Serverdatenbank nur lesend abgefragt.
+
+| Nr | Prüfung | Beobachtet | Ergebnis |
+| --- | --- | --- | --- |
+| P17-SCHLUESSEL-01 | Brücke `d6376c6`: Server-Update, 0.9.16 freigeben, an beide Geräte verteilen | Erster Versuch ohne Änderung abgebrochen (Platz). Nach Vergrößerung der Platte durch Andreas erfolgreich. Beide Aufträge 0.9.15 → 0.9.16 `success` | BESTANDEN |
+| P17-SCHLUESSEL-02 | Vertrauensordner beider Geräte nach 0.9.16 | Laut Andreas auf beiden Geräten alle drei Schlüssel | BESTANDEN (Angabe Andreas) |
+| P17-SCHLUESSEL-03 | Release-Stand `6a222e6`: Server-Update | Update entfernte `5ea374e86d65911c.pub`; Server vertraut `ab3e0e03b98a5a20` und `24632ace2c212a09`; Health ok, `integrity_check` ok, `nginx -t` ok, keine Tracebacks oder `database is locked` seit dem Update | BESTANDEN |
+| P17-SCHLUESSEL-04 | 0.9.17 (Release-Signatur) freigeben und verteilen | Beide Aufträge 0.9.16 → 0.9.17 nach 5 s `success`, Geräte weiter verbunden; Server vermerkt `5ea374e86d65911c` als widerrufen (durch 0.9.17) | BESTANDEN |
+| P17-SCHLUESSEL-05 | Vertrauensordner beider Geräte nach 0.9.17 (nur noch zwei Schlüssel) | noch nicht angesehen | OFFEN |
+
+**Nicht geprüft:** Wechsel auf den Reserveschlüssel, Installation des release-signierten `.deb` auf einem Gerät, Ablehnung eines dev-signierten Pakets am Gerät, Rücksicherung, Funktionen im Unterricht.
+
+**Zur Vorgeschichte.** Beide Geräte waren am 24.12. zeitweise ohne Verbindung (letzter Kontakt 12:42 Uhr, am Abend wieder verbunden); eine Ursache wurde nicht untersucht. Beide melden denselben Hostnamen `terra-test-01`. Die Zahl abgebrochener Aufträge sank beim letzten Update von 470 auf 468; nicht untersucht.

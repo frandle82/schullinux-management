@@ -54,8 +54,8 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 
 ## Offen
 Maßgeblich: die Befundtabelle und das Urteil in [PRAXISABNAHME_0.17.0.md](PRAXISABNAHME_0.17.0.md). Kurz:
-- Freigabeblocker: Schlüsselwechsel und Release-Signatur (C17-045), C17-037 auf Zielhardware, Lasttest auf Zielhardware, unabhängige Prüfung des Kandidaten.
-- Entscheidungen Andreas: Reserveschlüssel, Versionen 0.9.16/0.9.17, Verschlüsselung des Release-Schlüssels; Anpassung von `AGENTS.md`/`CLAUDE.md`/Veyon-Skill; Async-Server als Standard (vorerst nein).
+- Freigabeblocker: C17-037 auf Zielhardware, Lasttest auf Zielhardware, unabhängige Prüfung des signierten Kandidaten, praktische Abnahme. Release-Signatur (C17-045) auf der Teststellung durchgeführt (24.12.2026).
+- Entscheidungen Andreas: Verschlüsselung des Release-Schlüssels und getrennte Verwahrung der Reserve; Anpassung von `AGENTS.md`/`CLAUDE.md`/Veyon-Skill; Async-Server als Standard (vorerst nein).
 - Nach dem Menü- und Veyon-Umbau erneut praktisch zu prüfen: Unterrichtsaktionen, Prüfungsstart/-ende, Browser (Safari, iPad, Firefox), Update eines Bestands.
 - Ältere Praxisabnahmen (0.11.1 bis 0.15.0) sind durch 0.17.0 überholt und bleiben als Protokoll erhalten.
 
@@ -65,7 +65,7 @@ Stabilisierung vom 24.12.2026: **implementiert** und **automatisch getestet**, *
 | Bereich (Stabilisierung) | implementiert | automatisch | praktisch | veröffentlicht |
 | --- | --- | --- | --- | --- |
 | Faire Schreibreihenfolge SQLite (C17-037) | ja | ja (verzögerter Commit, macOS) | nein | nein |
-| Release-Signierung, Schlüsselwechsel (C17-045) | vorbereitet | ja (Wegwerfschlüssel) | nein | nein |
+| Release-Signierung, Schlüsselwechsel (C17-045) | ja | ja (Wegwerfschlüssel; `--release`-Prüfungen) | Teststellung mit 2 Geräten; Reserve nicht erprobt | nein |
 | Betrieb nur mit Agent, Veyon entfernt | ja | ja | nein | nein |
 | Gruppiertes Menü | ja | ja (Chrome 1280/390 px) | nein | nein |
 | Anzeige nicht gesperrter Geräte am Prüfungsende | ja | ja | nein | nein |

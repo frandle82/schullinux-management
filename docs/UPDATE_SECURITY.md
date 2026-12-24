@@ -20,7 +20,7 @@
 
 ### Wechsel vom Entwicklungs- zum Release-Schlüssel
 
-Befehle: `docs/RELEASING.md`. Stand 24.12.2026: Alle vorhandenen Pakete und Installationspakete sind mit dem Entwicklungsschlüssel `5ea374e86d65911c` signiert und gelten als Testartefakte; der freigegebene Release-Schlüssel ist `ab3e0e03b98a5a20`, sein öffentlicher Teil liegt noch nicht in `deployment/trust/`. Die Brücke ist nur für Geräte und Server nötig, die dem Entwicklungsschlüssel vertrauen (Teststellung); sie wird nie veröffentlicht.
+Befehle: `docs/RELEASING.md`. Stand 24.12.2026: Der Wechsel ist auf der Teststellung durchgeführt. Agent 0.9.17 und das Client-`.deb` 0.17.0 sind mit dem Release-Schlüssel `ab3e0e03b98a5a20` signiert, `deployment/trust/` enthält nur ihn und die Reserve `24632ace2c212a09`, der Entwicklungsschlüssel `5ea374e86d65911c` ist widerrufen. Ein Wechsel auf die Reserve ist nicht erprobt. Die Brücke ist nur für Geräte und Server nötig, die dem Entwicklungsschlüssel vertrauen (Teststellung); sie wird nie veröffentlicht.
 
 Fallen beim Wechsel:
 
