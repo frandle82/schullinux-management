@@ -16,4 +16,4 @@ Bei der Übernahme bleiben Registrierung, Gerätezertifikat, Konfiguration, Abga
 3. **Dashboard:** Agenten und Updates, Paket prüfen und freigeben, „Veraltete auswählen“, Pilotgerät, danach der Rest (höchstens vier gleichzeitig, einstellbar; raumweise möglich). Nicht erreichbare Geräte werden bei der nächsten Verbindung nachgeholt. Schlägt der Start eines neuen Agenten fehl, stellt der Updater die gesicherte Version selbst wieder her.
 4. Der Schüler meldet sich einmal ab und an, damit der neue Sitzungsdienst startet.
 
-Rückfall bei Problemen: `.bak`-Dateien neben den Programmen zurückkopieren und `sudo systemctl restart schullinux-agent`; Dashboard → Steuerung → Betriebsart `legacy` schaltet Aktionen wieder auf Veyon (WIEDERHERSTELLUNG_0.12.0.md).
+Rückfall bei Problemen: `.bak`-Dateien neben den Programmen zurückkopieren und `sudo systemctl restart schullinux-agent`. Einen Rückfall auf Veyon gibt es seit 0.17.0 nicht mehr: Ein Gerät ohne funktionierenden Agenten ist nicht steuerbar.

@@ -26,7 +26,26 @@ Das Skript ist idempotent, fasst TLS, `location /` und alle Rechte nicht an und 
 
 **Datenverzeichnisse.** Installation und Update legen `/var/lib/schullinux/uploads` (Bestand der 0.16.0), `uploads/.sessions` und `library` mit Modus 0700 und Eigentümer `schullinux` an. Jede Ebene wird mit `O_NOFOLLOW` über Dateideskriptoren angelegt; eine Verknüpfung oder Datei an diesem Pfad bricht die Installation bzw. das Update (mit Rückbau) ab, ohne ein Ziel außerhalb zu verändern. Vorhandene Inhalte bleiben unberührt. Das Update sichert vorher das Datenverzeichnis und zusätzlich die Datenbank per SQLite-Backup-Schnittstelle (`<Sicherung>/db.sqlite.snapshot`, 0600, mit `integrity_check` geprüft); der Rückbau entfernt eine neu angelegte Bibliothek nur, wenn sie leer ist.
 
-**Rückfall auf 0.16.0.** Die Migration ist additiv (`CREATE TABLE IF NOT EXISTS`, Eintrag in `schema_migrations`) und idempotent; 0.16.0 ignoriert die neuen Tabellen. `uploads/.sessions` und `library` passen nicht auf die Namensmuster der Aufbewahrung der 0.16.0 und werden dort weder gelöscht noch aufgeräumt. Die Nginx-Route darf bleiben: eine 0.16.0-Anwendung kennt `/api/uploads` nicht und antwortet 404. Soll sie entfernt werden, die Sicherung `/etc/nginx/sites-available/schullinux.bak-*` zurückspielen und `nginx -t` vor dem Neuladen ausführen. `update.sh` selbst verweigert eine Rückstufung; der Rückfall erfolgt aus einer Sicherung (siehe oben) bei gestopptem Dienst.
+**Rückfall auf 0.16.0.** Die Migration ist additiv (`CREATE TABLE IF NOT EXISTS`, Eintrag in `schema_migrations`) und idempotent; 0.16.0 ignoriert die neuen Tabellen. `uploads/.sessions` und `library` passen nicht auf die Namensmuster der Aufbewahrung der 0.16.0 und werden dort weder gelöscht noch aufgeräumt. Die Nginx-Route darf bleiben: eine 0.16.0-Anwendung kennt `/api/uploads` nicht und antwortet 404. Soll sie entfernt werden, die Sicherung `/etc/nginx/sites-available/schullinux.bak-*` zurückspielen und `nginx -t` vor dem Neuladen ausführen. `update.sh` selbst verweigert eine Rückstufung; der Rückfall erfolgt von Hand aus der Sicherung.
+
+**Rücksicherung nach erfolgreichem Update.** Den Pfad der Sicherung nennt die letzte Meldung von `update.sh` (`/var/backups/schullinux-XXXXXXXX`). Alle Änderungen seit dem Update (Aufträge, Uploads, Bibliothek, Benutzer) gehen dabei verloren. Der aktuelle Stand wird beiseitegeschoben, nicht gelöscht; dafür muss genug Platz frei sein. Als root:
+```bash
+set -e
+B=/var/backups/schullinux-XXXXXXXX            # Pfad der Sicherung eintragen
+test -d "$B/code" && test -d "$B/data"
+TS=$(date +%Y%m%d-%H%M%S)
+systemctl stop schullinux
+mv /opt/schullinux "/opt/schullinux.vor-rueckfall-$TS"
+mv /var/lib/schullinux "/var/lib/schullinux.vor-rueckfall-$TS"
+cp -a "$B/code" /opt/schullinux
+cp -a "$B/data" /var/lib/schullinux
+if [ -f "$B/systemd/schullinux.service" ]; then cp -a "$B/systemd/schullinux.service" /etc/systemd/system/; fi
+if [ -f "$B/launcher/schullinux-update" ]; then cp -a "$B/launcher/schullinux-update" /usr/local/sbin/; else rm -f /usr/local/sbin/schullinux-update; fi
+systemctl daemon-reload
+systemctl start schullinux
+curl -fsS http://127.0.0.1:8000/api/health      # nennt die alte Version; direkt nach dem Start ggf. wiederholen
+```
+Ist die Datenbank in `data/` beschädigt, liegt ein geprüfter Stand in `$B/db.sqlite.snapshot` (nach `/var/lib/schullinux/db.sqlite` kopieren, `db.sqlite-wal` und `db.sqlite-shm` entfernen, Eigentümer `schullinux`).
 
 ### Wake-on-LAN
 

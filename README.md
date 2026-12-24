@@ -36,7 +36,7 @@ sudo bash scripts/install.sh
 sudo /opt/schullinux/manage.py create-admin ADMINNAME
 ```
 
-Für die bestehende Infrastruktur ist die Oberfläche über `https://10.1.1.26:8443/` erreichbar. Das Update ändert weder Nginx noch TLS; es behält `/etc/schullinux/tls.crt` und `/etc/schullinux/tls.key` unverändert bei.
+Für die bestehende Infrastruktur ist die Oberfläche über `https://10.1.1.26:8443/` erreichbar. Das Update ändert TLS nicht; es behält `/etc/schullinux/tls.crt` und `/etc/schullinux/tls.key` unverändert bei. An Nginx ergänzt es nur die Zeile `X-Real-IP` und die Route `/api/uploads`, jeweils mit Sicherung der Konfiguration.
 
 Geräte werden ausschließlich über den SchulLinux-Agenten gesteuert (Bildschirmabruf, Sperren, Nachrichten, Programme und Webseiten, Abmelden, Neustart, Herunterfahren, Prüfungen). Dafür muss `/etc/schullinux/agent.json` eingerichtet und auf jedem Schülergerät der Agent registriert sein; Anleitung: [deployment/README.md](deployment/README.md), „SchulLinux-Agent“. Veyon wird nicht mehr verwendet; eine vorhandene Veyon-Installation wird nicht verändert. Eine Bildschirmpräsentation gibt es nicht.
 
@@ -68,7 +68,7 @@ können wieder direkt mit `schullinux-update` installiert werden.
 
 Der Installer installiert den Launcher nach `/usr/local/sbin/schullinux-update`. Existiert der bereits verwendete Deploy-Key `/root/.ssh/schullinux_github`, legt er außerdem den schreibgeschützten Checkout unter `/opt/schullinux-repository` an. Fehlt der Schlüssel, wird die Installation nicht unsicher umgangen; der Hinweis nennt die noch notwendige Bereitstellung.
 
-`scripts/update.sh` prüft zuerst die bestehende Anwendung und SQLite-Datenbank (`PRAGMA integrity_check`), migriert Tabellen nicht destruktiv und sichert Code, Datenbank und die geänderte Systemd-Unit nach `/var/backups/schullinux-*`. Bei Fehlern stellt es alles automatisch wieder her. Nginx- und TLS-Dateien werden nicht angefasst.
+`scripts/update.sh` prüft zuerst die bestehende Anwendung und SQLite-Datenbank (`PRAGMA integrity_check`), migriert Tabellen nicht destruktiv und sichert Code, Datenbank und die geänderte Systemd-Unit nach `/var/backups/schullinux-*`. Bei Fehlern stellt es alles automatisch wieder her. TLS-Dateien werden nicht angefasst; die Nginx-Konfiguration wird nur um `X-Real-IP` und `/api/uploads` ergänzt (mit eigener Sicherung). Ein Rückfall nach erfolgreichem Update ist in `deployment/README.md` beschrieben.
 
 Jede Sicherung enthält eine Vollkopie aller Daten, auch der Abgaben. Nach einem erfolgreichen Update bleiben die zwei neuesten Sicherungen des Skripts erhalten, ältere werden mit Meldung gelöscht (`SCHULLINUX_BACKUP_KEEP`); anders benannte Ordner bleiben unberührt. Wer einen älteren Stand länger braucht, kopiert ihn an einen anderen Ort. Reicht der Platz nicht (Sicherung plus Reserve von 10 %, mindestens 2 GiB), bricht das Update ab, bevor etwas geändert wird.
 

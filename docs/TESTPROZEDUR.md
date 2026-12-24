@@ -47,7 +47,7 @@ gst-inspect-1.0 sctpenc sctpdec | head            # beide Elemente vorhanden (nu
 ls -l /etc/schullinux-remote-control                # nur bei Freischaltung vorhanden
 ```
 
-Der Schüler meldet sich neu an (Sitzungs-Agent 0.11.0). Im Dashboard ist der Client „online“ und zeigt die Fähigkeiten `live`, `preview`, und nur mit Freischaltung `control`. Ein Client, der nicht neu installiert wurde, muss weiter funktionieren (Standbild über Veyon), das ist Teil von P2.4.
+Der Schüler meldet sich neu an (Sitzungs-Agent 0.11.0). Im Dashboard ist der Client „online“ und zeigt die Fähigkeiten `live`, `preview`, und nur mit Freischaltung `control`. Ein Client, der nicht neu installiert wurde, muss mit den Funktionen seines bisherigen Agenten weiter bedienbar sein (kein Veyon-Rückfall), das ist Teil von P2.4.
 
 ## 3. Regression: bisherige Funktionen (Rauchtest)
 
