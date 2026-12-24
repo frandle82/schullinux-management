@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import contextlib
 import io, json, os, shlex, tempfile, threading, time, unittest, urllib.request, zipfile
 from unittest.mock import patch
 from pathlib import Path
@@ -7,7 +8,6 @@ import app
 class AppTest(unittest.TestCase):
  @classmethod
  def setUpClass(cls): app.init_db()
- def tearDown(self): app.SESSIONS.clear()
  def call(self,path,method='GET',data=None,headers={}):
   raw=json.dumps(data or {}).encode(); result=[]; path,_,query=path.partition('?')
   env={'REQUEST_METHOD':method,'PATH_INFO':path,'QUERY_STRING':query,'CONTENT_LENGTH':str(len(raw)),'wsgi.input':io.BytesIO(raw),'HTTP_COOKIE':headers.get('Cookie',''),'HTTP_X_CSRF_TOKEN':headers.get('X-CSRF-Token','')}
@@ -17,6 +17,50 @@ class AppTest(unittest.TestCase):
   try: payload=json.loads(out)
   except (json.JSONDecodeError,UnicodeDecodeError): payload=out
   return result[0],dict(result[1]),payload
+ @contextlib.contextmanager
+ def agents(self,*ids):
+  """Verbundene Agenten mit allen Fähigkeiten; Aufträge und Agenten werden danach wieder entfernt."""
+  caps=json.dumps(sorted({v[0] for v in app.agent_server.JOB_ACTIONS.values()}-{'exam-start/1',app.exams_close.CAPABILITY}))
+  with app.con() as c:
+   for i in ids:c.execute("INSERT OR REPLACE INTO agents(device_id,certificate_fingerprint,enrolled_at,last_seen_at,version,capabilities) VALUES(?,?,?,?,?,?)",(i,f'fp-t{i}',1,int(time.time()),'0.9.0',caps))
+  try:
+   with unittest.mock.patch.object(app.agent_server,'config',lambda:{'enabled':True}):yield
+  finally:
+   self.forget_jobs()
+   with app.con() as c:
+    for i in ids:c.execute("DELETE FROM agents WHERE device_id=?",(i,))
+ def jobs(self):
+  with app.con() as c:return [(r['device_id'],r['action'],json.loads(r['params'] or '{}')) for r in c.execute("SELECT * FROM agent_jobs ORDER BY rowid")]
+ def forget_jobs(self):
+  with app.con() as c:c.execute("DELETE FROM agent_jobs")
+
+ def test_screen_endpoint_without_agent(self):
+  head=self.admin_session()
+  with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(661,'Bild','bild.local',1)")
+  self.assertEqual(self.call('/api/devices/661/screen',headers={})[0],'403 Forbidden')
+  self.assertEqual(self.call('/api/devices/99999/screen',headers=head)[0],'404 Not Found')
+  for url in ('/api/devices/661/screen','/api/devices/661/screen?size=preview'):self.assertEqual(self.call(url,headers=head)[0],'502 Bad Gateway')
+ def test_screenshot_zip_with_single_device_error(self):
+  head=self.admin_session()
+  with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(611,'Raum 1/PC','shot1.local',1),(612,'Weg','shot2.local',1)")
+  with unittest.mock.patch.object(app,'agent_images',lambda *a,**k:{611:(b'\x89PNG\r\n\x1a\nx','png')}):
+   status,_,data=self.call('/api/screenshots','POST',{'device_ids':[611,612]},head);self.assertEqual(status,'200 OK')
+  with zipfile.ZipFile(io.BytesIO(data)) as z:
+   shot=[n for n in z.namelist() if n!='Ergebnis.json'];self.assertEqual(len(shot),1)
+   self.assertRegex(shot[0],r'^611-Raum_1_PC-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d[+-]\d{4}\.png$')
+   info=json.loads(z.read('Ergebnis.json'));self.assertIn(shot[0],info['captured']);self.assertEqual([e['id'] for e in info['errors']],[612])
+ def test_removed_routes_return_404(self):
+  head=self.admin_session()
+  self.assertEqual(self.call('/api/presentation','POST',{'action':'stop','device_ids':[1]},head)[0],'404 Not Found')
+  self.assertEqual(self.call('/api/control-mode',headers=head)[0],'404 Not Found')
+  self.assertEqual(self.call('/api/control-mode','PUT',{'mode':'legacy'},head)[0],'404 Not Found')
+ def test_config_reads_wake_settings_only(self):
+  with tempfile.TemporaryDirectory() as d,unittest.mock.patch.object(app,'CFG',Path(d)/'veyon.json'):
+   with self.assertNoLogs('schullinux','WARNING'):self.assertEqual(app.config(),{})
+   app.CFG.write_text('{"wol_broadcast":"10.1.1.255","wol_port":7}')
+   self.assertEqual(app.config(),{'wol_broadcast':'10.1.1.255','wol_port':7})
+   for broken in ('kein json','[1]'):
+    app.CFG.write_text(broken);self.assertEqual(app.config(),{})
  def test_health(self): self.assertEqual(self.call('/api/health')[2]['version'],'0.17.0')
  def test_dashboard_brand_has_no_hardcoded_version(self):
   html=(Path(__file__).resolve().parent.parent/'static'/'index.html').read_text(encoding='utf-8');self.assertIn('id="app-version"',html);self.assertNotRegex(html,r'Management Center \d')  # C17-038: Version kommt von /api/health
@@ -282,21 +326,13 @@ class AppTest(unittest.TestCase):
   self.assertEqual(self.call('/api/devices/424242','DELETE',None,head)[0],'404 Not Found')
   with app.con() as c:c.execute('UPDATE devices SET enabled=1 WHERE id=?',(did,))
   original=app.socket.create_connection
-  class Dummy:
-   def __enter__(s):return s
-   def __exit__(s,*a):return False
-  def fake(addr,timeout=None):
-   if addr[0]=='pc-crud.local':return Dummy()
-   raise OSError('nope')
+  def fake(addr,timeout=None):raise AssertionError('Der Status darf keine Geräteports prüfen')
   try:
    app.socket.create_connection=fake
-   _,_,st=self.call('/api/devices/status',headers=head);self.assertTrue(st['devices'][str(did)]['online']);self.assertEqual(st['devices'][str(did)]['via'],'veyon')
-   self.assertEqual(self.call('/api/control-mode','PUT',{'mode':'agent-only'},head)[0],'200 OK')
-   _,_,st=self.call('/api/devices/status',headers=head);self.assertFalse(st['devices'][str(did)]['online']);self.assertEqual(st['devices'][str(did)]['agent'],'nicht registriert')
+   _,_,st=self.call('/api/devices/status',headers=head);self.assertEqual(st['devices'][str(did)],{'online':False,'via':None,'agent':'nicht registriert'})
    with app.con() as c:c.execute("INSERT INTO agents(device_id,certificate_fingerprint,enrolled_at,last_seen_at,version,capabilities) VALUES(?,?,?,?,?,?)",(did,'fp-status',1,int(time.time()),'0.7.0','[]'))
    _,_,st=self.call('/api/devices/status',headers=head);self.assertEqual(st['devices'][str(did)],{'online':True,'via':'agent'})
    with app.con() as c:c.execute("DELETE FROM agents WHERE device_id=?",(did,))
-   self.assertEqual(self.call('/api/control-mode','PUT',{'mode':'agent-first'},head)[0],'200 OK')
   finally: app.socket.create_connection=original
   self.assertEqual(self.call(f'/api/rooms/{rid}','DELETE',None,head)[0],'200 OK')
   self.assertIsNone(app.con().execute('SELECT room_id FROM devices WHERE id=?',(did,)).fetchone()[0])
@@ -335,30 +371,6 @@ class AppTest(unittest.TestCase):
    status,_,_=self.call(result['download'],'GET',headers={'Cookie':teacher_headers['Set-Cookie']})
    self.assertEqual(status,'404 Not Found')
   finally: app.sftp=original
- def test_presentation_start_and_stop(self):
-  head=self.admin_session()
-  with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(201,'Quelle','quelle.local',1),(202,'Ziel-A','ziel-a.local',1),(203,'Ziel-B','ziel-b.local',1),(204,'Aus','aus.local',0)")
-  calls=[];original=app.veyon_features;fail={'host':None}
-  def fake(host,cl):
-   calls.append((host,list(cl)))
-   if host==fail['host']:raise RuntimeError('Veyon nicht erreichbar')
-  try:
-   app.veyon_features=fake
-   status,_,r=self.call('/api/presentation','POST',{'action':'start','device_ids':[201,202,203],'source_id':201,'mode':'fullscreen'},head)
-   self.assertEqual(status,'200 OK');self.assertEqual(len(r['results']),3)
-   self.assertEqual(calls[0][0],'quelle.local');self.assertEqual(calls[0][1],[(app.DEMO['server'],True,{'demoServerPort':11400,'vncServerPortOffset':0})])
-   client=[c for c in calls if c[0]=='ziel-a.local'][0][1][0];self.assertEqual(client,(app.DEMO['fullscreen'],True,{'demoServerHost':'quelle.local','demoServerPort':11400}))
-   self.assertFalse(any(h=='quelle.local' and cl[0][0]==app.DEMO['fullscreen'] for h,cl in calls[1:]))
-   for bad in ({'action':'start','device_ids':[201,202],'source_id':999,'mode':'window'},{'action':'start','device_ids':[201],'source_id':201,'mode':'window'},{'action':'start','device_ids':[201,202],'source_id':201,'mode':'x'},{'action':'start','device_ids':[201,204],'source_id':201,'mode':'window'},{'action':'pause','device_ids':[201]}):
-    self.assertEqual(self.call('/api/presentation','POST',bad,head)[0],'400 Bad Request',bad)
-   calls.clear();fail['host']='quelle.local'
-   status,_,r=self.call('/api/presentation','POST',{'action':'start','device_ids':[201,202],'source_id':201,'mode':'window'},head)
-   self.assertEqual(status,'502 Bad Gateway');self.assertEqual(len(calls),1)
-   fail['host']=None;calls.clear()
-   status,_,r=self.call('/api/presentation','POST',{'action':'stop','device_ids':[201,202,204]},head)
-   self.assertEqual(status,'200 OK');self.assertEqual(len(calls),2);self.assertEqual([x[0] for x in calls[0][1]],[app.DEMO['server'],app.DEMO['fullscreen'],app.DEMO['window']])
-   self.assertEqual(self.call('/api/presentation','POST',{'action':'stop','device_ids':[201]},{})[0],'403 Forbidden')
-  finally: app.veyon_features=original
  def test_exam_lifecycle(self):
   head=self.admin_session()
   with app.con() as c:
@@ -366,75 +378,75 @@ class AppTest(unittest.TestCase):
    c.execute("INSERT OR IGNORE INTO users(username,password,role,created_at) VALUES(?,?,?,?)",('lehrer-pr',app.password_hash('LehrerPasswort123'),'lehrkraft',app.now()))
   _,th,tl=self.call('/api/login','POST',{'username':'lehrer-pr','password':'LehrerPasswort123'});thead={'Cookie':th['Set-Cookie'],'X-CSRF-Token':tl['csrf']}
   upload=Path(app.DATA)/'uploads';upload.mkdir(parents=True,exist_ok=True);fid='a'*32+'-pruefung.txt';(upload/fid).write_text('Aufgabe')
-  vcalls=[];tcalls=[];orig=(app.veyon_features,app.transfer_to_device,app.sftp)
-  def fake_v(host,calls):vcalls.append((host,[(u,a,x) for u,a,x in calls]))
+  tcalls=[];orig=(app.transfer_to_device,app.sftp)
   def fake_t(host,local,remote='unterricht',name=None):tcalls.append((host,name or Path(local).name))
   def fake_sftp(_h,commands):
    if commands[0].startswith('ls -ln '):return '-rw-r--r-- 1 1 1 1 Jan 1 00:00 loesung.txt\n'
    if commands[0].startswith('ls '):return 'abgabe/loesung.txt\n'
    Path(shlex.split(commands[0])[2]).write_text('x');return ''
   try:
-   app.veyon_features,app.transfer_to_device,app.sftp=fake_v,fake_t,fake_sftp
-   good={'title':'Mathe Klausur','duration_minutes':45,'device_ids':[301,302],'file_ids':[fid]}
-   for bad in ({**good,'title':'<b>'},{**good,'duration_minutes':3},{**good,'duration_minutes':'x'},{**good,'device_ids':[301,304]},{**good,'file_ids':['../etc/passwd']},{**good,'file_ids':['b'*32+'-fehlt.txt']},{**good,'device_ids':[]}):
-    self.assertEqual(self.call('/api/exams','POST',bad,thead)[0],'400 Bad Request',bad)
-   self.assertEqual(self.call('/api/exams','POST',good,{})[0],'403 Forbidden')
-   status,_,r=self.call('/api/exams','POST',good,thead);self.assertEqual(status,'201 Created')
-   with app.con() as c:  # C17-033: Merker je Gerät
-    for did in good['device_ids']:self.assertIsNone(app.exams_close.later_start(c,r['exam']['id'],did))
-    self.assertEqual({x['exam_id'] for x in c.execute("SELECT exam_id FROM exam_device_starts WHERE device_id IN (%s)"%','.join('?'*len(good['device_ids'])),good['device_ids'])},{r['exam']['id']})
-   exam=r['exam'];self.assertEqual(exam['status'],'running');self.assertEqual(exam['ends_at']-exam['started_at'],45*60)
-   self.assertEqual(sorted(h for h,_ in tcalls),['pr1.local','pr2.local']);self.assertEqual(tcalls[0][1],'pruefung.txt','C17-036: ohne den Code des Speichernamens')
-   self.assertTrue(all('Mathe Klausur' in c[1][0][2]['text'] for c in vcalls))
-   self.assertEqual(self.call('/api/exams','POST',{**good,'device_ids':[302,303],'file_ids':[]},thead)[0],'400 Bad Request')
-   # Sichtbarkeit: Administrator sieht alle, andere Lehrkraft nur eigene
-   self.assertEqual(len(self.call('/api/exams',headers=head)[2]['exams'])>=1,True)
-   with app.con() as c:c.execute("INSERT OR IGNORE INTO users(username,password,role,created_at) VALUES(?,?,?,?)",('lehrer-x',app.password_hash('LehrerPasswort123'),'lehrkraft',app.now()))
-   _,xh,xl=self.call('/api/login','POST',{'username':'lehrer-x','password':'LehrerPasswort123'});xhead={'Cookie':xh['Set-Cookie'],'X-CSRF-Token':xl['csrf']}
-   self.assertEqual(self.call('/api/exams',headers=xhead)[2]['exams'],[])
-   self.assertEqual(self.call(f"/api/exams/{exam['id']}/end",'POST',{},xhead)[0],'404 Not Found')
-   vcalls.clear()
-   status,_,r=self.call(f"/api/exams/{exam['id']}/end",'POST',{'collect':True,'lock':True},thead);self.assertEqual(status,'200 OK')
-   ended=r['exam'];self.assertEqual(ended['status'],'ended');self.assertIsNotNone(ended['ended_at'])
-   col=ended['results']['end']['collection'];self.assertEqual(len(col['results']),2)
-   status,hd,data=self.call(col['download'],headers={'Cookie':th['Set-Cookie']});self.assertEqual(status,'200 OK')
-   with zipfile.ZipFile(io.BytesIO(data)) as z:self.assertEqual(len(z.namelist()),2)
-   self.assertTrue(any(c[1][0][0]==app.FEATURES['sperren'][0] for c in vcalls))
-   self.assertEqual(self.call(f"/api/exams/{exam['id']}/end",'POST',{},thead)[0],'400 Bad Request')
-   self.assertEqual(self.call('/api/exams','POST',{**good,'device_ids':[301],'file_ids':[]},thead)[0],'201 Created')
-  finally: app.veyon_features,app.transfer_to_device,app.sftp=orig
+   with self.agents(301,302,303):
+    app.transfer_to_device,app.sftp=fake_t,fake_sftp
+    good={'title':'Mathe Klausur','duration_minutes':45,'device_ids':[301,302],'file_ids':[fid]}
+    for bad in ({**good,'title':'<b>'},{**good,'duration_minutes':3},{**good,'duration_minutes':'x'},{**good,'device_ids':[301,304]},{**good,'file_ids':['../etc/passwd']},{**good,'file_ids':['b'*32+'-fehlt.txt']},{**good,'device_ids':[]}):
+     self.assertEqual(self.call('/api/exams','POST',bad,thead)[0],'400 Bad Request',bad)
+    self.assertEqual(self.call('/api/exams','POST',good,{})[0],'403 Forbidden')
+    status,_,r=self.call('/api/exams','POST',good,thead);self.assertEqual(status,'201 Created')
+    with app.con() as c:  # C17-033: Merker je Gerät
+     for did in good['device_ids']:self.assertIsNone(app.exams_close.later_start(c,r['exam']['id'],did))
+     self.assertEqual({x['exam_id'] for x in c.execute("SELECT exam_id FROM exam_device_starts WHERE device_id IN (%s)"%','.join('?'*len(good['device_ids'])),good['device_ids'])},{r['exam']['id']})
+    exam=r['exam'];self.assertEqual(exam['status'],'running');self.assertEqual(exam['ends_at']-exam['started_at'],45*60)
+    self.assertEqual(sorted(h for h,_ in tcalls),['pr1.local','pr2.local']);self.assertEqual(tcalls[0][1],'pruefung.txt','C17-036: ohne den Code des Speichernamens')
+    sent=self.jobs();self.assertEqual(sorted((d,a) for d,a,_ in sent),[(301,'message'),(302,'message')]);self.assertTrue(all('Mathe Klausur' in x['text'] for _,_,x in sent))
+    self.assertEqual(self.call('/api/exams','POST',{**good,'device_ids':[302,303],'file_ids':[]},thead)[0],'400 Bad Request')
+    # Sichtbarkeit: Administrator sieht alle, andere Lehrkraft nur eigene
+    self.assertEqual(len(self.call('/api/exams',headers=head)[2]['exams'])>=1,True)
+    with app.con() as c:c.execute("INSERT OR IGNORE INTO users(username,password,role,created_at) VALUES(?,?,?,?)",('lehrer-x',app.password_hash('LehrerPasswort123'),'lehrkraft',app.now()))
+    _,xh,xl=self.call('/api/login','POST',{'username':'lehrer-x','password':'LehrerPasswort123'});xhead={'Cookie':xh['Set-Cookie'],'X-CSRF-Token':xl['csrf']}
+    self.assertEqual(self.call('/api/exams',headers=xhead)[2]['exams'],[])
+    self.assertEqual(self.call(f"/api/exams/{exam['id']}/end",'POST',{},xhead)[0],'404 Not Found')
+    self.forget_jobs()
+    status,_,r=self.call(f"/api/exams/{exam['id']}/end",'POST',{'collect':True,'lock':True},thead);self.assertEqual(status,'200 OK')
+    ended=r['exam'];self.assertEqual(ended['status'],'ended');self.assertIsNotNone(ended['ended_at'])
+    col=ended['results']['end']['collection'];self.assertEqual(len(col['results']),2)
+    status,hd,data=self.call(col['download'],headers={'Cookie':th['Set-Cookie']});self.assertEqual(status,'200 OK')
+    with zipfile.ZipFile(io.BytesIO(data)) as z:self.assertEqual(len(z.namelist()),2)
+    self.assertEqual({d for d,a,_ in self.jobs() if a=='screen-lock'},{301,302})
+    self.assertEqual(self.call(f"/api/exams/{exam['id']}/end",'POST',{},thead)[0],'400 Bad Request')
+    self.assertEqual(self.call('/api/exams','POST',{**good,'device_ids':[301],'file_ids':[]},thead)[0],'201 Created')
+  finally: app.transfer_to_device,app.sftp=orig
  def test_exam_automatic_end(self):
   head=self.admin_session()
   with app.con() as c:
    c.execute("UPDATE exams SET status='ended' WHERE status='running'")
    c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(651,'Auto-1','auto1.local',1),(652,'Auto-2','auto2.local',1),(653,'Auto-3','auto3.local',1)")
-  calls=[];orig=(app.veyon_features,app.collect_from_device,app.gather_manifests,app.exams_close.SLEEP,app.exams_close.prepare)  # Anpassung 0.17.0: neuer Ablauf statt collect_archive
-  def fake_v(host,c):calls.append((host,c[0][0]))
+  orig=(app.collect_from_device,app.gather_manifests,app.exams_close.SLEEP,app.exams_close.prepare)  # Anpassung 0.17.0: neuer Ablauf statt collect_archive
   def status(i):
    with app.con() as c:return c.execute("SELECT status FROM exams WHERE id=?",(i,)).fetchone()["status"]
   try:
-   app.veyon_features=fake_v;app.collect_from_device=lambda d,t:([],[],[]);app.gather_manifests=lambda devices,work,ctx:{x['id']:(None,'fehlt',[]) for x in devices};app.exams_close.SLEEP=lambda s:time.sleep(0.02)
-   base={'title':'Auto','duration_minutes':5,'file_ids':[]}
-   self.assertEqual(self.call('/api/exams','POST',{**base,'device_ids':[651],'auto_end':{'lock':'ja'}},head)[0],'400 Bad Request')
-   auto=self.call('/api/exams','POST',{**base,'device_ids':[651],'auto_end':{'collect':True,'lock':True}},head)[2]['exam']
-   manual=self.call('/api/exams','POST',{**base,'device_ids':[652]},head)[2]['exam']
-   calls.clear()
-   app.end_due_exams(auto['ends_at']+app.EXAM_AUTO_GRACE-1);self.assertEqual(status(auto['id']),'running')
-   app.end_due_exams(auto['ends_at']+app.EXAM_AUTO_LATEST+1);self.assertEqual(status(auto['id']),'running')
-   with app.con() as c:c.execute("INSERT INTO exam_closures(id,exam_id,attempt,state,created_at) VALUES('open1',?,1,'collecting',1)",(auto['id'],))  # offener Abschluss statt EXAM_ENDING
-   app.end_due_exams(auto['ends_at']+100);self.assertEqual(status(auto['id']),'running')
-   with app.con() as c:c.execute("DELETE FROM exam_closures WHERE id='open1'")
-   app.end_due_exams(manual['ends_at']+100)
-   self.assertEqual((status(auto['id']),status(manual['id'])),('ended','running'))
-   self.assertEqual({h for h,_ in calls},{'auto1.local'});self.assertIn(app.FEATURES['sperren'][0],[f for _,f in calls])
-   with app.con() as c:row=c.execute("SELECT results FROM exams WHERE id=?",(auto['id'],)).fetchone()
-   self.assertTrue(json.loads(row['results'])['end']['auto'])
-   broken=self.call('/api/exams','POST',{**base,'device_ids':[653],'auto_end':{'collect':True}},head)[2]['exam']
-   def fail(*a,**k):raise OSError('Platte voll')
-   app.exams_close.prepare=fail;calls.clear()
-   app.end_due_exams(broken['ends_at']+100);app.end_due_exams(broken['ends_at']+110)
-   self.assertEqual(status(broken['id']),'running');self.assertEqual(len(calls),1)
-  finally:app.veyon_features,app.collect_from_device,app.gather_manifests,app.exams_close.SLEEP,app.exams_close.prepare=orig
+   with self.agents(651,652,653):
+    app.collect_from_device=lambda d,t:([],[],[]);app.gather_manifests=lambda devices,work,ctx:{x['id']:(None,'fehlt',[]) for x in devices};app.exams_close.SLEEP=lambda s:time.sleep(0.02)
+    base={'title':'Auto','duration_minutes':5,'file_ids':[]}
+    self.assertEqual(self.call('/api/exams','POST',{**base,'device_ids':[651],'auto_end':{'lock':'ja'}},head)[0],'400 Bad Request')
+    auto=self.call('/api/exams','POST',{**base,'device_ids':[651],'auto_end':{'collect':True,'lock':True}},head)[2]['exam']
+    manual=self.call('/api/exams','POST',{**base,'device_ids':[652]},head)[2]['exam']
+    self.forget_jobs()
+    app.end_due_exams(auto['ends_at']+app.EXAM_AUTO_GRACE-1);self.assertEqual(status(auto['id']),'running')
+    app.end_due_exams(auto['ends_at']+app.EXAM_AUTO_LATEST+1);self.assertEqual(status(auto['id']),'running')
+    with app.con() as c:c.execute("INSERT INTO exam_closures(id,exam_id,attempt,state,created_at) VALUES('open1',?,1,'collecting',1)",(auto['id'],))  # offener Abschluss statt EXAM_ENDING
+    app.end_due_exams(auto['ends_at']+100);self.assertEqual(status(auto['id']),'running')
+    with app.con() as c:c.execute("DELETE FROM exam_closures WHERE id='open1'")
+    app.end_due_exams(manual['ends_at']+100)
+    self.assertEqual((status(auto['id']),status(manual['id'])),('ended','running'))
+    self.assertEqual({d for d,_,_ in self.jobs()},{651});self.assertIn('screen-lock',[a for _,a,_ in self.jobs()])
+    with app.con() as c:row=c.execute("SELECT results FROM exams WHERE id=?",(auto['id'],)).fetchone()
+    self.assertTrue(json.loads(row['results'])['end']['auto'])
+    broken=self.call('/api/exams','POST',{**base,'device_ids':[653],'auto_end':{'collect':True}},head)[2]['exam']
+    def fail(*a,**k):raise OSError('Platte voll')
+    app.exams_close.prepare=fail;self.forget_jobs()
+    app.end_due_exams(broken['ends_at']+100);app.end_due_exams(broken['ends_at']+110)
+    self.assertEqual(status(broken['id']),'running');self.assertEqual(len(self.jobs()),1)
+  finally:app.collect_from_device,app.gather_manifests,app.exams_close.SLEEP,app.exams_close.prepare=orig
  def test_school_networks_are_private_and_admin_only(self):
   self.assertEqual(app.clean_networks(['10.1.1.26/24',' Schule.LAN. ','10.1.1.0/24','']),['10.1.1.0/24','schule.lan'])
   for bad in (['0.0.0.0/0'],['8.8.8.0/24'],['::/0'],['com'],['schule.lan'],['10.1.1.0/24','300.1.1.1'],['10.1.1.0/24','schule.de'],['10.1.1.0/24','eu.org'],['10.1.1.0/24','a'*64+'.lan'],['10.0.0.0/8']*21,'10.0.0.0/8'):
@@ -572,7 +584,7 @@ class AppTest(unittest.TestCase):
   self.assertNotIn('NeuesLehrerPasswort2',json.dumps(payload))
   self.assertEqual(self.call('/api/audit?action=%25_',headers=head)[2]['entries'],[])
   self.assertEqual(self.call('/api/audit?limit=abc',headers=head)[0],'400 Bad Request')
- def test_new_veyon_actions_wake_and_user_lookup(self):
+ def test_input_actions_wake_and_user_lookup(self):
   head=self.admin_session()
   with app.con() as c:
    c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled,mac) VALUES(501,'Wk-1','wk1.local',1,'aa:bb:cc:dd:ee:01'),(502,'Wk-2','wk2.local',1,NULL),(503,'Wk-aus','wk3.local',0,'aa:bb:cc:dd:ee:03')")
@@ -583,24 +595,21 @@ class AppTest(unittest.TestCase):
   with app.con() as c:self.assertEqual(c.execute("SELECT mac FROM devices WHERE id=?",(nid,)).fetchone()[0],'aa:bb:cc:dd:ee:09')
   self.assertEqual(self.call(f'/api/devices/{nid}','PUT',{'name':'Mac-Neu','host':'mac-neu.local','mac':''},head)[0],'200 OK')
   with app.con() as c:self.assertIsNone(c.execute("SELECT mac FROM devices WHERE id=?",(nid,)).fetchone()[0])
-  sent=[];old_wol,old_veyon,old_class=app.wake_on_lan,app.veyon,app.Veyon
+  sent=[];old_wol=app.wake_on_lan
   try:
    app.wake_on_lan=lambda mac:sent.append(mac)
    status,_,payload=self.call('/api/wake','POST',{'device_ids':[501,502,503]},head)
    self.assertEqual(status,'200 OK');self.assertEqual(sent,['aa:bb:cc:dd:ee:01']);res={x['id']:x for x in payload['results']};self.assertTrue(res[501]['ok']);self.assertFalse(res[502]['ok']);self.assertNotIn(503,res)
    self.assertEqual(self.call('/api/wake','POST',{'device_ids':[501]},{'Cookie':head['Cookie']})[0],'403 Forbidden')
    self.assertEqual(self.call('/api/wake','POST',{'device_ids':[]},head)[0],'400 Bad Request')
-   calls=[]
-   app.veyon=lambda host,name=None,payload=None,screen=False:calls.append((host,name))
-   self.assertEqual(self.call('/api/action','POST',{'action':'abmelden','device_ids':[501]},head)[0],'400 Bad Request');self.assertEqual(calls,[])
-   self.assertEqual(self.call('/api/action','POST',{'action':'sperren','device_ids':'x'},head)[0],'400 Bad Request')
-   for act in ('eingaben_sperren','eingaben_entsperren','abmelden'):self.assertEqual(self.call('/api/action','POST',{'action':act,'device_ids':[501],'confirm':True},head)[2]['results'][0]['ok'],True)
-   self.assertEqual([c[1] for c in calls],['eingaben_sperren','eingaben_entsperren','abmelden'])
-   self.assertEqual(app.FEATURES['eingaben_sperren'][0],app.FEATURES['eingaben_entsperren'][0]);self.assertNotEqual(app.FEATURES['abmelden'][0],app.FEATURES['sperren'][0])
+   with self.agents(501):
+    self.assertEqual(self.call('/api/action','POST',{'action':'abmelden','device_ids':[501]},head)[0],'400 Bad Request');self.assertEqual(self.jobs(),[])
+    self.assertEqual(self.call('/api/action','POST',{'action':'sperren','device_ids':'x'},head)[0],'400 Bad Request')
+    for act in ('eingaben_sperren','eingaben_entsperren','abmelden'):
+     r=self.call('/api/action','POST',{'action':act,'device_ids':[501],'confirm':True},head)[2]['results'][0];self.assertEqual((r['via'],r['status']),('agent','pending'))
+    self.assertEqual([a for _,a,_ in self.jobs()],['input-lock','input-unlock','logout'])
    with app.con() as c:
     c.execute("INSERT OR REPLACE INTO agents(device_id,certificate_fingerprint,enrolled_at,last_seen_at,version,capabilities,report) VALUES(501,'fp501',1,?,'0.7.0','[]',?)",(int(time.time()),json.dumps({'user':'schueler1','graphical':True})))
-   def veyon_must_not_run(*a,**k):raise AssertionError('Veyon darf für die Benutzeranzeige nicht angesprochen werden')
-   app.Veyon=veyon_must_not_run
    status,_,payload=self.call('/api/devices/users','POST',{'device_ids':[501,502,503]},head)
    res={x['id']:x for x in payload['results']};self.assertEqual(status,'200 OK');self.assertEqual((res[501]['state'],res[501]['login']),('user','schueler1'));self.assertFalse(res[502]['ok']);self.assertEqual(res[502]['state'],'unregistered');self.assertNotIn(503,res)
    self.assertEqual(self.call('/api/devices/users','POST',{'device_ids':[501]},{'Cookie':head['Cookie']})[0],'403 Forbidden')
@@ -609,7 +618,7 @@ class AppTest(unittest.TestCase):
    with app.con() as c:c.execute("INSERT OR IGNORE INTO users(username,password,role,created_at) VALUES(?,?,?,?)",('lehrer-mac',app.password_hash('LehrerPasswort123'),'lehrkraft',app.now()))
    _,th,tl=self.call('/api/login','POST',{'username':'lehrer-mac','password':'LehrerPasswort123'})
    self.assertNotIn('mac',self.call('/api/inventory',headers={'Cookie':th['Set-Cookie']})[2]['devices'][0]);self.assertIn('mac',self.call('/api/inventory',headers={'Cookie':head['Cookie']})[2]['devices'][0])
-  finally:app.wake_on_lan,app.veyon,app.Veyon=old_wol,old_veyon,old_class
+  finally:app.wake_on_lan=old_wol
  def test_magic_packet(self):
   class S:
    def __enter__(self):return self
@@ -627,107 +636,25 @@ class AppTest(unittest.TestCase):
    app.config=lambda:{'wol_broadcast':'10.1.1.255','wol_port':70000};self.assertRaises(RuntimeError,app.wake_on_lan,'aa:bb:cc:dd:ee:01')
   finally:app.config=old_cfg
   data,addr=packets[0];self.assertEqual(len(data),102);self.assertEqual(data[:6],b'\xff'*6);self.assertEqual(data[6:12],bytes.fromhex('aabbccddee01'));self.assertEqual(addr,('255.255.255.255',9))
- def fake_veyon(self,log,fail):
-  class Fake:
-   linger=5
-   def __init__(self,host):self.host=host
-   def login(self):
-    if fail.get((self.host,'login')):raise app.VeyonError('Veyon nicht erreichbar')
-    log.append(('login',self.host))
-   def close(self):log.append(('close',self.host,self.linger))
-   def request(self,method,path,body=None,binary=False):
-    log.append(('get',self.host,path))
-    status=fail.get((self.host,'get'))
-    if status:
-     if status==401:del fail[(self.host,'get')]
-     raise app.VeyonError(f'Veyon HTTP {status}',status)
-    return b'\x89PNG\r\n\x1a\nbild'
-  return Fake
- def test_read_sessions_are_reused_and_recovered(self):
-  log=[];fail={};old=app.Veyon,app.config,app.connection_limits;cfg={}
-  try:
-   app.Veyon=self.fake_veyon(log,fail);app.config=lambda:dict(cfg)
-   count=lambda kind,host:sum(1 for x in log if x[0]==kind and x[1]==host)
-   read=lambda host:app.veyon_read(host,'framebuffer',True)
-   read('a');read('a');self.assertEqual((count('login','a'),count('get','a'),count('close','a')),(1,2,0))
-   # 401 auf einer wiederverwendeten Verbindung: einmal neu anmelden und wiederholen
-   fail[('a','get')]=401;read('a');self.assertEqual((count('login','a'),count('get','a'),count('close','a')),(2,4,1))
-   # 503 (noch kein Bild) behält die Verbindung
-   fail[('a','get')]=503;self.assertRaises(RuntimeError,read,'a');del fail[('a','get')];read('a');self.assertEqual(count('login','a'),2)
-   # sonstige Fehler verwerfen die Verbindung, fehlgeschlagene Anmeldung belegt keinen Platz
-   fail[('a','get')]=500;self.assertRaises(RuntimeError,read,'a');self.assertNotIn('a',app.SESSIONS.entries);del fail[('a','get')]
-   fail[('b','login')]=True;self.assertRaises(RuntimeError,read,'b');self.assertNotIn('b',app.SESSIONS.entries);del fail[('b','login')]
-   # nach Leerlauf neu anmelden (Veyon hat die alte Verbindung dann bald verworfen)
-   read('a');app.SESSIONS.entries['a'].used-=app.SessionPool.IDLE+1;before=count('login','a');read('a');self.assertEqual(count('login','a'),before+1)
-   # Platz für nur eine Lese-Verbindung: aktive bleibt, weiteres Gerät einmalig; lange ungenutzte wird verdrängt
-   app.SESSIONS.clear();log.clear();app.connection_limits=lambda:(1,1,1)
-   read('a');read('c');self.assertEqual(list(app.SESSIONS.entries),['a']);self.assertEqual(log[-1],('close','c',0))
-   app.SESSIONS.entries['a'].used-=app.SessionPool.PROTECT+1;read('c');self.assertEqual(list(app.SESSIONS.entries),['c']);self.assertIn(('close','a',0),log)
-   # abschaltbar: altes Verhalten mit Abbau nach jedem Abruf und 5 s Wartezeit
-   app.SESSIONS.clear();log.clear();cfg.clear();cfg['session_reuse']=False
-   read('a');read('a');self.assertEqual(log.count(('close','a',5)),2);self.assertEqual(app.SESSIONS.entries,{})
-  finally:app.SESSIONS.clear();app.Veyon,app.config,app.connection_limits=old
- def test_connection_limits(self):
-  old=app.config
-  try:
-   for value,expected in ((None,(10,18,2)),(96,(30,54,6)),('kaputt',(10,18,2)),(1,(2,4,1))):
-    app.config=lambda:{} if value is None else {'webapi_connection_limit':value};self.assertEqual(app.connection_limits(),expected,value)
-  finally:app.config=old
-  limiter=app.Limiter()
-  with limiter.slot(1):
-   with self.assertRaises(RuntimeError):
-    with limiter.slot(1,timeout=0.05):pass
-  with limiter.slot(1,timeout=0.05):pass
- def test_screen_endpoint_and_optional_preview_width(self):
-  head=self.admin_session()
-  with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(601,'Bild-1','bild1.local',1)")
-  log=[];old=app.Veyon,app.config;cfg={}
-  try:
-   app.Veyon=self.fake_veyon(log,{});app.config=lambda:dict(cfg)
-   status,h,_=self.call('/api/devices/601/screen?t=1&size=preview',headers=head);self.assertEqual((status,h['Content-Type']),('200 OK','image/png'))
-   self.assertEqual(log[-1],('get','bild1.local','framebuffer'))
-   cfg['preview_width']=640
-   self.call('/api/devices/601/screen?size=preview',headers=head);self.assertEqual(log[-1][2],'framebuffer?format=jpeg&quality=70&width=640')
-   self.call('/api/devices/601/screen?t=2',headers=head);self.assertEqual(log[-1][2],'framebuffer')
-   self.assertEqual(self.call('/api/devices/601/screen')[0],'403 Forbidden')
-  finally:app.SESSIONS.clear();app.Veyon,app.config=old
- def test_screenshot_archive_names_contain_capture_time(self):
-  head=self.admin_session()
-  with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(611,'Raum 1/PC','shot1.local',1),(612,'Weg','shot2.local',1)")
-  old=app.Veyon
-  try:
-   app.Veyon=self.fake_veyon([],{('shot2.local','login'):True})
-   status,_,data=self.call('/api/screenshots','POST',{'device_ids':[611,612]},head);self.assertEqual(status,'200 OK')
-   with zipfile.ZipFile(io.BytesIO(data)) as z:
-    shot=[n for n in z.namelist() if n!='Ergebnis.json'];self.assertEqual(len(shot),1)
-    self.assertRegex(shot[0],r'^611-Raum_1_PC-\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d[+-]\d{4}\.png$')
-    info=json.loads(z.read('Ergebnis.json'));self.assertIn(shot[0],info['captured']);self.assertEqual([e['id'] for e in info['errors']],[612])
-  finally:app.SESSIONS.clear();app.Veyon=old
- def test_actions_run_in_parallel(self):
+ def test_action_batch_reports_single_device_failure(self):
   head=self.admin_session()
   with app.con() as c:
    for i in range(621,629):c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(?,?,?,1)",(i,f'Par-{i}',f'par{i}.local'))
-  barrier=threading.Barrier(8,timeout=5);old=app.veyon
-  def fake(host,name=None,payload=None,screen=False):
-   barrier.wait()
-   if host=='par622.local':raise RuntimeError('Veyon nicht erreichbar')
-  try:
-   app.veyon=fake
+  with self.agents(*[i for i in range(621,629) if i!=622]):
    status,_,r=self.call('/api/action','POST',{'action':'sperren','device_ids':list(range(621,629))},head);self.assertEqual(status,'200 OK')
-   self.assertEqual([x['id'] for x in r['results']],list(range(621,629)));self.assertEqual([x['id'] for x in r['results'] if not x['ok']],[622])
-  finally:app.veyon=old
+   self.assertEqual([x['id'] for x in r['results']],list(range(621,629)));self.assertEqual([(x['id'],x['code']) for x in r['results'] if x['ok'] is False],[(622,'agent-unsupported')]);self.assertTrue(r['batch'])
  def test_exam_start_reserves_devices_while_running(self):
   head=self.admin_session()
   with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(631,'Res-1','res1.local',1)")
-  entered,release,out=threading.Event(),threading.Event(),[];old=app.veyon_features
-  def fake(host,calls):entered.set();release.wait(5)
+  entered,release,out=threading.Event(),threading.Event(),[];old=app.device_action
+  def fake(*a):entered.set();release.wait(5);return []
   good={'title':'Reserviert','duration_minutes':45,'device_ids':[631],'file_ids':[]}
   try:
-   app.veyon_features=fake
+   app.device_action=fake
    first=threading.Thread(target=lambda:out.append(self.call('/api/exams','POST',good,head)));first.start();self.assertTrue(entered.wait(5))
    self.assertEqual(self.call('/api/exams','POST',good,head)[0],'400 Bad Request')
    release.set();first.join(5);self.assertEqual(out[0][0],'201 Created');self.assertEqual(app.EXAM_STARTING,set())
-  finally:release.set();app.veyon_features=old
+  finally:release.set();app.device_action=old
  def test_server_answers_while_another_request_is_busy(self):
   release=threading.Event();old=app.api
   def slow(env,start):
@@ -743,29 +670,6 @@ class AppTest(unittest.TestCase):
   finally:
    release.set();app.api=old
    if server:server.shutdown();server.server_close()
- def test_full_read_budget_does_not_block_commands(self):
-  log=[];old=app.Veyon
-  try:
-   app.Veyon=self.fake_veyon(log,{})
-   extra=app.connection_limits()[2]
-   held=[app.READS.slot(extra) for _ in range(extra)]
-   for h in held:h.__enter__()
-   try:
-    with app.COMMANDS.slot(app.connection_limits()[0],timeout=0.05):pass
-   finally:
-    for h in held:h.__exit__(None,None,None)
-  finally:app.Veyon=old
- def test_login_retries_when_veyon_is_at_its_connection_limit(self):
-  key=Path(app.DATA)/'veyon-key';key.write_text('k');answers=[429,429,None];old=app.config,app.Veyon.request,app.time.sleep
-  def request(v,method,path,body=None,binary=False):
-   status=answers.pop(0)
-   if status:raise app.VeyonError('voll',status)
-   return {'connection-uid':'u1'}
-  try:
-   app.config=lambda:{'key_file':str(key)};app.Veyon.request=request;app.time.sleep=lambda s:None
-   v=app.Veyon('x');v.login();self.assertEqual((v.uid,answers),('u1',[]))
-   answers[:]=[401,None];self.assertRaises(app.VeyonError,app.Veyon('x').login);self.assertEqual(answers,[None])
-  finally:app.config,app.Veyon.request,app.time.sleep=old
  def test_admin_reset_or_delete_cannot_be_overtaken_by_login(self):
   head=self.admin_session();original=app.password_ok
   for method,data in (('PUT',{'role':'lehrkraft','password':'ZurueckGesetzt123'}),('DELETE',None)):
@@ -787,16 +691,16 @@ class AppTest(unittest.TestCase):
  def test_exam_can_only_be_ended_once_at_a_time(self):
   head=self.admin_session()
   with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(641,'End-1','end1.local',1)")
-  entered,release,out=threading.Event(),threading.Event(),[];old=app.veyon_features
+  entered,release,out=threading.Event(),threading.Event(),[];old=app.device_action
   try:
-   app.veyon_features=lambda host,calls:None
+   app.device_action=lambda *a:[]
    exam=self.call('/api/exams','POST',{'title':'Ende','duration_minutes':45,'device_ids':[641],'file_ids':[]},head)[2]['exam']['id']
-   def fake(host,calls):entered.set();release.wait(5)
-   app.veyon_features=fake;url=f'/api/exams/{exam}/end'
+   def fake(*a):entered.set();release.wait(5);return []
+   app.device_action=fake;url=f'/api/exams/{exam}/end'
    first=threading.Thread(target=lambda:out.append(self.call(url,'POST',{},head)));first.start();self.assertTrue(entered.wait(5))
    self.assertEqual(self.call(url,'POST',{},head)[0],'400 Bad Request')
    release.set();first.join(5);self.assertEqual(out[0][0],'200 OK');self.assertFalse(app.exams_close.open_exists(app.con()))
-  finally:release.set();app.veyon_features=old
+  finally:release.set();app.device_action=old
  def test_offer_is_checked_per_view_mode(self):
   video='m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=mid:0\r\n';data='m=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:1\r\n'
   head='v=0\r\na=group:BUNDLE 0 1\r\n'

@@ -30,8 +30,6 @@ sl_compile
 mkdir_owned() { if [[ $TEST == 1 ]]; then install -d -m "$1" "$4"; else install -d -o "$2" -g "$3" -m "$1" "$4"; fi; }
 if [[ $TEST != 1 ]]; then
  id -u schullinux >/dev/null 2>&1 || useradd --system --home /var/lib/schullinux --shell /usr/sbin/nologin schullinux
- getent group veyon-lehrer >/dev/null || groupadd --system veyon-lehrer
- usermod -aG veyon-lehrer schullinux
 fi
 mkdir_owned 755 root root "$APP_DIR"
 mkdir_owned 750 schullinux schullinux "$DATA_DIR"
@@ -40,11 +38,6 @@ mkdir_owned 750 root schullinux "$ETC_DIR"
 if [[ $TEST == 1 ]]; then sl_prepare_data_dirs "$DATA_DIR"; else sl_prepare_data_dirs "$DATA_DIR" schullinux; fi
 sl_install_release . "$APP_DIR"
 [[ $TEST == 1 ]] || chown -R root:root "$APP_DIR"
-[[ -f "$ETC_DIR/veyon.json" ]] || cat > "$ETC_DIR/veyon.json" <<'EOF'
-{"api_url":"http://127.0.0.1:11080/api/v1","key_name":"users","key_file":"/etc/veyon/keys/private/users/key"}
-EOF
-[[ $TEST == 1 ]] || chown root:schullinux "$ETC_DIR/veyon.json"
-chmod 640 "$ETC_DIR/veyon.json"
 # Vorhandene TLS-Dateien bleiben unangetastet; nur ein neues Paar bekommt die Rechte (Schlüssel 0600, Zertifikat lesbar für den Dienst).
 if [[ ! -e "$ETC_DIR/tls.crt" && ! -e "$ETC_DIR/tls.key" ]]; then
  (umask 077; openssl req -x509 -newkey "rsa:$TLS_BITS" -sha256 -nodes -days 365 -subj '/CN=schullinux-management' -keyout "$ETC_DIR/tls.key" -out "$ETC_DIR/tls.crt")
@@ -69,12 +62,12 @@ if [[ $TEST != 1 ]]; then
  systemctl enable --now schullinux nginx
  curl --retry 10 --retry-connrefused --retry-delay 1 -fsS http://127.0.0.1:8000/api/health
 fi
-# Neuinstallation ohne Veyon-Altbestand: Betriebsart agent-only (kein Veyon-Zugriff). Bestehende Installationen behalten ihre Betriebsart.
+# Datenbank anlegen (idempotent, auch im Testmodus ohne gestarteten Dienst).
 # Als Dienstbenutzer, damit db.sqlite, db.sqlite-wal und db.sqlite-shm nicht root gehören (der Dienst schreibt sie unter ReadWritePaths=/var/lib/schullinux).
 if [[ $TEST == 1 ]]; then
- SCHULLINUX_DATA_DIR="$DATA_DIR" SCHULLINUX_DB="$DATA_DIR/db.sqlite" python3 "$APP_DIR/manage.py" set-control-mode agent-only --only-if-unset
+ SCHULLINUX_DATA_DIR="$DATA_DIR" SCHULLINUX_DB="$DATA_DIR/db.sqlite" python3 "$APP_DIR/manage.py" migrate
 else
- runuser -u schullinux -- env SCHULLINUX_DATA_DIR=/var/lib/schullinux SCHULLINUX_DB=/var/lib/schullinux/db.sqlite python3 /opt/schullinux/manage.py set-control-mode agent-only --only-if-unset
+ runuser -u schullinux -- env SCHULLINUX_DATA_DIR=/var/lib/schullinux SCHULLINUX_DB=/var/lib/schullinux/db.sqlite python3 /opt/schullinux/manage.py migrate
 fi
 trap - ERR
 echo 'Installation abgeschlossen. Danach runuser -u schullinux -- python3 /opt/schullinux/manage.py create-admin ADMIN ausführen.'

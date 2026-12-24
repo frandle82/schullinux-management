@@ -109,24 +109,24 @@ class ServerTest(unittest.TestCase):
                     c.execute("UPDATE agent_jobs SET status='failed',error='Keine Schülersitzung angemeldet' WHERE id=?", (job,))
         self.answer_jobs(outcome)
         devices = [{'id': n, 'name': f'PC-{n}', 'host': f'pc{n}'} for n in (1, 2, 3)]
-        images, mode, able = app.agent_images({'username': 'admin'}, devices, 1280, 'png', timeout=5)
+        images = app.agent_images({'username': 'admin'}, devices, 1280, 'png', timeout=5)
         self.assertEqual(images[1], (PNG, 'png'))
         self.assertEqual(images[2], 'Keine Schülersitzung angemeldet')
-        self.assertNotIn(3, images)       # ohne Fähigkeit: kein Auftrag, Rückfall regelt der Aufrufer
-        self.assertEqual(able, {1, 2})
+        self.assertNotIn(3, images)       # ohne Fähigkeit: kein Auftrag, der Aufrufer meldet den Fehler
+        with app.con() as c:
+            self.assertEqual({r[0] for r in c.execute("SELECT device_id FROM agent_jobs WHERE action='screenshot'")}, {1, 2})
 
     def test_timeout_cancels_the_job_and_says_so(self):
-        images, _, _ = app.agent_images({'username': 'admin'}, [{'id': 1, 'name': 'PC-1', 'host': 'pc1'}], 1280, 'png', timeout=0.3)
+        images = app.agent_images({'username': 'admin'}, [{'id': 1, 'name': 'PC-1', 'host': 'pc1'}], 1280, 'png', timeout=0.3)
         self.assertIn('Zeitüberschreitung', images[1])
         with app.con() as c:
             self.assertEqual(c.execute("SELECT status FROM agent_jobs WHERE action='screenshot'").fetchone()[0], 'cancelled')
 
-    def test_zip_in_agent_only_mode_never_touches_veyon(self):
+    def test_zip_via_agent_ignores_stored_legacy_mode(self):
         with app.con() as c:
-            agent_server.set_setting(c, 'control_mode', 'agent-only', 'admin')
+            agent_server.set_setting(c, 'control_mode', 'legacy', 'admin')
         self.answer_jobs(lambda job, device: agent_server.store_shot(app.con, f'fp{device}', job, PNG, 'image/png'))
-        with patch.object(app, 'veyon_read', side_effect=AssertionError('Veyon wurde benutzt')), patch.object(app, 'veyon', side_effect=AssertionError('Veyon')):
-            status, _, raw = self.call('/api/screenshots', 'POST', {'device_ids': [1, 2, 3]}, self.admin)
+        status, _, raw = self.call('/api/screenshots', 'POST', {'device_ids': [1, 2, 3]}, self.admin)
         self.assertEqual(status, '200 OK')
         with zipfile.ZipFile(io.BytesIO(raw)) as z:
             result = json.loads(z.read('Ergebnis.json'))
@@ -137,10 +137,9 @@ class ServerTest(unittest.TestCase):
 
     def test_single_image_via_agent(self):
         with app.con() as c:
-            agent_server.set_setting(c, 'control_mode', 'agent-only', 'admin')
+            agent_server.set_setting(c, 'control_mode', 'legacy', 'admin')
         self.answer_jobs(lambda job, device: agent_server.store_shot(app.con, 'fp1', job, JPEG, 'image/jpeg'))
-        with patch.object(app, 'veyon_read', side_effect=AssertionError('Veyon')):
-            status, headers, raw = self.call('/api/devices/1/screen?size=preview', 'GET', None, self.admin)
+        status, headers, raw = self.call('/api/devices/1/screen?size=preview', 'GET', None, self.admin)
         self.assertEqual((status, headers['Content-Type'], raw), ('200 OK', 'image/jpeg', JPEG))
         self.assertEqual(self.call('/api/devices/3/screen', 'GET', None, self.admin)[0], '502 Bad Gateway')
 

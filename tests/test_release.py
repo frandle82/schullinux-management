@@ -21,6 +21,12 @@ class ReleaseTest(unittest.TestCase):
   self.assertEqual(name,deb.name); self.assertEqual(digest,hashlib.sha256(deb.read_bytes()).hexdigest())
   self.assertTrue((deb.parent/(deb.name+'.sig')).is_file())
   self.assertEqual(subprocess.run([sys.executable,str(ROOT/'tools/agentpkg.py'),'debcheck'],capture_output=True).returncode,0)  # Aufbau, Signatur und Übereinstimmung mit client/
+ def test_server_has_no_veyon_webapi_access(self):
+  import re
+  for f in ROOT.glob('*.py'):
+   text=f.read_text()
+   for needle in ('/api/v1','11080','authentication/','framebuffer'):self.assertNotIn(needle,text,f.name)
+   self.assertNotRegex(text,r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}',f.name)
  def test_runtime_lock_file_is_not_a_source_artifact(self):
   """C17-004: .transfer.lock entsteht zur Laufzeit im Datenverzeichnis und gehört weder ins Repository noch in die Installationsdateiliste."""
   self.assertIn('.transfer.lock',(ROOT/'.gitignore').read_text().split())
@@ -55,10 +61,6 @@ class ReleaseTest(unittest.TestCase):
   compile((ROOT/'client/schullinux-transfer-sync').read_text(),'transfer-sync','exec')
   self.assertIn('"$here/schullinux-transfer-sync" /usr/local/libexec/schullinux-transfer-sync',client)
   self.assertIn('client/schullinux-transfer-sync',(ROOT/'scripts/update.sh').read_text())
- def test_verified_veyon_api_shape(self):
-  app=(ROOT/'app.py').read_text()
-  for endpoint in ('http://127.0.0.1:11080/api/v1','authentication/{self.host}','"framebuffer"','feature/{uid}','Connection-Uid'):
-   self.assertIn(endpoint,app)
  def test_maintenance_client_is_whitelisted_and_restricted(self):
   installer=(ROOT/'client/install-maintenance-client.sh').read_text()
   for needed in ('restrict,command="/usr/local/libexec/schullinux-maint-gate"','visudo -cf','PermitTTY no','DisableForwarding yes','PasswordAuthentication no','passwd -l slmc-maint'):

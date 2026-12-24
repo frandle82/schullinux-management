@@ -8,7 +8,7 @@ import contextlib, json, os, platform, shutil, sqlite3, subprocess, sys, threadi
 from pathlib import Path
 
 PROC = Path(os.getenv("SCHULLINUX_PROC", "/proc"))
-SERVICES = ("schullinux", "nginx")  # weitere Dienste nur, wenn sie eingerichtet sind (siehe extra_services)
+SERVICES = ("schullinux", "nginx")
 LOCK = threading.Lock()
 LAST = {"cpu": None, "net": None}
 SERVICE_CACHE = {"at": 0.0, "value": {}}
@@ -189,10 +189,10 @@ def service_active(name):
     return answer if answer in ("active", "inactive", "failed", "activating", "deactivating") else "unbekannt"
 
 
-def service_state(extra=()):
+def service_state():
     """Zustand der Dienste, höchstens alle SERVICE_TTL Sekunden neu abgefragt."""
     now = time.monotonic()
-    names = list(SERVICES) + [x for x in extra if x not in SERVICES]
+    names = list(SERVICES)
     with LOCK:
         cached = SERVICE_CACHE["value"]
         if now - SERVICE_CACHE["at"] < SERVICE_TTL and set(cached) == set(names):
@@ -255,7 +255,7 @@ def live_state(c, now):
     return {"ansehen": modes.get("ansehen", 0), "vorschau": modes.get("vorschau", 0), "steuern": modes.get("steuern", 0), "gesamt": sum(modes.values())}
 
 
-def snapshot(connect, agent_server, data_dir, db_path, version, extra_services=()):
+def snapshot(connect, agent_server, data_dir, db_path, version):
     """Gesamtzustand für /api/system. `connect` liefert eine Datenbankverbindung (Kontextmanager)."""
     now, wall = time.monotonic(), time.time()
     with connect() as c:
@@ -268,7 +268,7 @@ def snapshot(connect, agent_server, data_dir, db_path, version, extra_services=(
         "agenten": agents, "auftraege": jobs, "live": live,
         "dateiuebertragungen": {"aktiv": {k: counts.get(k, 0) for k in ("upload", "download", "zip", "verteilen")}, "letzte_24h": transfers},
         "anfragen_aktiv": counts.get("anfragen", 0), "datenbank": database,
-        "dienste": service_state(extra_services),
+        "dienste": service_state(),
         "version": {"server": version, "python": platform.python_version(), "sqlite": sqlite3.sqlite_version, "system": os_name(),
                     "kernel": platform.release(), "architektur": platform.machine(), "laufzeit_s": uptime_seconds()},
     }

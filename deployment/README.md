@@ -1,9 +1,9 @@
 # SchulLinux – zentrale Installations- und Betriebsanleitung
 
-Stand: 13.12.2026. Referenz: Debian 13, Xubuntu XFCE/X11, Veyon 4.11.7, Terra Mobile 1416. Die Skripte in deployment sind aus den früheren Testpaketen weiterentwickelt, aber noch nicht auf einem physischen Terra abgenommen. Kein Produktionsrelease.
+Stand: 13.12.2026. Referenz: Debian 13, Xubuntu XFCE/X11, Terra Mobile 1416. Die Skripte in deployment sind aus den früheren Testpaketen weiterentwickelt, aber noch nicht auf einem physischen Terra abgenommen. Kein Produktionsrelease.
 
 ## Server
-Bestehender Server 10.1.1.26: HTTPS 8443, Backend 127.0.0.1:8000, zentrale Veyon-WebAPI 127.0.0.1:11080/api/v1. TLS-Dateien /etc/schullinux/tls.crt und tls.key. Dienst schullinux, Datenbank /var/lib/schullinux/db.sqlite. Veyon-Schlüssel users; privater Schlüssel nur auf Server, Gruppe veyon-lehrer, Dienstkonto schullinux. WebAPI nicht im Schülernetz freigeben.
+Bestehender Server 10.1.1.26: HTTPS 8443, Backend 127.0.0.1:8000, Agentenkanal TCP 8444. TLS-Dateien /etc/schullinux/tls.crt und tls.key. Dienst schullinux, Datenbank /var/lib/schullinux/db.sqlite. Geräte werden ausschließlich über den SchulLinux-Agenten gesteuert; ohne `/etc/schullinux/agent.json` gibt es keine Gerätesteuerung (Abschnitt „SchulLinux-Agent“). Eine vorhandene Veyon-Installation samt Schlüsseln und Gruppen früherer Versionen wird weder genutzt noch verändert oder gelöscht.
 
 Als root (su -) im Repository:
 ```bash
@@ -14,7 +14,7 @@ schullinux-update --check
 ```
 Nur nach Abnahme einen konkreten Release-Tag installieren. Der vorhandene Launcher verwendet den Deploy-Key /root/.ssh/schullinux_github und Checkout /opt/schullinux-repository. Benannte Tags sind nicht automatisch kryptografisch verifiziert. Backup enthält private Schlüssel und muss geschützt bleiben. Wiederherstellung nur bei gestopptem Dienst aus passendem Backup; vorher aktuelles System sichern, Archivinhalt mit tar -tzf prüfen, Datenbank und Eigentümer kontrollieren, daemon-reload, Dienst starten, nginx -t und Health prüfen.
 
-**Neuinstallation:** scripts/install.sh bricht ab, wenn eine Installation vorhanden ist. Es wurde nicht auf einem leeren Server erprobt und installiert das Verzeichnis `client/` nicht. Vor produktivem Einsatz in einer Test-VM prüfen. Veyon über Configurator mit Schlüsseldatei-Authentifizierung und WebAPI aktivieren; Port 11080 nur lokal bzw. per Firewall schützen. Servicekonto zur Schlüsselgruppe hinzufügen und Dienst neu starten. Keine privaten Schlüssel in Git.
+**Neuinstallation:** scripts/install.sh bricht ab, wenn eine Installation vorhanden ist. Es wurde nicht auf einem leeren Server erprobt und installiert das Verzeichnis `client/` nicht. Vor produktivem Einsatz in einer Test-VM prüfen. Danach `/etc/schullinux/agent.json` anlegen (Abschnitt „SchulLinux-Agent“). Keine privaten Schlüssel in Git.
 
 ### Upload in Stücken: Nginx-Route und Datenverzeichnisse (ab 0.17.0)
 **Nginx.** `nginx/schullinux.conf` enthält für Neuinstallationen die Route `~ "^/api/uploads(/[0-9a-f]{32})?$"` (PUT, HEAD, POST, DELETE und GET werden unverändert an das Backend gereicht; die Methodenprüfung liegt im Backend). Nur diese Route hat `proxy_request_buffering off`, `proxy_http_version 1.1`, `client_max_body_size 9m` (Abschnitt 8 MiB plus Reserve), `proxy_read_timeout`/`proxy_send_timeout` 120s sowie `Host`, `X-Real-IP` und `X-Forwarded-Proto` wie `location /`. Alle übrigen Routen bleiben unverändert, auch `/api/files/upload` mit 100m. Das Update ergänzt bestehende Installationen über `deployment/server/nginx-uploads.sh` (nach `nginx-real-ip.sh`); manuell als root:
@@ -28,11 +28,9 @@ Das Skript ist idempotent, fasst TLS, `location /` und alle Rechte nicht an und 
 
 **Rückfall auf 0.16.0.** Die Migration ist additiv (`CREATE TABLE IF NOT EXISTS`, Eintrag in `schema_migrations`) und idempotent; 0.16.0 ignoriert die neuen Tabellen. `uploads/.sessions` und `library` passen nicht auf die Namensmuster der Aufbewahrung der 0.16.0 und werden dort weder gelöscht noch aufgeräumt. Die Nginx-Route darf bleiben: eine 0.16.0-Anwendung kennt `/api/uploads` nicht und antwortet 404. Soll sie entfernt werden, die Sicherung `/etc/nginx/sites-available/schullinux.bak-*` zurückspielen und `nginx -t` vor dem Neuladen ausführen. `update.sh` selbst verweigert eine Rückstufung; der Rückfall erfolgt aus einer Sicherung (siehe oben) bei gestopptem Dienst.
 
-### Viele Geräte
+### Wake-on-LAN
 
-Die Veyon-WebAPI erlaubt standardmäßig 32 gleichzeitige Verbindungen (`WebAPI/ConnectionLimit`, darüber HTTP 429). SchulLinux nutzt davon 10 für Befehle (also 10 Geräte gleichzeitig), 18 als offene Leseverbindungen für Bilder und 2 für einmalige Abrufe; 2 bleiben frei. Sind mehr als 18 Vorschauen gleichzeitig sichtbar, teilen sich die überzähligen die 2 einmaligen Abrufe mit jeweils 2 s Anmeldung; bei Andrang zeigt die Karte „ausgelastet“ und versucht es später erneut. Für 50 Geräte die Grenze in Veyon erhöhen, z. B. auf 96 (`veyon-cli config set WebAPI/ConnectionLimit 96` oder im Configurator, danach die WebAPI neu starten), und denselben Wert in `/etc/schullinux/veyon.json` eintragen: `"webapi_connection_limit": 96`. Ohne diesen Eintrag rechnet SchulLinux mit 32. Die Werte sind berechnet, nicht unter Last gemessen.
-
-Weitere Einträge: `"session_reuse": false` öffnet je Abruf eine neue Verbindung (Verhalten bis 0.6.1). `"preview_width": 640` fordert verkleinerte JPEG-Vorschauen an (dokumentierte Parameter der WebAPI, Standard aus, weil ältere Stände `framebuffer` ohne Query brauchten). Nach Änderungen `systemctl restart schullinux`.
+`/etc/schullinux/veyon.json` wird nur noch für die optionalen Einträge `"wol_broadcast"` (Standard `255.255.255.255`) und `"wol_port"` (Standard 9) gelesen; der Dateiname bleibt für bestehende Installationen erhalten. Die Datei darf fehlen. Andere Einträge älterer Versionen werden ignoriert.
 
 ## Client
 Xubuntu LTS minimal installieren, schuladmin als Administrator, XFCE X11, schueler ohne sudo. Snapshot/Backup erstellen. Repository-Dateien auf Client kopieren, keine GitHub-Deploy-Schlüssel auf Schülergeräten.
@@ -40,14 +38,13 @@ Xubuntu LTS minimal installieren, schuladmin als Administrator, XFCE X11, schuel
 cd deployment/client
 sudo bash setup.sh basis
 sudo bash setup.sh informatik
-sudo bash setup.sh veyon
 # optional:
 sudo bash setup.sh wine
 sudo bash setup.sh localsend /pfad/LocalSend.deb
 ```
-Das Modul basis fragt das gemeinsame Schülerpasswort verdeckt zweimal ab. Für bestehende Clients genügt sudo bash setup.sh passwort. Das vereinbarte Passwort wird nicht in Git gespeichert. Die bestehende Sitzung bleibt erhalten; die lokale Bildschirmsperre kann mit dem Schülerpasswort aufgehoben werden. Autologin und Veyon-Sperre sind davon unabhängig. Schülerkonto ohne sudo belassen.
+Das Modul basis fragt das gemeinsame Schülerpasswort verdeckt zweimal ab. Für bestehende Clients genügt sudo bash setup.sh passwort. Das vereinbarte Passwort wird nicht in Git gespeichert. Die bestehende Sitzung bleibt erhalten; die lokale Bildschirmsperre kann mit dem Schülerpasswort aufgehoben werden. Autologin und Bildschirmsperre durch die Lehrkraft sind davon unabhängig. Schülerkonto ohne sudo belassen.
 
-Paketnamen auf Zielversion prüfen; keine erzwungenen Paketüberschreibungen. JavaEditor/GuiPy und IoStick-Ersatz separat testen. Als schueler im grafischen Terminal bash desktop.sh starten. XFCE-Leiste unten, Whisker-Menü links, Fensterknöpfe, Status und Uhr rechts. Optional sudo bash panel-sperre.sh (betrifft auch Admin). LocalSend eindeutiger Gerätename, Empfangsbestätigung, Verschlüsselung, kein Auto-Accept. Veyon Configurator: nur öffentlichen users-Schlüssel importieren; TCP 11100 nur vom berechtigten Server/Lehrer zulassen, Demo-Port 11400 bei Bedarf; LocalSend 53317 TCP/UDP nur im erlaubten Netz. Keine pauschalen Firewallfreigaben. Testclient 10.1.1.195 im Management Center registrieren.
+Paketnamen auf Zielversion prüfen; keine erzwungenen Paketüberschreibungen. JavaEditor/GuiPy und IoStick-Ersatz separat testen. Als schueler im grafischen Terminal bash desktop.sh starten. XFCE-Leiste unten, Whisker-Menü links, Fensterknöpfe, Status und Uhr rechts. Optional sudo bash panel-sperre.sh (betrifft auch Admin). LocalSend eindeutiger Gerätename, Empfangsbestätigung, Verschlüsselung, kein Auto-Accept. LocalSend 53317 TCP/UDP nur im erlaubten Netz. Keine pauschalen Firewallfreigaben. Testclient 10.1.1.195 im Management Center registrieren.
 
 ## Profilreset (destruktiv)
 Vorher alle Schülerdateien sichern. Kein Overlayroot verwenden; findmnt / prüfen. Schüler abmelden, auf Textkonsole als schuladmin anmelden.
@@ -58,7 +55,7 @@ sudo schulprofil sichern
 sudo schulprofil an
 sudo reboot
 ```
-LightDM-Autologin bei Bedarf separat in /etc/lightdm/lightdm.conf.d/50-schule.conf konfigurieren: [Seat:*], autologin-user=schueler, autologin-user-timeout=0. Reset löscht Änderungen im Schülerhome einschließlich Unterricht; Abgaben werden vorher gesichert (siehe unten). Keine echten Zugangsdaten im Muster. Wartung: schulprofil aus, neu starten, Muster bearbeiten, abmelden, LightDM stoppen, erneut sichern und aktivieren. Rettung: schulprofil aus; systemctl restart schulprofil; systemctl restart lightdm. Kein vollständiger Festplattenschutz. Vor Klonen individuelle Hostnamen, SSH-Hostkeys, machine-id, LocalSend-Identität und Netzwerkzuordnung planen. Keine privaten Veyon-Schlüssel klonen.
+LightDM-Autologin bei Bedarf separat in /etc/lightdm/lightdm.conf.d/50-schule.conf konfigurieren: [Seat:*], autologin-user=schueler, autologin-user-timeout=0. Reset löscht Änderungen im Schülerhome einschließlich Unterricht; Abgaben werden vorher gesichert (siehe unten). Keine echten Zugangsdaten im Muster. Wartung: schulprofil aus, neu starten, Muster bearbeiten, abmelden, LightDM stoppen, erneut sichern und aktivieren. Rettung: schulprofil aus; systemctl restart schulprofil; systemctl restart lightdm. Kein vollständiger Festplattenschutz. Vor Klonen individuelle Hostnamen, SSH-Hostkeys, machine-id, LocalSend-Identität und Netzwerkzuordnung planen. Keine privaten Schlüssel klonen.
 
 **Bestehende Clients** erhalten die Änderungen nicht durch ein Server-Update. Als Administrator bei abgemeldetem Schüler nacheinander erneut ausführen: `cd deployment/client && sudo bash setup.sh profil`, danach (falls Dateitransfer eingerichtet) `sudo bash client/install-transfer-client.sh`. Das Muster muss nicht neu gesichert werden. Für die stabilere Live-Ansicht außerdem `sudo bash client/install-agent-client.sh https://SERVER:8443 SERVER_TLS.crt` (kein neuer Token nötig, der Agent muss Version 0.3.1 melden).
 
@@ -93,7 +90,7 @@ Client (als root, Schüler abgemeldet): `.pub`-Datei des Servers übertragen und
 
 Weitere Clients einrichten (Server, als root): `deployment/server/maintenance-add-client.sh` liegt nur im Repository-Checkout, nicht unter `/opt/schullinux`. Das Skript auf den Server kopieren (Prüfsumme vergleichen) und ausführen: `sudo bash maintenance-add-client.sh [-u ADMIN] HOST...` oder `-f DATEI` mit einer Adresse je Zeile. Je Client fragt es den Fingerabdruck ab, den man an der Konsole des Clients mit `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` abliest. Nur bei exakter Übereinstimmung wird der Hostschlüssel in `known_hosts` eingetragen; ein abweichender bestehender Eintrag wird nie überschrieben. Danach installiert es den Kanal per Administrator-SSH (Hostschlüssel als Vertrauensanker, einmalige Passwortabfrage, Schüler abgemeldet bestätigen) und testet ihn. Mit `--nur-vertrauen` entfällt die Installation (Client bereits eingerichtet). Die Client-Skripte werden aus `/opt/schullinux/client/` übernommen.
 
-Störung "Wartung nicht eingerichtet" trotz vorhandener `maintenance.json`: Der Dienstbenutzer `schullinux` muss `/etc/schullinux` betreten und die Datei lesen können (Verzeichnis und Datei für die Gruppe `schullinux` lesbar, die Datei bleibt für andere gesperrt). Prüfen: `ls -ld /etc/schullinux; ls -l /etc/schullinux; sudo -u schullinux cat /etc/schullinux/maintenance.json`. Nach einer Rechteänderung `sudo systemctl restart schullinux`. Zugleich kann das Journal melden, dass `veyon.json` nicht lesbar ist. Beim ersten Server lag die Ursache an den Rechten von `/etc/schullinux`; nach der Korrektur und einem Dienstneustart war die Wartung nutzbar.
+Störung "Wartung nicht eingerichtet" trotz vorhandener `maintenance.json`: Der Dienstbenutzer `schullinux` muss `/etc/schullinux` betreten und die Datei lesen können (Verzeichnis und Datei für die Gruppe `schullinux` lesbar, die Datei bleibt für andere gesperrt). Prüfen: `ls -ld /etc/schullinux; ls -l /etc/schullinux; sudo -u schullinux cat /etc/schullinux/maintenance.json`. Nach einer Rechteänderung `sudo systemctl restart schullinux`. Zugleich kann das Journal melden, dass `veyon.json` (falls vorhanden) nicht lesbar ist. Beim ersten Server lag die Ursache an den Rechten von `/etc/schullinux`; nach der Korrektur und einem Dienstneustart war die Wartung nutzbar.
 
 Rückbau auf einem Client: `sudo rm /etc/ssh/authorized_keys/slmc-maint /etc/sudoers.d/schullinux-maint /etc/ssh/sshd_config.d/schullinux-maint.conf /usr/local/libexec/schullinux-maint /usr/local/libexec/schullinux-maint-gate; sudo userdel slmc-maint; sudo systemctl reload ssh`.
 
@@ -116,9 +113,9 @@ Anmeldung, tatsächliches Livebild, Sperren/Entsperren, Nachricht, Webseite, Pro
 ## Historische Reparaturen
 0.2.3 benötigte lokal Benutzer-ID- und Rollenreparatur, Migration ip -> host, framebuffer ohne Query, PNG-Erkennung, 30s Timeout, 2s nach Login und 5s nach Aktion, Nachrichtenargument text, Traceback-Protokollierung. Diese Referenz nicht blind auf neuere Versionen anwenden. Release-Migration und Funktionsregression separat prüfen.
 
-## SchulLinux-Agent (optional)
+## SchulLinux-Agent (für die Gerätesteuerung erforderlich)
 
-Der Agent meldet die Erreichbarkeit und steuert die Internetsperre; alles andere läuft weiter über Veyon. Für die Sperre muss der Filter wie oben unter „Internetsperre“ eingerichtet sein (`install-maintenance-client.sh … SCHULNETZ`).
+Der Agent meldet die Erreichbarkeit und führt Bildschirmabruf, Aktionen, Prüfungsabläufe und die Internetsperre aus. Für die Sperre muss der Filter wie oben unter „Internetsperre“ eingerichtet sein (`install-maintenance-client.sh … SCHULNETZ`).
 
 1. Server: `/etc/schullinux/agent.json` anlegen (Format in docs/AGENT_PROTOCOL.md), `chown root:schullinux`, `chmod 640`, dann `systemctl restart schullinux`. In der Firewall TCP 8444 nur aus dem Schulnetz freigeben.
 Live-Ansicht (docs/LIVE_VIEW.md): Der Client braucht zusätzlich GStreamer; das Installationsskript nennt die Pakete. Die Übertragung startet erst nach der nächsten Anmeldung des Schülers. Das iPad muss bei aktiver Internetsperre in den Schulnetzen liegen, zwischen iPad und Client muss UDP erlaubt sein.

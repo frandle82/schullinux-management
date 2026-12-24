@@ -334,7 +334,6 @@ class HttpTest(unittest.TestCase):
         self.addCleanup(p.stop)
         (app.DATA / 'uploads').mkdir()
         (app.DATA / 'collections').mkdir()
-        app.SESSIONS.clear()
         with app.con() as c:
             c.execute("DELETE FROM transfer_jobs")
             c.execute("DELETE FROM upload_sessions")

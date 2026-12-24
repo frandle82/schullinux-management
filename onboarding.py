@@ -341,7 +341,7 @@ def preflight(ctx):
     add("management", "Managementserver erreichbar", "ok", "Das Dashboard hat diese Anfrage beantwortet.")
     if not cfg:
         add("agent_service", "Agentendienst aktiv", "error", "Die Agentenregistrierung ist nicht eingerichtet (agent.json fehlt oder ist nicht aktiviert).",
-            "Auf dem Managementserver: sudo bash /opt/schullinux/scripts/update.sh ausführen oder /etc/schullinux/agent.json mit \"enabled\": true anlegen (deployment/README.md).")
+            "Auf dem Managementserver /etc/schullinux/agent.json mit \"enabled\": true anlegen und den Dienst schullinux neu starten (deployment/README.md).")
     else:
         port, bind = int(cfg.get("port", 8444)), cfg.get("bind", "127.0.0.1")
         host = "127.0.0.1" if bind in ("0.0.0.0", "", "::") else bind

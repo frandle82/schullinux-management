@@ -12,7 +12,6 @@ case ${1:-} in
  informatik) apt-get install -y openjdk-21-jdk python3 thonny sqlite3 sqlitebrowser dia geany swi-prolog;;
  wine) apt-get install -y --no-install-recommends wine64;;
  localsend) [[ -f ${2:-} ]]; apt-get install "$(realpath "$2")";;
- veyon) apt-get install -y veyon; systemctl enable --now veyon.service;;
  profil) apt-get install -y rsync python3
   install -d -m 700 /opt/schule/musterprofil /var/lib/schulprofil /var/lib/schulprofil/abgaben
   # Abgaben werden beim Reset nur umbenannt; dafür muss alles auf einem Dateisystem liegen.
@@ -20,5 +19,5 @@ case ${1:-} in
    [[ ! -d $d || $(stat -c %d "$d") == "$(stat -c %d /var/lib/schulprofil/abgaben)" ]] || { echo "Nicht unterstützt: $d liegt auf einem anderen Dateisystem als /var/lib/schulprofil"; exit 1; }
   done
   bash profil-einspielen.sh;;
- *) echo 'Module: basis | passwort | informatik | wine | localsend DATEI.deb | veyon | profil'; exit 2;;
+ *) echo 'Module: basis | passwort | informatik | wine | localsend DATEI.deb | profil'; exit 2;;
 esac

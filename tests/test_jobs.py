@@ -23,12 +23,9 @@ class JobTest(unittest.TestCase):
         cfg = base / 'agent.json'
         cfg.write_text(json.dumps({'enabled': True, 'bind': '127.0.0.1', 'port': 8444, 'server_names': ['127.0.0.1']}))
         self.offset = 0
-        self.veyon_calls = []
-        self.veyon_error = None
         for patcher in (patch.object(app, 'DATA', base), patch.object(app, 'DB', base / 'db.sqlite'),
                         patch.object(agent_server, 'CFG', cfg),
-                        patch.object(agent_server, 'clock', lambda: time.time() + self.offset),
-                        patch.object(app, 'veyon', self.fake_veyon)):
+                        patch.object(agent_server, 'clock', lambda: time.time() + self.offset)):
             patcher.start()
             self.addCleanup(patcher.stop)
         app.ACTION_RATE.clear()
@@ -41,10 +38,6 @@ class JobTest(unittest.TestCase):
         self.teacher = self.login('lehrer', 'LehrerPasswort123')
         self.teacher2 = self.login('lehrer2', 'LehrerPasswort123')
 
-    def fake_veyon(self, host, name=None, payload=None, screen=False):
-        if self.veyon_error:
-            raise RuntimeError(self.veyon_error)
-        self.veyon_calls.append((host, name))
 
     # Hilfen
 
@@ -88,8 +81,10 @@ class JobTest(unittest.TestCase):
         self.assertEqual(status, 200)
         return answer['commands']
 
-    def mode(self, mode):
-        self.assertEqual(self.call('/api/control-mode', 'PUT', {'mode': mode}, self.admin)[0], '200 OK')
+    def stored_mode(self, mode):
+        """Wert einer früheren Version in der Datenbank; er wird nur noch ignoriert."""
+        with app.con() as c:
+            agent_server.set_setting(c, 'control_mode', mode, 'admin')
 
     # Migration
 
@@ -272,65 +267,50 @@ class JobTest(unittest.TestCase):
 
     # Betriebsarten und Rückfall
 
-    def test_agent_first_nimmt_agent_sonst_veyon(self):
+    def test_aeltere_agenten_und_geraete_ohne_agent_werden_abgelehnt(self):
         self.agent(1); self.agent(2, caps=['heartbeat'], version='0.5.0')
         status, _, data = self.act('sperren', [1, 2, 3])
         self.assertEqual(status, '200 OK')
         by = {x['id']: x for x in data['results']}
         self.assertEqual((by[1]['via'], by[1]['ok'], by[1]['status']), ('agent', None, 'pending'))
-        self.assertEqual((by[2]['via'], by[2]['ok']), ('veyon', True))
-        self.assertEqual((by[3]['via'], by[3]['ok']), ('veyon', True))
-        self.assertEqual(sorted(self.veyon_calls), [('pc2', 'sperren'), ('pc3', 'sperren')])
+        for device in (2, 3):
+            self.assertEqual((by[device]['ok'], by[device]['code']), (False, 'agent-unsupported'))
         self.assertTrue(data['batch'])
         # Älterer Agent bekommt nie neue Aufträge.
         self.assertEqual(self.beat(2, caps=['heartbeat'])[1]['commands'], [])
 
-    def test_nur_veyon_ergebnis_hat_keinen_stapel(self):
+    def test_nur_abgelehnte_geraete_ergeben_keinen_stapel(self):
         status, _, data = self.act('sperren', [3])
-        self.assertEqual((data['batch'], data['results']), (None, [{'id': 3, 'ok': True, 'via': 'veyon'}]))
+        self.assertEqual((status, data['batch'], data['results'][0]['ok'], data['results'][0]['code']), ('200 OK', None, False, 'agent-unsupported'))
 
-    def test_agent_only_lehnt_ohne_faehigkeit_ab_und_ruft_veyon_nie_auf(self):
-        self.mode('agent-only')
+    def test_ohne_faehigkeit_entsteht_kein_auftrag(self):
         self.agent(1); self.agent(2, caps=['heartbeat'])
         status, _, data = self.act('sperren', [1, 2, 3])
         by = {x['id']: x for x in data['results']}
         self.assertEqual(by[1]['via'], 'agent')
         for device in (2, 3):
             self.assertEqual((by[device]['ok'], by[device]['code']), (False, 'agent-unsupported'))
-        self.assertEqual(self.veyon_calls, [])
         with app.con() as c:
             self.assertEqual(c.execute("SELECT COUNT(*) FROM agent_jobs").fetchone()[0], 1)
 
-    def test_agent_only_funktioniert_ohne_erreichbares_veyon(self):
-        self.mode('agent-only')
-        self.veyon_error = 'Veyon nicht erreichbar'
+    def test_auftrag_bis_zum_erfolg(self):
         self.agent(1)
         job = self.queue('sperren')
         self.deliver()
         self.beat(1, result={'id': job, 'ok': True})
         self.assertEqual(self.job(job)['status'], 'success')
 
-    def test_legacy_nutzt_nur_veyon_auch_bei_vorhandenem_agent(self):
-        self.mode('legacy')
+    def test_gespeicherte_betriebsart_legacy_wird_ignoriert(self):
+        self.stored_mode('legacy')
         self.agent(1)
+        app.init_db()
         status, _, data = self.act('sperren', [1])
-        self.assertEqual((data['batch'], data['results'][0]['via']), (None, 'veyon'))
-        self.assertEqual(self.veyon_calls, [('pc1', 'sperren')])
-        self.assertEqual(self.act('benutzerinfo', [1])[0], '400 Bad Request')
+        self.assertEqual((status, data['results'][0]['via']), ('200 OK', 'agent'))
+        self.assertTrue(data['batch'])
+        with app.con() as c:  # für eine Rückstufung unverändert
+            self.assertEqual(agent_server.get_setting(c, 'control_mode', None), 'legacy')
 
-    def test_veyon_fehler_bleibt_wie_bisher_sichtbar(self):
-        self.veyon_error = 'Veyon nicht erreichbar'
-        data = self.act('sperren', [3])[2]
-        self.assertEqual(data['results'], [{'id': 3, 'ok': False, 'via': 'veyon', 'error': 'Veyon nicht erreichbar'}])
 
-    def test_betriebsart_nur_fuer_administratoren_mit_csrf(self):
-        self.assertEqual(self.call('/api/control-mode', headers=self.teacher)[2]['mode'], 'agent-first')
-        self.assertEqual(self.call('/api/control-mode', 'PUT', {'mode': 'legacy'}, self.teacher)[0], '403 Forbidden')
-        self.assertEqual(self.call('/api/control-mode', 'PUT', {'mode': 'legacy'}, {'Cookie': self.admin['Cookie']})[0], '403 Forbidden')
-        self.assertEqual(self.call('/api/control-mode', 'PUT', {'mode': 'egal'}, self.admin)[0], '400 Bad Request')
-        self.assertEqual(self.call('/api/control-mode', 'PUT', {'mode': 'agent-only'}, self.admin)[2]['mode'], 'agent-only')
-        self.assertEqual(self.call('/api/control-mode', headers=self.teacher)[2]['mode'], 'agent-only')
-        self.assertEqual(self.call('/api/control-mode')[0], '403 Forbidden')
 
     # Rechte
 
@@ -457,40 +437,20 @@ class JobTest(unittest.TestCase):
         self.assertEqual(self.act('programm', app='libreoffice-calc')[2]['results'][0]['via'], 'agent')
         self.assertEqual(self.deliver()[0]['params'], {'app': 'libreoffice-calc'})
 
-    def test_programm_rueckfall_auf_veyon_nutzt_application_oder_id(self):
-        self.act('programm', [3], app='firefox')
-        self.assertEqual(self.veyon_calls, [('pc3', 'programm')])
-        # Freier Programmaufruf nur in der Betriebsart legacy; sonst Katalog-ID (Sicherheitsprüfung M1).
-        self.assertEqual(self.act('programm', [3], application='notepad')[0], '400 Bad Request')
-        self.assertEqual(self.act('programm', [3], app='firefox', application='x;rm -rf')[0], '400 Bad Request')
-        self.mode('legacy')
-        self.assertEqual(self.act('programm', [3], application='notepad')[0], '200 OK')
-        self.assertEqual(self.act('programm', [3], application='bad;rm')[0], '400 Bad Request')
+    def test_programm_nur_mit_katalog_id(self):
+        self.agent(1)
+        self.assertEqual(self.act('programm', [1], application='notepad')[0], '400 Bad Request')
+        self.assertEqual(self.act('programm', [1], app='firefox', application='x;rm -rf')[0], '400 Bad Request')
+        self.assertEqual(self.act('programm', [3], app='firefox')[2]['results'][0]['code'], 'agent-unsupported')
 
-    def test_sicherheitspruefung_rueckfall_und_betriebsart_umgehen_schutz_nicht(self):
+    def test_pruefungsschutz_und_bestaetigung_gelten_auch_mit_gespeichertem_legacy(self):
         self.agent(1)
         with app.con() as c:
             c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices) VALUES('e1','P','lehrer','running',1,2,'[1]')")
-        # M2: Prüfungsschutz und Bestätigung auch in legacy.
-        self.mode('legacy')
+        self.stored_mode('legacy')
         self.assertEqual(self.act('abmelden', [1], confirm=True)[2]['results'][0]['code'], 'exam')
         self.assertEqual(self.act('neustarten', [1], self.admin)[0], '400 Bad Request')
-        self.mode('agent-first')
-        # H1: Wiederholung über Veyon prüft Prüfung und nutzt gespeicherte Parameter.
-        with app.con() as c:
-            c.execute("DELETE FROM exams")
-        out = self.queue('abmelden', confirm=True)
-        self.assertEqual(self.call(f'/api/jobs/{out}/cancel', 'POST', {}, self.teacher)[0], '200 OK')
-        with app.con() as c:
-            c.execute("INSERT INTO exams(id,title,username,status,started_at,ends_at,devices) VALUES('e2','P','lehrer','running',1,2,'[1]')")
-        self.assertEqual(self.act('abmelden', [1], confirm=True, via='veyon', retry_of=out)[0], '403 Forbidden')
-        job = self.queue('webseite', url='https://example.org/a')
-        self.assertEqual(self.call(f'/api/jobs/{job}/cancel', 'POST', {}, self.teacher)[0], '200 OK')
-        with app.con() as c:
-            c.execute("DELETE FROM exams")
-        self.veyon_calls.clear()
-        self.assertEqual(self.act('webseite', [1], via='veyon', retry_of=job, url='https://evil.example/')[0], '200 OK')
-        self.assertEqual(len(self.veyon_calls), 1)
+        self.assertEqual(self.act('abmelden', [1], confirm=True, via='veyon', retry_of='0' * 32)[0], '400 Bad Request')
 
     def test_url_und_text_pruefung_wie_beim_client(self):
         self.agent(1)
@@ -568,26 +528,16 @@ class JobTest(unittest.TestCase):
 
     # Veyon-Wiederholung
 
-    def test_veyon_wiederholung_nur_nach_nichts_ausgefuehrt_ablauf_oder_abbruch(self):
+    def test_wiederholung_ueber_veyon_gibt_es_nicht_mehr(self):
         self.agent(1)
         job = self.queue('sperren')
-        retry = lambda: self.act('sperren', [1], via='veyon', retry_of=job)
-        self.assertEqual(retry()[0], '400 Bad Request')  # pending
         self.deliver()
-        self.beat(1, result={'id': job, 'ok': False, 'error': 'x', 'code': 'failed'})  # möglicherweise ausgeführt
-        self.assertEqual(retry()[0], '400 Bad Request')
-        second = self.queue('sperren')
-        self.deliver()
-        self.beat(1, result={'id': second, 'ok': False, 'error': 'x', 'code': 'no-session', 'executed': False})
-        status, _, data = self.act('sperren', [1], via='veyon', retry_of=second)
-        self.assertEqual((status, data['results'][0]['via'], data['results'][0]['job']), ('200 OK', 'veyon', second))
-        self.assertEqual(self.veyon_calls, [('pc1', 'sperren')])
-        self.assertEqual(self.act('sperren', [1], via='veyon', retry_of=second)[0], '400 Bad Request')  # nur einmal
-        third = self.queue('sperren')
-        self.call(f'/api/jobs/{third}/cancel', 'POST', {}, self.teacher)
-        self.assertEqual(self.act('sperren', [1], who=self.teacher2, via='veyon', retry_of=third)[0], '400 Bad Request')  # fremd
-        self.assertEqual(self.act('entsperren', [1], via='veyon', retry_of=third)[0], '400 Bad Request')  # andere Aktion
-        self.assertEqual(self.act('sperren', [1], via='veyon', retry_of=third)[0], '200 OK')
+        self.beat(1, result={'id': job, 'ok': False, 'error': 'x', 'code': 'no-session', 'executed': False})
+        self.assertEqual(self.act('sperren', [1], via='veyon', retry_of=job)[0], '400 Bad Request')
+        with app.con() as c:  # gespeicherter Vermerk früherer Versionen stört nicht
+            c.execute("UPDATE agent_jobs SET result=? WHERE id=?", (json.dumps({'veyon_retry': True, 'executed': False}), job))
+        self.assertEqual(self.job(job)['status'], 'failed')
+        self.assertEqual(self.act('sperren', [1])[2]['results'][0]['status'], 'pending')
 
     # Abschluss von Neustart und Herunterfahren
 

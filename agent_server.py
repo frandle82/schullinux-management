@@ -37,7 +37,6 @@ DELIVER_TIMEOUT, RUNNING_TIMEOUT, JOB_TTL, KEEP_FINISHED = 90, 600, 120, 7 * 864
 MAX_OPEN_DEVICE, MAX_OPEN_TOTAL, OUTAGE_GAP, COMPLETION_WINDOW = 5, 2000, 60, 600
 OPEN = ("pending", "delivered", "running")
 STATUSES = ("pending", "delivered", "running", "success", "failed", "expired", "cancelled", "unknown")
-CONTROL_MODES = ("agent-first", "agent-only", "legacy")
 DEFAULT_APPS = [("firefox", "Firefox"), ("libreoffice-writer", "LibreOffice Writer"), ("libreoffice-calc", "LibreOffice Calc"),
                 ("libreoffice-impress", "LibreOffice Impress"), ("thunar", "Dateimanager (Thunar)"), ("geany", "Geany")]
 # Aktion -> (Fähigkeit des Agenten, Klasse)
@@ -775,11 +774,6 @@ def valid_report(data):
 def get_setting(c, key, default):
     row = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
     return row[0] if row else default
-
-
-def control_mode(c):
-    mode = get_setting(c, "control_mode", "agent-first")
-    return mode if mode in CONTROL_MODES else "agent-first"
 
 
 def set_setting(c, key, value, username):

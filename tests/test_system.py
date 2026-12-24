@@ -102,13 +102,13 @@ class SystemTest(unittest.TestCase):
                           (device, f'fp{device}', 1, seen, '0.14.1', '[]', status))
             c.execute("INSERT INTO agent_jobs(id,batch_id,device_id,action,requested_by,created_at,expires_at,status) VALUES('j1','b',1,'message','x',?,?,'pending')", (now - 30, now + 90))
             c.execute("INSERT INTO live_sessions(id,username,device_id,mode,created_at,renewed_at) VALUES('s1','lehrer',1,'ansehen',?,?)", (now, now))
-        state = sysmon.snapshot(app.con, agent_server, app.DATA, app.DB, app.VERSION, extra_services=('veyon',))
+        state = sysmon.snapshot(app.con, agent_server, app.DATA, app.DB, app.VERSION)
         self.assertEqual((state['agenten']['verbunden'], state['agenten']['getrennt'], state['agenten']['gesperrt']), (1, 1, 1))
         self.assertEqual(state['agenten']['versionen'], {'0.14.1': 3})
         self.assertEqual(state['auftraege']['offen']['pending'], 1)
         self.assertGreaterEqual(state['auftraege']['aeltester_offener_s'], 30)
         self.assertEqual(state['live']['ansehen'], 1)
-        self.assertEqual(state['dienste'], {'schullinux': 'active', 'nginx': 'active', 'veyon': 'active'})
+        self.assertEqual(state['dienste'], {'schullinux': 'active', 'nginx': 'active'})
 
     def test_service_states_are_cached(self):
         calls = []

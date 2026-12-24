@@ -141,6 +141,8 @@ run install.sh "$repo" > "$root/b.out" 2>&1 || { cat "$root/b.out"; fail 'Neuins
 [[ -s "$ETC/tls.crt" && -s "$ETC/tls.key" ]] || fail 'TLS-Paar nicht erzeugt'
 [[ "$(stat -c %a "$ETC/tls.key" 2>/dev/null || stat -f %Lp "$ETC/tls.key")" == 600 && "$(stat -c %a "$ETC/tls.crt" 2>/dev/null || stat -f %Lp "$ETC/tls.crt")" == 644 ]] || fail 'Rechte des neuen TLS-Paars falsch'
 B_APP="$APP"
+[[ ! -e "$ETC/veyon.json" ]] || fail 'Neuinstallation legt eine veyon.json an'
+[[ -f "$DATA/db.sqlite" ]] || fail 'Datenbank wurde nicht angelegt'
 
 # --- 6. Update auf einem Altbestand liefert exakt dieselbe Anwendungsdatei-Liste wie die Neuinstallation ---
 paths "$root/c"; mkdir -p "$APP/static" "$DATA" "$(dirname "$UNIT")" "$(dirname "$LAUNCHER")"
@@ -162,7 +164,13 @@ import sqlite3, sys
 c = sqlite3.connect(sys.argv[1]); c.execute("CREATE TABLE IF NOT EXISTS keep(x)"); c.execute("INSERT INTO keep VALUES('bleibt')"); c.commit(); c.close()
 PY
 printf '0.0.1\n' > "$APP/VERSION"
-run update.sh "$repo" >/dev/null 2>&1 || fail 'Update über Neuinstallation fehlgeschlagen'
+run update.sh "$repo" SCHULLINUX_ETC_DIR="$ETC" > "$root/u.out" 2>&1 || fail 'Update über Neuinstallation fehlgeschlagen'
+grep -q 'agent.json fehlt' "$root/u.out" || fail 'Warnung zu fehlender agent.json fehlt'
+printf '{}\n' > "$ETC/agent.json"; printf 'alt\n' > "$APP/static/presentation.js"
+run update.sh "$repo" > "$root/u.out" 2>&1 || fail 'Update mit agent.json fehlgeschlagen'
+! grep -q 'agent.json fehlt' "$root/u.out" || fail 'Warnung trotz agent.json'
+if [[ ! -e "$repo/static/presentation.js" ]]; then [[ ! -e "$APP/static/presentation.js" ]] || fail 'Altdatei presentation.js blieb liegen'; else cp "$repo/static/presentation.js" "$APP/static/presentation.js"; fi
+rm -f "$ETC/agent.json"
 tree "$APP" | diff - "$root/tree.a" || fail 'Update über Neuinstallation ändert die Dateiliste'
 [[ "$(python3 -I -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT x FROM keep").fetchone()[0])' "$DATA/db.sqlite")" == bleibt ]] || fail 'Daten gingen beim Update verloren'
 printf '0.0.1\n' > "$APP/VERSION"; printf 'lokale Aenderung\n' > "$APP/client/schullinux-agent"
@@ -170,6 +178,11 @@ snap=$(tree "$APP" | shasum -a 256)
 if run update.sh "$repo" SCHULLINUX_FORCE_FAIL_AFTER_COPY=1 >/dev/null 2>&1; then fail 'Fehlerhaftes Update wurde nicht abgebrochen'; fi
 [[ "$(tree "$APP" | shasum -a 256)" == "$snap" ]] || fail 'Rückbau nach Fehler stellt die Anwendung nicht wieder her'
 [[ "$(python3 -I -c 'import sqlite3,sys; print(sqlite3.connect(sys.argv[1]).execute("SELECT x FROM keep").fetchone()[0])' "$DATA/db.sqlite")" == bleibt ]] || fail 'Daten nach Rückbau verändert'
+
+# Release ohne static/presentation.js: die ausgelieferte Altdatei wird entfernt.
+stage_release "$root/s-alt"; rm -f "$root/s-alt/static/presentation.js"; printf 'alt\n' > "$APP/static/presentation.js"
+run update.sh "$root/s-alt" >/dev/null 2>&1 || fail 'Update ohne presentation.js fehlgeschlagen'
+[[ ! -e "$APP/static/presentation.js" ]] || fail 'Altdatei presentation.js blieb liegen'
 
 # --- 8. Unvollständige oder unsichere Releases ändern nichts am System ---
 nothing_created(){ [[ ! -e "$1/opt" && ! -e "$1/var" && ! -e "$1/etc" ]] || fail "Abgebrochene Installation hat Pfade angelegt ($2)"; }

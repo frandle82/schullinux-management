@@ -629,7 +629,7 @@ class ClosureRoutesTest(ClosureCase):
 class ExamStartClearingTest(ClosureCase):
     """C17-026: alte Abgaben vor der Prüfung wegsichern lassen."""
     def begin(self, wait=0, results=None):
-        patches = [patch.object(app.agent_server, 'config', lambda: {'engine': 'async'}), patch.object(app.agent_server, 'control_mode', lambda c: 'agent-first'),
+        patches = [patch.object(app.agent_server, 'config', lambda: {'engine': 'async'}), 
                    patch.object(app.agent_server, 'reachable', lambda c, cap: {7001} if cap == 'exam-start/1' else set()),
                    patch.object(app.agent_server, 'notify', lambda ids: None)]
         fake = (lambda c, jobs, w: {jobs[d]: results for d in jobs}) if results else REAL_AGENT_RESULTS

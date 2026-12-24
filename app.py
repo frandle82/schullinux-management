@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SchulLinux Management Center – sichere WSGI-Anwendung für Veyon 4.11.7."""
+"""SchulLinux Management Center – sichere WSGI-Anwendung; Geräte werden ausschließlich über den SchulLinux-Agenten gesteuert."""
 import fcntl, traceback, http.client, ipaddress, threading, tempfile, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, shutil, socket, sqlite3, ssl, subprocess, time, unicodedata, uuid, zipfile
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -8,9 +8,7 @@ from datetime import datetime, timezone
 from http import cookies
 from pathlib import Path
 from socketserver import ThreadingMixIn
-from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlsplit
-from urllib.request import Request, urlopen
 from wsgiref.simple_server import WSGIRequestHandler, WSGIServer, make_server
 from wsgiref.util import FileWrapper
 import agent_server, agent_update, exams_close, library, onboarding, storage, sysmon, transfers, uploads
@@ -19,11 +17,6 @@ VERSION="0.17.0"; DATA=Path(os.getenv("SCHULLINUX_DATA_DIR","/var/lib/schullinux
 logging.basicConfig(level=logging.INFO,format="%(asctime)s %(levelname)s %(message)s")
 LOG=logging.getLogger("schullinux")
 agent_server.SERVER_VERSION=VERSION
-FEATURES={"sperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",True,{}),"entsperren":("ccb535a2-1d24-4cc1-a709-8b47d2b2ac79",False,{}),"herunterfahren":("6f5a27a0-0e2f-496e-afcc-7aae62eede10",True,{}),"neustarten":("4f7d98f0-395a-4fff-b968-e49b8d0f748c",True,{}),"nachricht":("e75ae9c8-ac17-4d00-8f0d-019348346208",True,None),"programm":("da9ca56a-b2ad-4fff-8f8a-929b2927b442",True,None),"webseite":("8a11a75d-b3db-48b6-b9cb-f8422ddd5b0c",True,None),
-# Aus dem Veyon-4.11.7-Quellcode belegt (ScreenLockFeaturePlugin.cpp:28, UserSessionControlPlugin.cpp:23); Wirkung von Eingabesperre und Abmelden über die WebAPI ist noch im Pilot zu bestätigen.
-"eingaben_sperren":("e4a77879-e544-4fec-bc18-e534f33b934c",True,{}),"eingaben_entsperren":("e4a77879-e544-4fec-bc18-e534f33b934c",False,{}),"abmelden":("7311d43d-ab53-439e-a03a-8cb25f7ed526",True,{})}
-# Aus dem Veyon-4.11.7-Quellcode (plugins/demo/DemoFeaturePlugin.cpp) belegt; Argumentnamen sind camelCase.
-DEMO={"server":"e4b6e743-1f5b-491d-9364-e091086200f4","fullscreen":"7b6231bd-eb89-45d3-af32-f70663b2f878","window":"ae45c3db-dc2e-4204-ae8b-374cdab8c62c"}
 # ACCOUNT_LOCK: Passwortprüfung und Sitzung schreiben sowie Zurücksetzen/Löschen dürfen sich nicht überlappen.
 ACCOUNT_LOCK,MAINT_LOCK,EXAM_LOCK=threading.Lock(),threading.Lock(),threading.Lock()
 class Throttle:
@@ -153,8 +146,8 @@ class SharedPool:
  def __init__(self,workers,prefix):self.workers=workers;self.executor=ThreadPoolExecutor(max_workers=workers,thread_name_prefix=prefix)
  def __enter__(self):return self.executor
  def __exit__(self,*error):return False
-POOL_ACT,POOL_PROBE,POOL_FILES=SharedPool(16,"sl-aktion"),SharedPool(8,"sl-pruefung"),SharedPool(8,"sl-dateien")
-# Getrennt, damit Sperren und Nachrichten (POOL_ACT) nie hinter Statusabfragen oder Bildarchiven (POOL_PROBE) und diese nie hinter Übertragungen (POOL_FILES) warten.
+POOL_ACT,POOL_FILES=SharedPool(16,"sl-aktion"),SharedPool(8,"sl-dateien")
+# Getrennt, damit Geräteaktionen (POOL_ACT) nie hinter Übertragungen (POOL_FILES) warten.
 class NoSpace(OSError):
  """Zu wenig freier Speicherplatz (Antwort 507): lieber ablehnen als die Platte füllen."""
 Busy=transfers.Busy  # 429; die Plätze verwaltet transfers.py (Planer, Warteschlange, Sperrdatei .transfer.lock)
@@ -190,7 +183,7 @@ def library_in_use(item,version):
  with con() as c:return bool(c.execute("SELECT 1 FROM transfer_job_items i JOIN transfer_jobs j ON j.id=i.job_id WHERE i.source_kind='library' AND i.source_ref=? AND j.state IN ('queued','running','cancelling')",(f"{item}:{version}",)).fetchone())
 def lib_user(u):return {"id":u["id"],"username":u["username"],"role":u["role"]}
 def exam_supported(c):
- return agent_server.reachable(c,exams_close.CAPABILITY) if agent_server.config() and agent_server.control_mode(c)!="legacy" else set()
+ return agent_server.reachable(c,exams_close.CAPABILITY) if agent_server.config() else set()
 def exam_agent_jobs(username,batch,pairs):
  """Agentenaufträge 'abgabe-abschluss' {closure: Nonce}; die Nonce wird nie protokolliert (params stehen nur in agent_jobs)."""
  out={}
@@ -205,7 +198,6 @@ def exam_begin_devices(username,ids,wait=30):
  if not agent_server.config():return None
  jobs={}
  with con() as c:
-  if agent_server.control_mode(c)=="legacy":return None
   able=set(agent_server.reachable(c,"exam-start/1"));c.execute("BEGIN IMMEDIATE");agent_server.sweep(c);batch=uuid.uuid4().hex
   for did in ids:
    if did not in able:continue
@@ -324,172 +316,15 @@ def password_ok(pw,stored):
   return bool(checked) and hmac.compare_digest(checked,stored)
  except (ImportError,ValueError): return False
 def config():
- default={"api_url":"http://127.0.0.1:11080/api/v1","key_name":"users","key_file":"/etc/veyon/keys/private/users/key"}
- try:
-  loaded=json.loads(CFG.read_text())
-  # Alte 0.2.0-Konfigurationen enthielten Ziel-Schema/Port und würden Clients direkt ansprechen.
-  return loaded if "api_url" in loaded else default
- except (FileNotFoundError,PermissionError):
-  LOG.warning("Veyon-Konfiguration %s nicht lesbar; verwende sichere Standardverbindung",CFG)
-  return default
-class VeyonError(RuntimeError):
- def __init__(self,message,status=None): super().__init__(message); self.status=status
-class Veyon:
- linger=5  # Sekunden zwischen letztem Aufruf und Abbau; Lese-Verbindungen ohne Befehle setzen 0.
- def __init__(self,host): self.host=host; self.cfg=config(); self.uid=None
- def request(self,method,path,body=None,binary=False):
-  headers={"Accept":"application/json"}; data=None if body is None else json.dumps(body).encode()
-  if self.uid: headers["Connection-Uid"]=self.uid
-  if data: headers["Content-Type"]="application/json"
-  # Veyon 4.11.7: die zentrale WebAPI steuert das Ziel über authentication/<host>.
-  ctx=None; url=f"{self.cfg.get('api_url','http://127.0.0.1:11080/api/v1').rstrip('/')}/{path}"
-  try:
-   with urlopen(Request(url,data=data,headers=headers,method=method),timeout=30,context=ctx) as r:
-    raw=r.read(); return raw if binary else json.loads(raw or b"{}")
-  except HTTPError as e: raise VeyonError(f"Veyon HTTP {e.code}: {e.read(400).decode(errors='replace')}",e.code)
-  except URLError as e: raise VeyonError(f"Veyon nicht erreichbar: {e.reason}")
-  except (OSError,http.client.HTTPException) as e: raise VeyonError(f"Veyon-Verbindung abgebrochen: {e.__class__.__name__}")
- def login(self):
-  p=Path(self.cfg.get("key_file",f"/etc/veyon/keys/private/{self.cfg.get('key_name','default')}/key"))
-  if not p.is_file(): raise RuntimeError("Veyon-Schlüsseldatei fehlt")
-  credentials={"method":"0c69b301-81b4-42d6-8fae-128cdd113314","credentials":{"keyname":self.cfg.get("key_name","default"),"keydata":p.read_text()}}
-  for attempt in (1,2,3):
-   try: r=self.request("POST",f"authentication/{self.host}",credentials); break
-   except VeyonError as e:
-    # Verbindungsgrenze erreicht: noch kein Befehl gesendet, also gefahrlos wiederholbar.
-    if e.status!=429 or attempt==3: raise
-    time.sleep(attempt)
-  self.uid=r.get("connection-uid")
-  if not self.uid: raise RuntimeError("Veyon-Authentifizierung fehlgeschlagen")
-  time.sleep(2)
- def close(self):
-  if self.uid:
-   time.sleep(self.linger)
-   try: self.request("DELETE",f"authentication/{self.host}")
-   except RuntimeError: pass
- def feature(self,uid,active,args): return self.request("PUT",f"feature/{uid}",{"active":active,"arguments":args})
- def action(self,name,payload):
-  uid,active,args=FEATURES[name]
-  if name=="nachricht": args={"text":payload.get("text","")}
-  if name=="programm": args={"applications":[payload["application"]]}
-  if name=="webseite": args={"websiteUrls":[payload["url"]]}
-  return self.request("PUT",f"feature/{uid}",{"active":active,"arguments":args})
-def image_type(raw):
- return "png" if raw.startswith(b"\x89PNG\r\n\x1a\n") else "jpeg" if raw.startswith(b"\xff\xd8\xff") else None
-def connection_limits():
- """Aufteilung der WebAPI-Verbindungen (Veyon WebAPI/ConnectionLimit, Standard 32) in (Befehle, offene Lese-Verbindungen, einmalige Abrufe). Ein Sechzehntel bleibt frei, weil eine Verbindung bis zum Ende ihres Abbaus zählt."""
- try: total=int(config().get("webapi_connection_limit",32))
- except (TypeError,ValueError): total=32
- total=max(8,min(total,512)); commands=total*5//16; extra=max(1,total//16)
- return commands,total-commands-2*extra,extra
-class Limiter:
- def __init__(self): self.cond=threading.Condition(); self.used=0
- @contextmanager
- def slot(self,limit,timeout=300):
-  with self.cond:
-   if not self.cond.wait_for(lambda:self.used<limit,timeout): raise RuntimeError("Veyon-WebAPI ausgelastet, bitte erneut versuchen")
-   self.used+=1
-  try: yield
-  finally:
-   with self.cond: self.used-=1; self.cond.notify_all()
-COMMANDS,READS=Limiter(),Limiter()  # getrennt, damit Bildabrufe keine Befehle aufhalten
-def veyon(host,name=None,payload=None,screen=False):
- with COMMANDS.slot(connection_limits()[0]):
-  v=Veyon(host)
-  try:
-   v.login(); return v.request("GET","framebuffer",binary=True) if screen else v.action(name,payload)
-  finally: v.close()
-def veyon_features(host,calls):
- """Mehrere Feature-Aufrufe über eine Verbindung zu einem Gerät."""
- with COMMANDS.slot(connection_limits()[0]):
-  v=Veyon(host)
-  try:
-   v.login()
-   for uid,active,args in calls: v.feature(uid,active,args)
-  finally: v.close()
-def read_once(host,path,binary,linger,reuse=True):
- _,held,extra=connection_limits()
- with READS.slot(extra if reuse else held+extra,timeout=20):
-  v=Veyon(host); v.linger=linger
-  try:
-   v.login(); return v.request("GET",path,binary=binary)
-  finally: v.close()
-class SessionEntry:
- def __init__(self): self.lock=threading.Lock(); self.v=None; self.users=0; self.used=0.0; self.opened=0.0
-class SessionPool:
- """Offene Lese-Verbindungen je Gerät für Bilder, damit nicht jeder Abruf 2 s Anmeldung kostet. Befehle laufen weiter über eigene Verbindungen. IDLE liegt unter Veyons Leerlauf-Timeout (60 s)."""
- IDLE=45; MAX_AGE=1800; PROTECT=30
- def __init__(self): self.lock=threading.Lock(); self.entries={}
- def _checkout(self,host):
-  capacity=connection_limits()[1]; stale=[]; t=time.monotonic()
-  with self.lock:
-   for h,e in list(self.entries.items()):
-    if h!=host and not e.users and t-e.used>self.IDLE: stale.append(self.entries.pop(h))
-   entry=self.entries.get(host)
-   if entry is None:
-    if len(self.entries)>=capacity:
-     idle=[(e.used,h) for h,e in self.entries.items() if not e.users and t-e.used>self.PROTECT]
-     if not idle: return None,stale
-     stale.append(self.entries.pop(min(idle)[1]))
-    entry=self.entries[host]=SessionEntry()
-   entry.users+=1
-  return entry,stale
- def _checkin(self,host,entry):
-  with self.lock:
-   entry.users-=1
-   if not entry.users and entry.v is None and self.entries.get(host) is entry: del self.entries[host]
- def _disconnect(self,entry):
-  v,entry.v=entry.v,None
-  if v: v.close()
- def read(self,host,path,binary=False):
-  entry,stale=self._checkout(host)
-  for old in stale: self._disconnect(old)
-  if entry is None: return read_once(host,path,binary,0)
-  try:
-   with entry.lock:
-    t=time.monotonic()
-    if entry.v and (t-entry.used>self.IDLE or t-entry.opened>self.MAX_AGE): self._disconnect(entry)
-    reused=entry.v is not None
-    while True:
-     try:
-      if entry.v is None:
-       v=Veyon(host); v.linger=0; v.login(); entry.v=v; entry.opened=time.monotonic()
-      result=entry.v.request("GET",path,binary=binary); entry.used=time.monotonic(); return result
-     except RuntimeError as e:
-      status=getattr(e,"status",None)
-      # 503: Verbindung steht, Veyon hat noch kein Bild.
-      if status==503 and entry.v: entry.used=time.monotonic(); raise
-      self._disconnect(entry)
-      if status==401 and reused: reused=False; continue
-      raise
-  finally: self._checkin(host,entry)
- def drop(self,host):
-  with self.lock:
-   entry=self.entries.get(host)
-   if not entry or entry.users: return
-   del self.entries[host]
-  self._disconnect(entry)
- def clear(self):
-  with self.lock: entries,self.entries=list(self.entries.values()),{}
-  for entry in entries: self._disconnect(entry)
-SESSIONS=SessionPool()
-def veyon_read(host,path,binary=False):
- if config().get("session_reuse",True) is False: return read_once(host,path,binary,5,reuse=False)
- return SESSIONS.read(host,path,binary)
-def screen_image(host,preview=False):
- """Bild eines Geräts. Ohne preview_width in veyon.json bleibt es beim unveränderten Endpunkt ohne Query (auch für Vorschauen)."""
- path="framebuffer"
- try: width=int(config().get("preview_width",0)) if preview else 0
- except (TypeError,ValueError): width=0
- if 160<=width<=3840: path+=f"?format=jpeg&quality=70&width={width}"
- raw=veyon_read(host,path,binary=True); kind=image_type(raw)
- if not kind:
-  SESSIONS.drop(host); raise RuntimeError("Veyon lieferte kein unterstütztes Bildformat")
- return raw,kind
+ """veyon.json liefert nur noch wol_broadcast und wol_port; der Dateiname bleibt für bestehende Installationen."""
+ try:loaded=json.loads(CFG.read_text())
+ except FileNotFoundError:return {}
+ except (OSError,ValueError):
+  LOG.warning("Konfiguration %s nicht lesbar; verwende die Standardwerte",CFG);return {}
+ return loaded if isinstance(loaded,dict) else {}
 def agent_images(u,devices,width,fmt,timeout=25):
- """Bildschirmbilder über die Agenten (kein Veyon). Ergebnis: ({Geräte-ID: (Bytes,Format) oder Fehlertext}, Modus, Menge der Geräte mit Agent-Fähigkeit)."""
- with con() as c:
-  mode=agent_server.control_mode(c);able=agent_server.reachable(c,"screenshot") if agent_server.config() and mode!="legacy" else set()
+ """Bildschirmbilder über die Agenten. Ergebnis: {Geräte-ID: (Bytes,Format) oder Fehlertext}; Geräte ohne verbundenen Agenten fehlen."""
+ with con() as c:able=agent_server.reachable(c,"screenshot") if agent_server.config() else set()
  out={};jobs={}
  targets=[x for x in devices if x["id"] in able]
  if targets:
@@ -517,12 +352,12 @@ def agent_images(u,devices,width,fmt,timeout=25):
    for job in pending:c.execute("UPDATE agent_jobs SET status='cancelled',error_code='timeout',error='Zeitüberschreitung',finished_at=? WHERE id=? AND status='pending'",(int(time.time()),job))
   for job,did in pending.items():
    shot=agent_server.take_shot(job);out[did]=(shot[1],shot[2]) if shot else "Zeitüberschreitung: das Gerät hat kein Bild geliefert"
- return out,mode,able
+ return out
 def device_action(u,devices,act,d):
- """Aktion (z. B. sperren, nachricht) für mehrere Geräte aus Prüfungsabläufen: Agent-Auftrag; Veyon nur als Rückfall und nie in agent-only."""
- with con() as c:
-  mode=agent_server.control_mode(c);able=agent_server.reachable(c,agent_server.JOB_ACTIONS[JOB_MAP[act]][0]) if agent_server.config() and mode!="legacy" else set()
- items={};targets=[x for x in devices if x["id"] in able];others=[x for x in devices if x["id"] not in able]
+ """Aktion (z. B. sperren, nachricht) für mehrere Geräte aus Prüfungsabläufen als Agent-Auftrag."""
+ with con() as c:able=agent_server.reachable(c,agent_server.JOB_ACTIONS[JOB_MAP[act]][0]) if agent_server.config() else set()
+ items={x["id"]:rejected(x,"agent-unsupported","Der Agent dieses Geräts ist nicht verbunden oder unterstützt diese Aktion nicht") for x in devices if x["id"] not in able}
+ targets=[x for x in devices if x["id"] in able]
  if targets:
   params=job_params(act,d,u);batch=uuid.uuid4().hex
   with con() as c:
@@ -531,19 +366,7 @@ def device_action(u,devices,act,d):
     try:items[x["id"]]={"id":x["id"],"ok":None,"via":"agent","job":agent_server.create_job(c,u["username"],batch,x["id"],JOB_MAP[act],params),"status":"pending"}
     except agent_server.JobRefused as e:items[x["id"]]={"id":x["id"],"ok":False,"via":"agent","status":"rejected","code":e.code,"error":str(e)}
   agent_server.notify([x["id"] for x in targets])
- if mode=="agent-only":items.update({x["id"]:rejected(x,"agent-unsupported","Der Agent dieses Geräts ist nicht verbunden oder unterstützt diese Aktion nicht") for x in others})
- elif others:
-  items.update({r["id"]:{**r,"via":"veyon"} for r in run_parallel(others,lambda x:[(FEATURES[act][0],True,{"text":d["text"]} if act=="nachricht" else {})])})
  return [items[x["id"]] for x in devices]
-def run_parallel(devices,calls_for):
- results=[]
- with POOL_ACT as pool:
-  futures={pool.submit(veyon_features,x["host"],calls_for(x)):x for x in devices}
-  for future in as_completed(futures):
-   x=futures[future]
-   try:future.result();results.append({"id":x["id"],"ok":True})
-   except RuntimeError as e:results.append({"id":x["id"],"ok":False,"error":str(e)})
- return results
 def respond(start,status,value,headers=()):
  raw=json.dumps(value,ensure_ascii=False).encode(); start(status,[("Content-Type","application/json; charset=utf-8"),("Content-Length",str(len(raw))),("Cache-Control","no-store")]+list(headers)); return [raw]
 def session_cookie(token,max_age=None):
@@ -620,7 +443,7 @@ def mac_address(x):
  if not re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}",x):raise ValueError("Ungültige MAC-Adresse (Format 00:11:22:33:44:55)")
  return x
 def wake_on_lan(mac):
- """Magic Packet per UDP-Broadcast; die Veyon-WebAPI kann das ohne MAC-Adresse nicht."""
+ """Magic Packet per UDP-Broadcast an die hinterlegte MAC-Adresse."""
  cfg=config();packet=b"\xff"*6+bytes.fromhex(mac.replace(":",""))*16
  try:
   target=str(ipaddress.IPv4Address(str(cfg.get("wol_broadcast","255.255.255.255"))));port=int(cfg.get("wol_port",9))
@@ -1395,7 +1218,6 @@ def agents_pending(ids,lock):
  """Hat sich seit dem Dienststart noch ein Agent dieser Geräte nicht (mit den nötigen Fähigkeiten) zurückgemeldet?"""
  if not agent_server.config():return False
  with con() as c:
-  if agent_server.control_mode(c)=="legacy":return False
   agents=agent_server.list_agents(c)
  need={agent_server.JOB_ACTIONS[JOB_MAP[act]][0] for act in (("nachricht","sperren") if lock else ("nachricht",))}
  started=int(SERVICE_STARTED[0])
@@ -1498,30 +1320,9 @@ def job_params(act,d,u):
  if act=="programm":return {"app":d["app"]}
  if act=="webseite":return {"url":d["url"]}
  return {}
-def veyon_payload(act,d):
- return {**d,"application":d.get("app") or d.get("application") or ""} if act=="programm" else d
-def veyon_item(x,act,d):
- try:veyon(x["host"],act,veyon_payload(act,d));return {"id":x["id"],"ok":True,"via":"veyon"}
- except RuntimeError as e:return {"id":x["id"],"ok":False,"via":"veyon","error":str(e)}
 def rejected(x,code,message):return {"id":x["id"],"ok":False,"via":None,"status":"rejected","code":code,"error":message}
-def retry_via_veyon(u,d,act,ids):
- job_id=d.get("retry_of")
- if act not in FEATURES or not isinstance(job_id,str) or not re.fullmatch(r"[0-9a-f]{32}",job_id) or len(ids)!=1:raise ValueError("Wiederholung über Veyon: genau ein Gerät und ein Auftrag erforderlich")
- devices=selected_devices(ids)
- if not devices:raise ValueError("Gerät nicht gefunden oder deaktiviert")
- with con() as c:
-  agent_server.sweep_if_needed(c);row=c.execute("SELECT * FROM agent_jobs WHERE id=?",(job_id,)).fetchone()
-  if not row or (u["role"]!="administrator" and row["requested_by"]!=u["username"]) or row["device_id"]!=ids[0] or row["action"]!=JOB_MAP.get(act):raise ValueError("Auftrag nicht gefunden")
-  stored=agent_server.result_of(row)
-  if stored.get("veyon_retry") or not (row["status"] in ("expired","cancelled") or row["status"]=="failed" and stored.get("executed") is False):raise ValueError("Der Auftrag darf nicht über Veyon wiederholt werden (nur nach 'nichts ausgeführt', Ablauf oder Abbruch, und nur einmal)")
-  stored_params=json.loads(row["params"] or "{}")
-  blocked=guard_devices(c,act,d,devices,stored_params.get("url"))
-  if blocked:raise PermissionError(next(iter(blocked.values()))[1])
-  stored["veyon_retry"]=True
-  if not c.execute("UPDATE agent_jobs SET result=? WHERE id=? AND result=?",(json.dumps(stored),job_id,row["result"])).rowcount:raise ValueError("Der Auftrag wird bereits wiederholt")
- item={**veyon_item(devices[0],act,{**stored_params,"action":act}),"job":job_id};audit(u,act,ids,[item]);return "200 OK",{"batch":None,"results":[item]}
 def guard_devices(c,act,d,devices,url=None):
- """Prüfung laufender Prüfungen und Internetsperre, unabhängig von Betriebsart und Übertragungsweg."""
+ """Prüfung laufender Prüfungen und Internetsperre, vor jedem Auftrag."""
  rejects={};exam=set()
  if act in POWER_ACTIONS and d.get("force_exam") is not True:
   for r in c.execute("SELECT devices FROM exams WHERE status='running'"):exam|=set(json.loads(r["devices"]))
@@ -1535,40 +1336,31 @@ def app_catalog(admin):
  with con() as c:rows=[{"id":r["id"],"name":r["name"],"enabled":bool(r["enabled"])} for r in c.execute("SELECT * FROM app_catalog ORDER BY name,id")]
  return rows if admin else [x for x in rows if x["enabled"]]
 def run_action(u,d):
- """POST /api/action: (HTTP-Status, Antwort). Betriebsart und Rückfall: docs/AGENT_JOBS.md."""
+ """POST /api/action: (HTTP-Status, Antwort). Ausführung nur als Agent-Auftrag: docs/AGENT_JOBS.md."""
  act=d.get("action")
- if act not in FEATURES and act!="benutzerinfo":raise ValueError("Aktion oder Geräteauswahl ungültig")
+ if act not in JOB_MAP:raise ValueError("Aktion oder Geräteauswahl ungültig")
  ids=device_ids(d.get("device_ids"));admin=u["role"]=="administrator"
- with con() as c:mode=agent_server.control_mode(c)
- modern=mode!="legacy"
- if act=="benutzerinfo" and not modern:raise ValueError("Aktion in der Betriebsart legacy nicht verfügbar")
  if act in ("abmelden","herunterfahren","neustarten") and d.get("confirm") is not True:raise ValueError("Bestätigung erforderlich")
  if act in ("herunterfahren","neustarten") and not admin:raise PermissionError("Diese Aktion ist Administratoren vorbehalten")
  if act in POWER_ACTIONS and d.get("force_exam") is True and not admin:raise PermissionError("Prüfungen übergehen dürfen nur Administratoren")
  if act=="webseite":
   url=d.get("url","")
   if not isinstance(url,str) or not re.match(r"^https?://",url):raise ValueError("Nur HTTP(S)-URLs sind erlaubt")
-  host_name=clean_url(url)[1] if modern else None
+  host_name=clean_url(url)[1]
  app_id=d.get("app") if act=="programm" else None
  if act=="programm":
-  if app_id is not None:
-   if not isinstance(app_id,str) or not agent_server.APP_ID.fullmatch(app_id) or "application" in d:raise ValueError("Ungültige Programm-ID")
-   with con() as c:
-    if not c.execute("SELECT 1 FROM app_catalog WHERE id=? AND enabled=1",(app_id,)).fetchone():raise ValueError("Programm ist nicht im Katalog freigegeben")
-  elif modern:raise ValueError("Programm-ID erforderlich (Katalog)")
-  elif not isinstance(d.get("application",""),str) or not re.match(r"^[\w .:/\\-]{1,250}$",d.get("application","")):raise ValueError("Ungültiger Programmaufruf")
- if d.get("via")=="veyon":return retry_via_veyon(u,d,act,ids)
+  if app_id is None:raise ValueError("Programm-ID erforderlich (Katalog)")
+  if not isinstance(app_id,str) or not agent_server.APP_ID.fullmatch(app_id) or "application" in d:raise ValueError("Ungültige Programm-ID")
+  with con() as c:
+   if not c.execute("SELECT 1 FROM app_catalog WHERE id=? AND enabled=1",(app_id,)).fetchone():raise ValueError("Programm ist nicht im Katalog freigegeben")
  if d.get("via") is not None:raise ValueError("Ungültiger Übertragungsweg")
  with con() as c:
   devices=[dict(x) for x in c.execute("SELECT * FROM devices WHERE id IN (%s) AND enabled=1 ORDER BY id"%",".join("?"*len(ids)),ids)]
   able=set();rejects=guard_devices(c,act,d,devices,d.get("url") if act=="webseite" else None)
-  if modern:
-   capability=agent_server.JOB_ACTIONS[JOB_MAP[act]][0]
-   if agent_server.config() and not (act=="programm" and app_id is None):able=agent_server.reachable(c,capability)
-   for x in devices:
-    if x["id"] in rejects:pass
-    elif x["id"] not in able and (mode=="agent-only" or act=="benutzerinfo"):rejects[x["id"]]=("agent-unsupported","Der Agent dieses Geräts ist nicht verbunden oder unterstützt diese Aktion nicht")
- targets=[x for x in devices if x["id"] in able and x["id"] not in rejects];fallback=[x for x in devices if x["id"] not in able and x["id"] not in rejects]
+  if agent_server.config():able=agent_server.reachable(c,agent_server.JOB_ACTIONS[JOB_MAP[act]][0])
+  for x in devices:
+   if x["id"] not in rejects and x["id"] not in able:rejects[x["id"]]=("agent-unsupported","Der Agent dieses Geräts ist nicht verbunden oder unterstützt diese Aktion nicht")
+ targets=[x for x in devices if x["id"] not in rejects]
  items={x["id"]:rejected(x,*rejects[x["id"]]) for x in devices if x["id"] in rejects}
  batch=None
  if targets:
@@ -1582,8 +1374,6 @@ def run_action(u,d):
     except agent_server.JobRefused as e:items[x["id"]]={"id":x["id"],"ok":False,"via":"agent","status":"rejected","code":e.code,"error":str(e)}
   if not created:batch=None
   else:agent_server.notify([x["id"] for x in targets])
- if fallback:
-  with POOL_ACT as pool:items.update({r["id"]:r for r in pool.map(lambda x:veyon_item(x,act,d),fallback)})
  results=[items[x["id"]] for x in devices]
  audit(u,act,ids,results);return "200 OK",{"batch":batch,"results":results}
 def public_key_of(cfg_path):
@@ -1883,10 +1673,6 @@ def resolve_update_targets(c,d):
   if not ids:raise ValueError("Der Raum enthält keine aktiven Geräte")
   return ids
  return device_ids(d.get("device_ids"))
-def system_services():
- """Zusätzlich zu schullinux und nginx: der Veyon-Dienst nur dort, wo die Betriebsart ihn noch braucht."""
- with con() as c:mode=agent_server.control_mode(c)
- return () if mode=="agent-only" else ("veyon",)
 def system_extra():
  """0.17.0: Übertragungsplätze, Speicher und Zertifikate für die Systemübersicht."""
  with con() as c:
@@ -1927,7 +1713,7 @@ def api(env,start):
  if path=="/api/health":return respond(start,"200 OK",{"status":"ok","version":VERSION})
  if path=="/api/system" and method=="GET":
   protect_read(env,True)
-  return respond(start,"200 OK",{**sysmon.snapshot(con,agent_server,DATA,DB,VERSION,extra_services=system_services()),**system_extra()})
+  return respond(start,"200 OK",{**sysmon.snapshot(con,agent_server,DATA,DB,VERSION),**system_extra()})
  if path=="/api/login" and method=="POST":
   d=body(env); login_name=d.get("username","")
   if not isinstance(login_name,str) or not isinstance(d.get("password",""),str):raise ValueError("Anmeldedaten ungültig")
@@ -2005,10 +1791,6 @@ def api(env,start):
   u=protect_read(env);batch=(parse_qs(env.get("QUERY_STRING","")).get("batch") or [""])[0]
   if batch and not re.fullmatch(r"[0-9a-f]{32}",batch):raise ValueError("Ungültige Stapel-ID")
   with con() as c:return respond(start,"200 OK",agent_server.list_jobs(c,u["username"],u["role"]=="administrator",batch or None))
- if path=="/api/control-mode" and method=="GET":
-  protect_read(env)
-  with con() as c:mode=agent_server.control_mode(c)
-  return respond(start,"200 OK",{"mode":mode,"modes":list(agent_server.CONTROL_MODES),"agent_enabled":bool(agent_server.config())})
  if path=="/api/app-catalog" and method=="GET":
   u=protect_read(env);return respond(start,"200 OK",{"apps":app_catalog(u["role"]=="administrator")})
  if path=="/api/device-selection" and method=="GET":
@@ -2046,29 +1828,25 @@ def api(env,start):
   if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")
   archive=tempfile.TemporaryFile()
   errors=[]
-  images,mode_,able_=agent_images(user,devices,1280,"png")
+  images=agent_images(user,devices,1280,"png")
   def capture(d):
    found=images.get(d["id"])
    if isinstance(found,str):raise RuntimeError(found)
-   if found is None and mode_=="agent-only":raise RuntimeError("Der Agent dieses Geräts ist nicht verbunden")
-   raw,kind=found if found else screen_image(d["host"])
+   if found is None:raise RuntimeError("Der Agent dieses Geräts ist nicht verbunden")
+   raw,kind=found
    if len(raw)>20*1024*1024:raise RuntimeError("Ungültiges Bildschirmformat")
    # Serverzeit mit UTC-Versatz, im Dateinamen ohne Doppelpunkte.
    return raw,kind,datetime.now().astimezone()
   try:
    captured={}
    with zipfile.ZipFile(archive,"w",compression=zipfile.ZIP_STORED) as z:
-    with POOL_PROBE as pool:
-     for offset in range(0,len(devices),8):
-      futures={pool.submit(capture,d):d for d in devices[offset:offset+8]}
-      for future in as_completed(futures):
-       d=futures[future]
-       try:
-        raw,kind,at=future.result()
-        filename=f"{d['id']}-"+re.sub(r"[^a-zA-Z0-9_-]","_",d["name"])[:80]+f"-{at:%Y-%m-%dT%H-%M-%S%z}.{kind}"
-        z.writestr(filename,raw);captured[filename]=at.isoformat(timespec="seconds")
-       except Exception as e:
-        LOG.warning("Screenshot von %s fehlgeschlagen: %s",d["host"],e);errors.append({"id":d["id"],"name":d["name"],"error":str(e)[:200] if isinstance(e,RuntimeError) else "Bildschirm nicht verfügbar"})
+    for d in devices:
+     try:
+      raw,kind,at=capture(d)
+      filename=f"{d['id']}-"+re.sub(r"[^a-zA-Z0-9_-]","_",d["name"])[:80]+f"-{at:%Y-%m-%dT%H-%M-%S%z}.{kind}"
+      z.writestr(filename,raw);captured[filename]=at.isoformat(timespec="seconds")
+     except Exception as e:
+      LOG.warning("Screenshot von %s fehlgeschlagen: %s",d["host"],e);errors.append({"id":d["id"],"name":d["name"],"error":str(e)[:200] if isinstance(e,RuntimeError) else "Bildschirm nicht verfügbar"})
     z.writestr("Ergebnis.json",json.dumps({"captured":captured,"errors":errors},ensure_ascii=False))
    audit(user,"screenshots",ids,{"errors":errors})
    size=archive.tell();archive.seek(0)
@@ -2078,23 +1856,11 @@ def api(env,start):
    archive.close();raise
  if path=="/api/devices/status" and method=="GET":
   if not current(env):raise PermissionError("Anmeldung erforderlich")
-  # Online heißt: Der Agent hat sich gemeldet (0.13.0). Nur außerhalb von agent-only prüft der Server zusätzlich den Veyon-Port.
+  # Online heißt: Der Agent hat sich gemeldet (0.13.0).
   with con() as c:
-   devices=[dict(x) for x in c.execute("SELECT id,host FROM devices WHERE enabled=1")];mode=agent_server.control_mode(c)
+   devices=[dict(x) for x in c.execute("SELECT id FROM devices WHERE enabled=1")]
    agents={a["device_id"]:a for a in agent_server.list_agents(c)}
-  results={d["id"]:{"online":True,"via":"agent"} for d in devices if agents.get(d["id"],{}).get("state")=="verbunden"}
-  rest=[d for d in devices if d["id"] not in results]
-  if mode=="agent-only":
-   for d in rest:results[d["id"]]={"online":False,"via":None,"agent":agents[d["id"]]["state"] if d["id"] in agents else "nicht registriert"}
-   return respond(start,"200 OK",{"devices":results})
-  port=int(config().get("service_port",11100))
-  def check(d):
-   try:
-    with socket.create_connection((d["host"],port),timeout=1.5):return d["id"],{"online":True,"via":"veyon"}
-   except OSError as e:return d["id"],{"online":False,"via":None,"error":e.__class__.__name__}
-  with POOL_PROBE as pool:
-   for future in as_completed([pool.submit(check,d) for d in rest]):
-    key,value=future.result();results[key]=value
+  results={d["id"]:{"online":True,"via":"agent"} if agents.get(d["id"],{}).get("state")=="verbunden" else {"online":False,"via":None,"agent":agents[d["id"]]["state"] if d["id"] in agents else "nicht registriert"} for d in devices}
   return respond(start,"200 OK",{"devices":results})
  if path=="/api/files/upload" and method=="POST":
   user,stored,filename=save_upload(env)
@@ -2276,11 +2042,6 @@ def api(env,start):
   u=protect(env,True)
   with con() as c:values=retention_save(c,d,u["username"])
   audit(u,"aufbewahrung_fristen",[],values);return respond(start,"200 OK",values)
- if path=="/api/control-mode" and method=="PUT":
-  u=protect(env,True);mode=d.get("mode")
-  if mode not in agent_server.CONTROL_MODES:raise ValueError("Betriebsart ungültig")
-  with con() as c:agent_server.set_setting(c,"control_mode",mode,u["username"])
-  audit(u,"betriebsart",[],{"mode":mode});return respond(start,"200 OK",{"mode":mode,"modes":list(agent_server.CONTROL_MODES),"agent_enabled":bool(agent_server.config())})
  if path=="/api/app-catalog" and method=="PUT":
   u=protect(env,True);apps=d.get("apps")
   if not isinstance(apps,list) or not 0<len(apps)<=100:raise ValueError("Programmliste ungültig")
@@ -2395,31 +2156,6 @@ def api(env,start):
   if revoked is not None:agent_server.notify()
   if not n:return respond(start,"404 Not Found",{"error":"Eintrag nicht gefunden"})
   audit(u,f"verwaltung_{kind}_{method.lower()}",[rid],detail);return respond(start,"200 OK",{"ok":True})
- if path=="/api/presentation" and method=="POST":
-  u=protect(env);act=d.get("action");ids=device_ids(d.get("device_ids",[]));port=int(config().get("demo_server_port",11400))
-  with con() as c:
-   if agent_server.control_mode(c)=="agent-only":raise ValueError("Die Präsentation setzt Veyon voraus und ist in der Betriebsart agent-only noch nicht verfügbar (docs/VEYON_MIGRATION.md)")
-  if act not in ("start","stop"):raise ValueError("Aktion ungültig")
-  devices=selected_devices(ids)
-  if not devices:raise ValueError("Keine aktiven Geräte ausgewählt")
-  if act=="stop":
-   results=run_parallel(devices,lambda x:[(DEMO["server"],False,{}),(DEMO["fullscreen"],False,{}),(DEMO["window"],False,{})])
-   audit(u,"praesentation_beenden",ids,results);return respond(start,"200 OK",{"results":results})
-  mode=d.get("mode")
-  if mode not in ("fullscreen","window"):raise ValueError("Darstellung ungültig")
-  try:source=int(d.get("source_id"))
-  except (TypeError,ValueError):raise ValueError("Quellgerät ungültig")
-  source_device=next((x for x in devices if x["id"]==source),None)
-  if not source_device:raise ValueError("Das Quellgerät muss ausgewählt und aktiv sein")
-  targets=[x for x in devices if x["id"]!=source]
-  if not targets:raise ValueError("Mindestens ein Empfängergerät erforderlich")
-  first=run_parallel([source_device],lambda x:[(DEMO["server"],True,{"demoServerPort":port,"vncServerPortOffset":0})])
-  if not first[0]["ok"]:
-   audit(u,"praesentation_start",ids,first);return respond(start,"502 Bad Gateway",{"error":"Das Quellgerät konnte die Übertragung nicht starten: "+first[0]["error"],"results":first})
-  args={"demoServerHost":source_device["host"],"demoServerPort":port}
-  results=first+run_parallel(targets,lambda x:[(DEMO[mode],True,args)])
-  audit(u,"praesentation_start",ids,results);return respond(start,"200 OK",{"results":results})
-
  if path=="/api/exams" and method=="GET":
   u=protect_read(env)
   with con() as c:
@@ -2587,14 +2323,11 @@ def api(env,start):
   with con() as c:x=c.execute("SELECT * FROM devices WHERE id=? AND enabled=1",(m.group(1),)).fetchone()
   if not x:return respond(start,"404 Not Found",{"error":"Gerät nicht gefunden"})
   preview=(parse_qs(env.get("QUERY_STRING","")).get("size") or [""])[0]=="preview"
-  user=current(env);images,mode_,_=agent_images(user,[dict(x)],480 if preview else 1280,"jpeg" if preview else "png",timeout=12)
+  user=current(env);images=agent_images(user,[dict(x)],480 if preview else 1280,"jpeg" if preview else "png",timeout=12)
   found=images.get(x["id"])
   if isinstance(found,str):return respond(start,"502 Bad Gateway",{"error":found})
-  try:
-   if found:raw,fmt=found
-   elif mode_=="agent-only":return respond(start,"502 Bad Gateway",{"error":"Der Agent dieses Geräts ist nicht verbunden"})
-   else:raw,fmt=screen_image(x["host"],preview)
-  except RuntimeError as e:return respond(start,"502 Bad Gateway",{"error":str(e)})
+  if not found:return respond(start,"502 Bad Gateway",{"error":"Der Agent dieses Geräts ist nicht verbunden"})
+  raw,fmt=found
   start("200 OK",[("Content-Type","image/png" if fmt=="png" else "image/jpeg"),("Content-Length",str(len(raw))),("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),("Content-Security-Policy","sandbox")]);return [raw]
  return respond(start,"404 Not Found",{"error":"Nicht gefunden"})
 CLIENT_FILE=re.compile(r"schullinux-client_[0-9]+\.[0-9]+\.[0-9]+_all\.deb(\.sig|\.sha256)?")

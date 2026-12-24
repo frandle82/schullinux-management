@@ -15,6 +15,7 @@ DATA_DIR=${SCHULLINUX_DATA_DIR:-/var/lib/schullinux}
 UNIT_FILE=${SCHULLINUX_UNIT_FILE:-/etc/systemd/system/schullinux.service}
 BACKUP_BASE=${SCHULLINUX_BACKUP_BASE:-/var/backups}
 UPDATER_BIN=${SCHULLINUX_UPDATER_BIN:-/usr/local/sbin/schullinux-update}
+ETC_DIR=${SCHULLINUX_ETC_DIR:-/etc/schullinux}
 [[ "$APP_DIR" == /opt/schullinux || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Ungültiges Anwendungsverzeichnis'; exit 1; }
 [[ "$DATA_DIR" == /var/lib/schullinux || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Ungültiges Datenverzeichnis'; exit 1; }
 [[ "$UPDATER_BIN" == /usr/local/sbin/schullinux-update || ${SCHULLINUX_TEST_MODE:-0} == 1 ]] || { echo 'Ungültiger Updater-Pfad'; exit 1; }
@@ -90,6 +91,8 @@ trap restore ERR
 # Welche Dateien installiert werden, steht in scripts/lib-files.sh (Client-Installer wie schullinux-unlock, Einheiten, Vertrauensschlüssel, Server-Skripte, Pakete).
 sl_install_release . "$APP_DIR"
 sl_install_system . "$UNIT_FILE" "$UPDATER_BIN"
+# Altdatei entfernen, die frühere Versionen ausgeliefert haben und dieses Release nicht mehr enthält (bei Fehlern stellt restore sie wieder her).
+[[ -e static/presentation.js ]] || rm -f -- "$APP_DIR/static/presentation.js"
 [[ ${SCHULLINUX_FORCE_FAIL_AFTER_COPY:-0} != 1 ]] || false # Testhaken; "|| false" löst auch in Bash 3.2 (macOS) den ERR-Trap aus
 # Upload in Stücken und Bibliothek (0.17.0): uploads/.sessions und library (0700, Dienstbenutzer); eine Verknüpfung im Datenverzeichnis bricht das Update ab (Rückbau).
 if [[ ${SCHULLINUX_TEST_MODE:-0} == 1 ]]; then sl_prepare_data_dirs "$DATA_DIR"
@@ -127,3 +130,6 @@ while IFS= read -r old; do
  if rm -rf -- "$old"; then echo "Alte Sicherung entfernt: $old"; else echo "Hinweis: Alte Sicherung konnte nicht entfernt werden: $old" >&2; fi
 done < <(list_backups)
 echo "Update ${old_version:-unbekannt} → $new_version erfolgreich. Sicherung: $backup"
+if [[ ! -f "$ETC_DIR/agent.json" ]]; then
+ echo "WARNUNG: $ETC_DIR/agent.json fehlt. Ohne diese Datei ist KEINE Gerätesteuerung möglich (Status, Bildschirm, Sperren, Nachrichten, Prüfungen). Einrichten nach deployment/README.md, Abschnitt \"SchulLinux-Agent\", danach: systemctl restart schullinux" >&2
+fi

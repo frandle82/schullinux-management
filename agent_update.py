@@ -332,8 +332,6 @@ def blocked_reason(c, device_id, agent, capabilities, run, server_version, now=N
         return "Fernsteuerung läuft"
     if c.execute("SELECT 1 FROM agent_jobs WHERE device_id=? AND status IN ('pending','delivered','running') AND action IN ('logout','reboot','shutdown')", (device_id,)).fetchone():
         return "Abmelden, Neustart oder Herunterfahren ist offen"
-    if c.execute("SELECT 1 FROM presentations WHERE ended_at IS NULL AND (source_device_id=? OR EXISTS (SELECT 1 FROM json_each(targets) WHERE value=?))", (device_id, device_id)).fetchone():
-        return "Präsentation läuft"
     return ""
 
 

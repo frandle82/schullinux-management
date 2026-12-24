@@ -38,13 +38,8 @@ sudo /opt/schullinux/manage.py create-admin ADMINNAME
 
 Für die bestehende Infrastruktur ist die Oberfläche über `https://10.1.1.26:8443/` erreichbar. Das Update ändert weder Nginx noch TLS; es behält `/etc/schullinux/tls.crt` und `/etc/schullinux/tls.key` unverändert bei.
 
-Die Veyon-4.11.7-Anbindung verwendet verbindlich die zentrale lokale WebAPI `http://127.0.0.1:11080/api/v1`. Die Zielmaschine (beispielsweise `10.1.1.195`) wird über `authentication/{host}` ausgewählt. Als Schlüssel werden `users` und `/etc/veyon/keys/private/users/key` verwendet; der Schlüssel selbst wird weder in SQLite noch im Browser gespeichert.
+Geräte werden ausschließlich über den SchulLinux-Agenten gesteuert (Bildschirmabruf, Sperren, Nachrichten, Programme und Webseiten, Abmelden, Neustart, Herunterfahren, Prüfungen). Dafür muss `/etc/schullinux/agent.json` eingerichtet und auf jedem Schülergerät der Agent registriert sein; Anleitung: [deployment/README.md](deployment/README.md), „SchulLinux-Agent“. Veyon wird nicht mehr verwendet; eine vorhandene Veyon-Installation wird nicht verändert. Eine Bildschirmpräsentation gibt es nicht.
 
-Die verwendeten API-Aufrufe entsprechen der Veyon-WebAPI: `POST/DELETE /api/v1/authentication/{host}`, `GET /api/v1/framebuffer` und `PUT /api/v1/feature/{UUID}` mit `active` und `arguments`. Die UUIDs für Sperren, Energie, Textnachricht, Programm und Website sind im Veyon-Quellcode/der offiziellen WebAPI-Referenz geprüft.
-
-Die Einzelansicht ist eine reine Ansicht. Maus und Tastatur eines Schülergeräts lassen sich über die Veyon-WebAPI nicht bedienen; dafür den Veyon Master verwenden.
-
-Optionale Einträge in `/etc/schullinux/veyon.json` (noch nicht veröffentlicht, siehe CHANGELOG.md): `webapi_connection_limit`, `session_reuse`, `preview_width`. Erklärung in [deployment/README.md](deployment/README.md), „Viele Geräte“.
 
 ## Update und Rollback
 
@@ -113,4 +108,4 @@ Schülerordner werden nicht gelöscht.
 
 ## Erforderliche Praxistests
 
-Vor dem Einsatz müssen ein echtes Veyon-4.11.7-Schülergerät und die Schul-PKI geprüft werden: Schlüsselauthentifizierung, TLS-Zertifikatskette, Bildschirmbild, Sperren/Entsperren, Nachricht, Start von erlaubtem Programm/HTTPS-URL sowie Neustart/Herunterfahren. Ablauf: [docs/PRAXISABNAHME.md](docs/PRAXISABNAHME.md). Die Dateiverwaltung muss zusätzlich mit mehreren Geräten, großen Dateien und einem automatischen Schülerprofil-Reset abgenommen werden. Diese Funktionen lassen sich ohne reale Endgeräte nicht aussagekräftig automatisiert bestätigen.
+Vor dem Einsatz müssen ein echtes Schülergerät mit Agent und die Schul-PKI geprüft werden: Registrierung, TLS-Zertifikatskette, Bildschirmbild, Sperren/Entsperren, Nachricht, Start von erlaubtem Programm/HTTPS-URL sowie Neustart/Herunterfahren. Ablauf: [docs/PRAXISABNAHME.md](docs/PRAXISABNAHME.md). Die Dateiverwaltung muss zusätzlich mit mehreren Geräten, großen Dateien und einem automatischen Schülerprofil-Reset abgenommen werden. Diese Funktionen lassen sich ohne reale Endgeräte nicht aussagekräftig automatisiert bestätigen.

@@ -18,7 +18,6 @@ class Base(unittest.TestCase):
   with app.con() as c:
    for k in app.RETENTION_KEYS:c.execute("DELETE FROM settings WHERE key=?",('retention_'+k,))
    c.execute("DELETE FROM archive_meta");c.execute("DELETE FROM transfers WHERE kind='collect'");c.execute("DELETE FROM exams");c.execute("DELETE FROM settings WHERE key LIKE 'retention_last%'")
-  app.SESSIONS.clear()
  def finish(self,accepted):
   """Die Übertragung läuft jetzt in der Warteschlange (202): warten, bis sie fertig ist, und das Ergebnis wie früher zusammenstellen."""
   import transfers

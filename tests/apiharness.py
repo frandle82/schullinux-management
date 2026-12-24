@@ -22,7 +22,6 @@ class ApiCase(unittest.TestCase):
         self.addCleanup(patcher.stop)
         (app.DATA / 'uploads').mkdir()
         (app.DATA / 'collections').mkdir()
-        app.SESSIONS.clear()
 
     def call(self, path, method='GET', data=None, headers=None, raw=None, env_extra=None):
         headers = headers or {}

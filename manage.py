@@ -19,8 +19,6 @@ def compatibility_check():
 p=argparse.ArgumentParser(); s=p.add_subparsers(dest="cmd",required=True)
 a=s.add_parser("create-admin"); a.add_argument("username")
 s.add_parser("migrate"); s.add_parser("check-compatibility")
-m=s.add_parser("set-control-mode",help="Betriebsart der Geräteansteuerung setzen"); m.add_argument("mode",choices=agent_server.CONTROL_MODES)
-m.add_argument("--only-if-unset",action="store_true",help="nur setzen, wenn noch keine Betriebsart gespeichert ist (Neuinstallation)")
 s.add_parser("retention-show",help="Aufbewahrungsfristen anzeigen")
 r=s.add_parser("retention-set",help="Aufbewahrungsfristen (Tage) setzen"); r.add_argument("--uploads",type=int,dest="uploads_days"); r.add_argument("--collections",type=int,dest="collections_days"); r.add_argument("--exams",type=int,dest="exams_days")
 r=s.add_parser("retention-run",help="Abgelaufene Uploads/Abgaben jetzt löschen"); r.add_argument("--dry-run",action="store_true",help="nur anzeigen, nichts löschen")
@@ -28,11 +26,6 @@ serve=s.add_parser("serve"); serve.add_argument("--bind",default="127.0.0.1"); s
 args=p.parse_args()
 if args.cmd=="check-compatibility": compatibility_check(); print("Kompatibilität OK")
 elif args.cmd=="migrate": init_db(recover=False); print("Migration 0.2.1 OK")
-elif args.cmd=="set-control-mode":
- init_db(recover=False)
- with con() as c:
-  if args.only_if_unset and agent_server.get_setting(c,"control_mode",None) is not None: print("Betriebsart bleibt unverändert")
-  else: agent_server.set_setting(c,"control_mode",args.mode,"manage.py"); print("Betriebsart:",args.mode)
 elif args.cmd=="retention-show":
  init_db(recover=False)
  with con() as c: print(json.dumps(retention_status(c),indent=1,ensure_ascii=False))
