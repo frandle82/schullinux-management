@@ -1,7 +1,7 @@
 "use strict";
 // Bewegte Vorschauen über den Agenten: höchstens STREAM_MAX gleichzeitig und nur für sichtbare Karten.
 // Der Zustand hängt an der Gerätenummer; neu aufgebaute Karten übernehmen das laufende <video>.
-// Alles ohne laufenden Strom bleibt beim Standbild über Veyon (preview.js).
+// Alles ohne laufenden Strom bleibt beim Standbild (preview.js).
 const STREAM_MAX = 4, STREAM_SHOW_DELAY = 500, STREAM_HIDE_DELAY = 1000;
 const STREAM_FIRST_FRAME = 12000, STREAM_FROZEN = 10000;
 const STREAM_COOLDOWN = 60000, STREAM_COOLDOWN_MAX = 600000;

@@ -84,44 +84,22 @@ async function loadUsers() {
   try { users = (await api("/api/users")).users; usersState = "idle"; } catch (e) { usersState = "error:" + e.message; }
   renderAdmin("users");
 }
-// ---------- Steuerung: Betriebsart und Programmkatalog (nur Administratoren; PUT prüft die Rolle zusätzlich) ----------
-const MODES = [
-  ["agent-first", "Agent zuerst (Standard)", "Aufträge gehen an den Agenten auf dem Gerät. Ist kein Agent verbunden oder fehlt ihm die Fähigkeit, nutzt das Dashboard vor dem Anlegen des Auftrags Veyon."],
-  ["agent-only", "Nur Agent", "Es werden nur Geräte mit verbundenem Agenten gesteuert. Ohne Agent meldet das Dashboard „Agent nicht verfügbar“, Veyon wird nicht benutzt."],
-  ["legacy", "Nur Veyon (wie vor 0.12)", "Alle Aktionen laufen über Veyon, es werden keine Agent-Aufträge angelegt."]
-];
+// ---------- Steuerung: Programmkatalog (nur Administratoren; PUT prüft die Rolle zusätzlich) ----------
 let controlState = "idle", catalogDraft = [];
 async function loadControlSettings() {
   controlState = "loading"; renderControlSettings();
   try {
-    const [, catalog] = await Promise.all([loadControlMode(), loadAppCatalog()]);
+    const catalog = await loadAppCatalog();
     catalogDraft = catalog.map(a => ({ id: a.id, name: a.name, enabled: !!a.enabled })); controlState = "ready";
   } catch (e) { controlState = "error:" + e.message; }
   renderControlSettings();
 }
-function resetControlSettings() { controlState = "idle"; catalogDraft = []; $("#mode-box").replaceChildren(); $("#catalog-box").replaceChildren(); }
+function resetControlSettings() { controlState = "idle"; catalogDraft = []; $("#catalog-box").replaceChildren(); }
 function renderControlSettings() {
-  const modeBox = $("#mode-box"), catalogBox = $("#catalog-box");
-  if (controlState === "loading") { stateLine(modeBox, "loading", "Betriebsart wird geladen …"); return stateLine(catalogBox, "loading", "Programmkatalog wird geladen …"); }
-  if (controlState.startsWith("error:")) { stateLine(modeBox, "error", controlState.slice(6)); return stateLine(catalogBox, "error", controlState.slice(6)); }
-  if (controlState !== "ready") return;
-  const radios = MODES.map(([value, label, help], i) => el("label", { className: "choice" },
-    el("input", { type: "radio", name: "control-mode", value, checked: value === controlMode, "aria-describedby": "mode-help-" + i }),
-    el("span", {}, el("strong", {}, label), el("span", { id: "mode-help-" + i, className: "choice-help" }, help))));
-  const result = el("output", { id: "mode-result", role: "status", className: "save-result" });
-  const form = el("form", { id: "mode-form" }, el("fieldset", { className: "choices" }, el("legend", {}, "Betriebsart wählen"), ...radios),
-    controlAgent === false ? el("p", { className: "hint" }, "Der Agentendienst ist auf diesem Server nicht eingerichtet; Aktionen laufen deshalb über Veyon.") : "",
-    el("div", { className: "form-row" }, el("button", { id: "mode-save" }, "Betriebsart speichern"), result));
-  form.addEventListener("submit", async e => {
-    e.preventDefault();
-    const choice = form.querySelector("input:checked"), save = $("#mode-save"); if (!choice) return;
-    save.disabled = true; result.textContent = ""; result.className = "save-result";
-    try { const r = await api("/api/control-mode", { method: "PUT", body: JSON.stringify({ mode: choice.value }) }); controlMode = r.mode; controlAgent = r.agent_enabled; result.textContent = "Gespeichert: " + MODES.find(m => m[0] === r.mode)[1] + "."; message("Betriebsart gespeichert"); }
-    catch (err) { result.textContent = "Nicht gespeichert: " + err.message; result.className = "save-result error"; }
-    finally { save.disabled = false; }
-  });
-  modeBox.replaceChildren(form);
-  renderCatalog(catalogBox);
+  const box = $("#catalog-box");
+  if (controlState === "loading") return stateLine(box, "loading", "Programmkatalog wird geladen …");
+  if (controlState.startsWith("error:")) return stateLine(box, "error", controlState.slice(6));
+  if (controlState === "ready") renderCatalog(box);
 }
 function renderCatalog(box) {
   if (!catalogDraft.length) return stateLine(box, "empty", "Der Server meldet keine Programme.");

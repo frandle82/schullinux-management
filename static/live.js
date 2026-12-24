@@ -1,5 +1,5 @@
 "use strict";
-// Live-Einzelansicht über den Agenten (WebRTC). Fällt auf das Standbild über Veyon zurück.
+// Live-Einzelansicht über den Agenten (WebRTC). Fällt auf das Standbild des Agenten zurück.
 let liveVideo = null, liveRetry = null;
 const LIVE_TRIES = 3;         // Versuche hintereinander ohne Bild, dann Standbild
 const LIVE_OFFLINE_TRIES = 8; // Angebote, die den Server nicht erreichen (kurzer WLAN-Ausfall)
@@ -86,7 +86,7 @@ async function startLive(d, attempt = 1, offline = 0) {
   const giveUp = reason => {
     stopLive();
     showLiveVideo(false);
-    liveStills(reason + " Es wird das Standbild über Veyon angezeigt.");
+    liveStills(reason + " Es wird das Standbild angezeigt.");
   };
   const fail = reason => {
     if (liveVideo !== live) return;

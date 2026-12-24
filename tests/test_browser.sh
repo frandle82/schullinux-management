@@ -15,23 +15,18 @@ if ! CHROMIUM_BIN=$(find_browser); then
 fi
 export CHROMIUM_BIN
 command -v node >/dev/null || { echo "FEHLER: Browsertest NICHT bestanden – node fehlt." >&2; exit 2; }
-root=$(mktemp -d); server=""; stub=""
+root=$(mktemp -d); server=""
 # Bei Fehlern bleiben nur Diagnosedaten (ohne Zugangsdaten) in SLMC_DIAG_DIR zurück; Prozesse und Profil werden immer entfernt.
-cleanup(){ [[ -n "$server" ]] && kill "$server" 2>/dev/null || true; [[ -n "$stub" ]] && kill "$stub" 2>/dev/null || true; if [[ -n "${SLMC_DIAG_DIR:-}" && -f "$root/server.log" ]]; then mkdir -p "$SLMC_DIAG_DIR"; tail -n 50 "$root/server.log" >"$SLMC_DIAG_DIR/server-tail.log" 2>/dev/null || true; fi; rm -rf "$root"; }; trap cleanup EXIT
+cleanup(){ [[ -n "$server" ]] && kill "$server" 2>/dev/null || true; if [[ -n "${SLMC_DIAG_DIR:-}" && -f "$root/server.log" ]]; then mkdir -p "$SLMC_DIAG_DIR"; tail -n 50 "$root/server.log" >"$SLMC_DIAG_DIR/server-tail.log" 2>/dev/null || true; fi; rm -rf "$root"; }; trap cleanup EXIT
 SLMC_TEST_PORT=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])'); export SLMC_TEST_PORT
-# Lokale Attrappe statt echtem Client: "Alle auswählen" überspringt Offline-Geräte, die Statusprobe muss also immer gelingen.
-python3 -c 'import socket,sys,pathlib; s=socket.create_server(("127.0.0.1",0)); pathlib.Path(sys.argv[1]).write_text(str(s.getsockname()[1]))
-while True: s.accept()[0].close()' "$root/port" & stub=$!
-for i in {1..50}; do [[ -s "$root/port" ]] && break; sleep .1; done; [[ -s "$root/port" ]]
-port=$(<"$root/port")
-printf '{"api_url":"http://127.0.0.1:%s/api/v1","service_port":%s,"key_name":"users","key_file":"%s/kein-schluessel"}\n' "$port" "$port" "$root" >"$root/veyon.json"
-export SCHULLINUX_CONFIG="$root/veyon.json"
 # Geräteeinrichtung (0.14): Agentendienst mit eigener Konfiguration und ein selbst signiertes Web-Zertifikat, nur im Prüfordner.
 agent_port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1])')
 printf '{"enabled":true,"server_names":["10.1.1.26"],"bind":"127.0.0.1","port":%s}\n' "$agent_port" >"$root/agent.json"
 openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 -nodes -keyout "$root/tls.key" -out "$root/tls.crt" -days 30 -subj /CN=10.1.1.26 -addext subjectAltName=IP:10.1.1.26 >/dev/null 2>&1
 export SCHULLINUX_AGENT_CONFIG="$root/agent.json" SCHULLINUX_TLS_CERT="$root/tls.crt"
 SCHULLINUX_DATA_DIR="$root" SCHULLINUX_DB="$root/db.sqlite" SCHULLINUX_INITIAL_PASSWORD='SicheresTestpasswort!' python3 -c 'import app; app.init_db(); c=app.con(); c.execute("INSERT INTO rooms(name,created_at) VALUES(?,?)",("Raum 1",app.now())); c.execute("INSERT INTO devices(name,host,room_id,created_at) VALUES(?,?,1,?)",("Testgerät","127.0.0.1",app.now()))
+# Online heißt: Der Agent hat sich gemeldet. Der Zeitstempel liegt voraus, damit das Gerät über den ganzen Lauf verbunden bleibt.
+import time; c.execute("INSERT INTO agents(device_id,certificate_fingerprint,enrolled_at,last_seen_at,version,report) VALUES(1,?,?,?,?,?)",("cd"*32,int(time.time()),int(time.time())+86400,"0.13.2","{}"))
 # Ein bereits eingerichtetes Gerät mit gemeldeten Prüfungen (Schritt 5 und Diagnose), ohne echten Client.
 d=c.execute("INSERT INTO devices(name,host,room_id,created_at) VALUES(?,?,1,?)",("Terra-Alt","10.1.1.77",app.now())).lastrowid
 import time; t=int(time.time())

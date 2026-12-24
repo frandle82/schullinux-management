@@ -7,7 +7,7 @@ const auStates = { current: "Aktuell", available: "Update verfügbar", scheduled
 const auRun = { pilot: "Pilotgerät läuft", pilot_ok: "Pilot erfolgreich, wartet auf Freigabe", running: "Läuft", stopped: "Angehalten", done: "Abgeschlossen", cancelled: "Abgebrochen" };
 const auBusy = new Set(["downloading", "verifying", "backing_up", "installing", "restarting", "checking", "rollback"]);
 const auTime = t => t ? new Date(t * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }) : "–";
-const auReasons = { exam: "Prüfung läuft", control: "Fernsteuerung läuft", live: "Präsentation oder Live-Ansicht läuft", transfer: "Dateiübertragung läuft", job: "Anderer Auftrag läuft", space: "Zu wenig Speicherplatz" };
+const auReasons = { exam: "Prüfung läuft", control: "Fernsteuerung läuft", live: "Live-Ansicht läuft", transfer: "Dateiübertragung läuft", job: "Anderer Auftrag läuft", space: "Zu wenig Speicherplatz" };
 function auBlocked(b) { return b ? "Zurückgestellt: " + (auReasons[b] || text(b)) : ""; }
 
 function auRows() {

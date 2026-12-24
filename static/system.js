@@ -5,7 +5,7 @@ const SYS_REFRESH_MS = 5000, SYS_MAX_DELAY_MS = 30000, SYS_TIMEOUT_MS = 8000, SY
 // Grenzwerte für die Gesamtbewertung: Prozent bzw. Sekunden.
 const SYS_LIMITS = { speicherplatz: 90, arbeitsspeicher: 90, cpu: 90, auftragAlterS: 120 };
 const SYS_DASH = "–", SYS_NBSP = "\u00a0";
-const SYS_SERVICES = { schullinux: "SchulLinux-Dienst", nginx: "Webserver (Nginx)", veyon: "Veyon-Dienst" };
+const SYS_SERVICES = { schullinux: "SchulLinux-Dienst", nginx: "Webserver (Nginx)" };
 // Zustand → [Klasse, Zeichen, Text]. Das Zeichen und der Text tragen den Zustand, die Farbe unterstützt nur.
 const SYS_UNIT_STATES = {
   active: ["ok", "✓", "aktiv"], inactive: ["bad", "✕", "inaktiv"], failed: ["bad", "✕", "fehlgeschlagen"],
