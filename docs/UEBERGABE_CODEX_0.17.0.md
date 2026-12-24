@@ -86,7 +86,7 @@ Bundle, Binärpatch (`git diff --binary e5267ff HEAD`) und `SHA256SUMS` liegen m
 | C17-054 | P1 | Prüfungsende und nicht gesperrte Geräte: behoben, praktisch offen |
 | C17-037 | P2 | behoben in der Reproduktion, auf ext4/Zielhardware offen |
 | C17-061 | P3, Betrieb | Eingesammelte Abgaben (3,0 GB) gehen in jede Update-Sicherung ein; Testserver-Platte auf 30 GB vergrößert, 8,3 GB frei |
-| ohne ID | niedrig | `ResourceWarning`: Prüfungs- und Aufbewahrungstests schließen `.transfer.lock` nicht; `transfers.wait_idle` kann vor dem letzten `pump()` zurückkehren |
+| ohne ID | niedrig | `ResourceWarning`: Prüfungs- und Aufbewahrungstests schließen `.transfer.lock` nicht; `transfers.wait_idle` kann vor dem letzten `pump()` zurückkehren; laut Codex außerdem ungeschlossene Downloaddateien, SQLite-Verbindungen, Sockets und Async-Transporte in mehreren Testmodulen |
 | C17-059 (Sicherheit S4) | P3 | Wartezeit auf die Schreibsperre im Grenzfall 30 s statt 15 s |
 | C17-060 | P3 | `GET /api/exams` nimmt die Schreibsperre, solange Prüfungsaufträge offen oder `unknown` sind |
 | C17-016 | P3 | Menü bei 390 px neu, am Gerät offen |
@@ -106,4 +106,8 @@ Die früheren Prüfungen haben `e161ed2` (Identität, S1–S3 auf Code- und Test
 3. Prüfen, ob die Dokumente dem Beobachteten entsprechen.
 4. Vollsuite ausführen; Befunde mit Einstufung melden; nichts als bestanden werten, was nicht am echten Gerät beobachtet wurde.
 
-**Grenzen:** kein Push, Tag, Release oder Produktivinstallation ohne Freigabe von Andreas. `~/.schullinux-signing/` nicht lesen, kopieren oder verwenden. Keine Passwörter, Schlüssel oder personenbezogenen Daten in Repository oder Protokolle. Änderungen an A erzeugen einen neuen Kandidaten.
+**Grenzen:** kein Push, Tag, Release oder Produktivinstallation ohne Freigabe von Andreas. `~/.schullinux-signing/` nicht lesen, kopieren oder verwenden. Keine Passwörter, Schlüssel oder personenbezogenen Daten in Repository oder Protokolle. Änderungen an B außerhalb von `docs/` erzeugen einen neuen Kandidaten.
+
+## 8. Ergebnis der Prüfung des signierten Stands (Codex, Kopf `87bdd22`, 24.12.2026)
+
+Identität, Prüfsummen, Schlüssel, Widerruf, Paketinhalte und Private-Key-Suche bestätigt; Vollsuite Exit 0 (1353 Tests, 236 übersprungen). Keine neuen P1/P2. Gemeldet: veraltete Sätze in CHANGELOG, HANDOVER, ROADMAP und hier (P3/niedrig, danach korrigiert, nicht erneut geprüft) sowie weitere `ResourceWarning`s (unten). Nicht geprüft: Testserver, Geräte, Zielhardware, Bundle und externe Protokolle. **Gesamturteil: BLOCKIERT.**
