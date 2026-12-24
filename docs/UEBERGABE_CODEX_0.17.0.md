@@ -82,7 +82,7 @@ Bundle, Binärpatch (`git diff --binary e5267ff HEAD`) und `SHA256SUMS` liegen m
 
 | ID | Einstufung | Stand |
 | --- | --- | --- |
-| C17-045 | P1, nur Release | signiert, Wechsel auf der Teststellung beobachtet; offen: Vertrauensordner der Geräte nach 0.9.17, Reserve |
+| C17-045 | P1, nur Release | signiert, Wechsel auf der Teststellung beobachtet; Vertrauensordner der Geräte nach 0.9.17 laut Andreas nur noch mit Release und Reserve (nach der Prüfung durch Codex festgestellt); offen: Reserve |
 | C17-054 | P1 | Prüfungsende und nicht gesperrte Geräte: behoben, praktisch offen |
 | C17-037 | P2 | behoben in der Reproduktion, auf ext4/Zielhardware offen |
 | C17-061 | P3, Betrieb | Eingesammelte Abgaben (3,0 GB) gehen in jede Update-Sicherung ein; Testserver-Platte auf 30 GB vergrößert, 8,3 GB frei |

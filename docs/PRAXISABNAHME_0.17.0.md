@@ -1477,7 +1477,7 @@ In den Server-Logs nach Freigabe des Speichers belegt (Safari, Mac): Bibliotheks
 | P17-SCHLUESSEL-02 | Vertrauensordner beider Geräte nach 0.9.16 | Laut Andreas auf beiden Geräten alle drei Schlüssel | BESTANDEN (Angabe Andreas) |
 | P17-SCHLUESSEL-03 | Release-Stand `6a222e6`: Server-Update | Update entfernte `5ea374e86d65911c.pub`; Server vertraut `ab3e0e03b98a5a20` und `24632ace2c212a09`; Health ok, `integrity_check` ok, `nginx -t` ok, keine Tracebacks oder `database is locked` seit dem Update | BESTANDEN |
 | P17-SCHLUESSEL-04 | 0.9.17 (Release-Signatur) freigeben und verteilen | Beide Aufträge 0.9.16 → 0.9.17 nach 5 s `success`, Geräte weiter verbunden; Server vermerkt `5ea374e86d65911c` als widerrufen (durch 0.9.17) | BESTANDEN |
-| P17-SCHLUESSEL-05 | Vertrauensordner beider Geräte nach 0.9.17 (nur noch zwei Schlüssel) | noch nicht angesehen | OFFEN |
+| P17-SCHLUESSEL-05 | Vertrauensordner beider Geräte nach 0.9.17 (nur noch zwei Schlüssel) | Laut Andreas auf beiden Geräten nur noch `24632ace2c212a09.pub` und `ab3e0e03b98a5a20.pub` | BESTANDEN (Angabe Andreas) |
 
 **Nicht geprüft:** Wechsel auf den Reserveschlüssel, Installation des release-signierten `.deb` auf einem Gerät, Ablehnung eines dev-signierten Pakets am Gerät, Rücksicherung, Funktionen im Unterricht.
 
