@@ -1,3 +1,4 @@
 # Erlaubnisliste: Kennungen (16 Hexzeichen) der Release-Schlüssel, die ein Release signieren dürfen. Neue Kennungen nur mit Freigabe durch Andreas.
 # Der private Schlüssel gehört nie in das Repository (docs/UPDATE_SECURITY.md).
 ab3e0e03b98a5a20  # Release, erzeugt und freigegeben am 23.12.2026 (Andreas); öffentlicher Teil kommt erst beim Signieren nach deployment/trust/
+24632ace2c212a09  # Release-Reserve, erzeugt und freigegeben am 24.12.2026 (Andreas), verschlüsselt, getrennt verwahrt; öffentlicher Teil kommt mit der Brücke nach deployment/trust/
