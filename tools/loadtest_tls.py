@@ -163,6 +163,10 @@ class ChannelAgent(Agent):
                             opcode, payload = await asyncio.wait_for(agent_channel.read_frame(reader, require_mask=False), max(0.1, deadline - time.monotonic()))
                         except asyncio.TimeoutError:
                             break
+                        if opcode == agent_channel.PING:  # Lebenszeichen vor der Zustellung (C17-034): wie der echte Agent beantworten
+                            writer.write(agent_channel.encode(agent_channel.PONG, payload, os.urandom(4)))
+                            await writer.drain()
+                            continue
                         if opcode != agent_channel.TEXT:
                             raise OSError("Kanal beendet")
                         message = json.loads(payload)
