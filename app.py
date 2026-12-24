@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """SchulLinux Management Center – sichere WSGI-Anwendung für Veyon 4.11.7."""
 import fcntl, traceback, http.client, ipaddress, threading, tempfile, base64, hashlib, hmac, json, logging, mimetypes, os, re, secrets, shlex, shutil, socket, sqlite3, ssl, subprocess, time, unicodedata, uuid, zipfile
+from collections import deque
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -62,31 +63,79 @@ def now(): return datetime.now(timezone.utc).isoformat()
 SYNCHRONOUS=os.getenv("SCHULLINUX_SQLITE_SYNCHRONOUS","FULL").upper() if os.getenv("SCHULLINUX_SQLITE_SYNCHRONOUS","FULL").upper() in ("FULL","NORMAL") else "FULL"
 LOCK_WAIT_LOG=float(os.environ.get("SCHULLINUX_LOCK_WAIT_LOG","1"))  # Sekunden; 0 schaltet die Diagnose ab
 _WRITE_WORDS=("BEGIN","INSERT","UPDATE","DELETE","REPLACE")
+BUSY_TIMEOUT=15  # Sekunden: höchstes Warten auf die Schreibsperre, zuerst in der Warteschlange (WRITE_QUEUE), danach im busy_timeout von SQLite
+class WriteQueue:
+ """Schreiber dieses Prozesses kommen der Reihe nach an die Schreibsperre (C17-037). SQLite selbst fragt nur in Abständen bis 100 ms nach:
+ bei langsamem Commit (fsync) überholen neue Schreiber die wartenden, bis einzelne am busy_timeout scheitern.
+ Reine Reihenfolge, keine zweite Sperre: nach Ablauf der Wartezeit, bei Verschachtelung im selben Thread und für andere Prozesse
+ (manage.py) entscheidet wie bisher SQLite; die Warteschlange kann deshalb nicht verklemmen."""
+ def __init__(self):self.lock=threading.RLock();self.waiting=deque();self.holder=None  # RLock: __del__ einer Verbindung darf hier jederzeit freigeben
+ def enter(self,timeout):
+  """Eine Platzmarke, sobald dieser Schreiber an der Reihe ist; None: ohne Marke weiter (verschachtelt oder Wartezeit abgelaufen)."""
+  me=threading.get_ident()
+  with self.lock:
+   if self.holder is None:self.holder=(me,None);return self.holder
+   if self.holder[0]==me:return None  # derselbe Thread schreibt schon über eine andere Verbindung: auf sich selbst warten wäre sinnlos
+   ticket=(me,threading.Event());self.waiting.append(ticket)
+  ticket[1].wait(timeout)
+  with self.lock:
+   if ticket[1].is_set():return ticket
+   self.waiting.remove(ticket);return None
+ def leave(self,ticket):
+  with self.lock:
+   if self.holder is not ticket:return
+   self.holder=self.waiting.popleft() if self.waiting else None
+   if self.holder:self.holder[1].set()
+WRITE_QUEUE=WriteQueue()
 class Connection(sqlite3.Connection):
  """Der with-Block beendet auch die Verbindung; sonst sammeln sich mit vielen Agenten offene Dateien bis zum Systemlimit.
+ Schreibvorgänge stellen sich vor der ersten schreibenden Anweisung in WRITE_QUEUE an und geben den Platz mit Commit, Rollback oder Schließen ab.
  Diagnose C17-037: ein Schreibvorgang, der länger als LOCK_WAIT_LOG auf die Datenbanksperre wartet (oder daran scheitert), wird mit
- Wartezeit, Anweisungsanfang und aufrufender Stelle protokolliert; ohne SQL-Parameter, also ohne personenbezogene Daten."""
- _held=None
- def execute(self,sql,*a):
-  if not LOCK_WAIT_LOG or not sql.lstrip()[:7].upper().startswith(_WRITE_WORDS):return super().execute(sql,*a)
-  start=time.monotonic()
-  try:result=super().execute(sql,*a)
+ Wartezeit (samt Warteschlange), Anweisungsanfang und aufrufender Stelle protokolliert; ohne SQL-Parameter, also ohne personenbezogene Daten."""
+ _held=_ticket=None
+ def execute(self,sql,*a):return self._statement(super().execute,sql,a)
+ def executemany(self,sql,*a):return self._statement(super().executemany,sql,a)
+ def executescript(self,script):
+  try:return super().executescript(script)
+  finally:self._pass_on()
+ def _statement(self,call,sql,a):
+  if not sql.lstrip()[:7].upper().startswith(_WRITE_WORDS):
+   try:return call(sql,*a)
+   finally:self._pass_on()
+  start=time.monotonic();entered=None
+  # Nur vor Beginn der Transaktion anstellen: wer die Datenbanksperre schon hält, darf nicht auf andere warten.
+  if self._ticket is None and not self.in_transaction:entered=self._ticket=WRITE_QUEUE.enter(BUSY_TIMEOUT)
+  try:result=call(sql,*a)
   except sqlite3.OperationalError as e:
-   if "locked" in str(e) or "busy" in str(e):self._lock_report(sql,start,"gescheitert")
-   raise
-  if time.monotonic()-start>=LOCK_WAIT_LOG:self._lock_report(sql,start,"gewartet")
-  if self._held is None and self.in_transaction:self._held=(time.monotonic(),self._where(sql),time.thread_time())  # ab hier hält diese Verbindung die Schreibsperre
+   if "locked" in str(e) or "busy" in str(e):
+    if LOCK_WAIT_LOG:self._lock_report(sql,start,"gescheitert")
+    if entered:self._leave()  # die Sperre wurde nicht erlangt
+   self._pass_on();raise
+  except BaseException:self._pass_on();raise
+  self._pass_on()
+  if LOCK_WAIT_LOG:
+   if time.monotonic()-start>=LOCK_WAIT_LOG:self._lock_report(sql,start,"gewartet")
+   if self._held is None and self.in_transaction:self._held=(time.monotonic(),self._where(sql),time.thread_time())  # ab hier hält diese Verbindung die Schreibsperre
   return result
+ def _leave(self):
+  ticket,self._ticket=self._ticket,None
+  if ticket:WRITE_QUEUE.leave(ticket)
+ def _pass_on(self):
+  if self._ticket and not self.in_transaction:self._leave()
  def _release(self,how,call):
   held,self._held=self._held,None
-  if held is None:return call()
   start=time.monotonic()
   try:return call()
   finally:
+   self._pass_on()
    now=time.monotonic()
-   if now-held[0]>=LOCK_WAIT_LOG:LOG.warning("Datenbanksperre gehalten: %.1f s (davon %s %.1f s, Rechenzeit des Threads %.2f s) ab %s [Thread %s]",now-held[0],how,now-start,time.thread_time()-held[2],held[1],threading.current_thread().name)
+   if held and now-held[0]>=LOCK_WAIT_LOG:LOG.warning("Datenbanksperre gehalten: %.1f s (davon %s %.1f s, Rechenzeit des Threads %.2f s) ab %s [Thread %s]",now-held[0],how,now-start,time.thread_time()-held[2],held[1],threading.current_thread().name)
  def commit(self):return self._release("Commit",super().commit)
  def rollback(self):return self._release("Rollback",super().rollback)
+ def close(self):
+  try:super().close()
+  finally:self._leave()
+ def __del__(self):self._leave()  # nie geschlossene Verbindung: den Platz nicht behalten
  @staticmethod
  def _where(sql,skip=2):
   return "\"%s\" (%s)"%(" ".join(sql.split())[:50]," < ".join(f"{os.path.basename(f.filename)}:{f.lineno}:{f.name}" for f in reversed(traceback.extract_stack(limit=9)[:-skip])))
@@ -174,7 +223,7 @@ def exam_begin_devices(username,ids,wait=30):
   else:out.append({"id":did,"ok":False,"error":"Gerät nicht verbunden oder Client veraltet" if did not in jobs else "Wegsichern nicht bestätigt"})
  return out
 def con():
- c=sqlite3.connect(DB,timeout=15,factory=Connection); c.row_factory=sqlite3.Row; c.execute("PRAGMA foreign_keys=ON")
+ c=sqlite3.connect(DB,timeout=BUSY_TIMEOUT,factory=Connection); c.row_factory=sqlite3.Row; c.execute("PRAGMA foreign_keys=ON")
  if SYNCHRONOUS!="FULL":c.execute("PRAGMA synchronous="+SYNCHRONOUS)
  return c
 def enable_wal():
@@ -663,6 +712,10 @@ def collect_from_device(device,target):
    if isinstance(e,SftpLost):
     failed+=[f"{x}: nicht mehr abgerufen" for x in files[number+1:]];break
  return received,skipped,failed
+def sync_directory(path):
+ fd=os.open(path,os.O_RDONLY)
+ try:os.fsync(fd)
+ finally:os.close(fd)
 def save_upload(env):
  user=protect(env); length=int(env.get("CONTENT_LENGTH") or 0)
  if length<1 or length>MAX_UPLOAD:raise ValueError("Dateigröße ungültig")
@@ -676,6 +729,7 @@ def save_upload(env):
     chunk=env["wsgi.input"].read(min(65536,remaining))
     if not chunk:raise ValueError("Unvollständiger Upload")
     out.write(chunk);digest.update(chunk);remaining-=len(chunk)
+   out.flush();os.fsync(out.fileno());sync_directory(directory)  # erst dauerhaft, dann als übernommen gebucht
   if expected and expected!=digest.hexdigest():raise ValueError("Prüfsumme stimmt nicht überein; Datei verworfen")  # nie als Erfolg behandeln
   ok=True
  except BaseException:

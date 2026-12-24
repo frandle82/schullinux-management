@@ -120,6 +120,14 @@ class AppTest(unittest.TestCase):
   before=set((app.DATA/'uploads').glob('*')) if (app.DATA/'uploads').exists() else set()
   with self.assertRaises(ValueError):app.save_upload(env)
   self.assertEqual(set((app.DATA/'uploads').glob('*')),before)
+ def test_single_request_upload_is_on_disk_before_it_is_booked(self):
+  head=self.admin_session();order=[]
+  env={'REQUEST_METHOD':'POST','PATH_INFO':'/x','CONTENT_LENGTH':'4','HTTP_X_FILENAME':'a.txt','wsgi.input':io.BytesIO(b'data'),'HTTP_COOKIE':head['Cookie'],'HTTP_X_CSRF_TOKEN':head['X-CSRF-Token']}
+  fsync,end=os.fsync,app.uploads.end_inline
+  with patch.object(app.os,'fsync',lambda fd:(order.append('fsync'),fsync(fd))),patch.object(app.uploads,'end_inline',lambda *a:(order.append('booked'),end(*a))):
+   _,target,_=app.save_upload(env)
+  self.addCleanup(target.unlink)
+  self.assertEqual(order[:3],['fsync','fsync','booked'])  # Datei, Verzeichnis, erst dann die Zeile
  def test_exam_end_still_locks_when_collecting_fails(self):
   with app.con() as c:c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(661,'PC-661','10.9.9.61',1)")
   self.addCleanup(lambda:app.con().execute('DELETE FROM devices WHERE id=661').connection.commit())
