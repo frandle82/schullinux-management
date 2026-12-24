@@ -6,7 +6,7 @@
   {
    "mode": "0755",
    "path": "schullinux-agent",
-   "sha256": "23df65904173ac45fc9017fd715a1204246dbf2421ff9176c0c58dd01e9d98e6",
+   "sha256": "cd8ed7aab45c6418fbb6b1e2ae5ecd49ed616d40f1a5e8f821512386156ebb11",
    "size": 84357
   },
   {
@@ -18,8 +18,8 @@
   {
    "mode": "0755",
    "path": "schullinux-helper",
-   "sha256": "63ae3781a3f661fcea941d53271b76bcea4407c76c54c241100fba65fc55cada",
-   "size": 16432
+   "sha256": "711d00b5a5ec52427cc6f526d7b6fdfbc5724084070c1aaf8d5af9f73ac37190",
+   "size": 16815
   },
   {
    "mode": "0644",
@@ -59,30 +59,38 @@
   },
   {
    "mode": "0644",
-   "path": "trust-5ea374e86d65911c.pub",
-   "sha256": "d1a598255e07cbd624afaa8df73f62f4a2e64804142f3170a6adce99a640ad79",
+   "path": "trust-24632ace2c212a09.pub",
+   "sha256": "a9fee552cdbea0cf63bd797861e65143ebaa959a3fc2c829be47c61bf9e7e642",
+   "size": 178
+  },
+  {
+   "mode": "0644",
+   "path": "trust-ab3e0e03b98a5a20.pub",
+   "sha256": "c76a724be66d79f89d89180f382d3efa0e3ec34e17d259ed8419058b341fc150",
    "size": 178
   }
  ],
  "format": 1,
- "key_id": "5ea374e86d65911c",
+ "key_id": "ab3e0e03b98a5a20",
  "max_server": "0.116.0",
  "min_agent": "0.6.0",
  "min_server": "0.17.0",
  "product": "schullinux-agent",
- "released": "2026-12-23",
+ "released": "2026-12-24",
  "requires": [
   "python3",
   "openssl",
   "systemd"
  ],
- "revoke_keys": [],
+ "revoke_keys": [
+  "5ea374e86d65911c"
+ ],
  "supported_os": [
   "debian >= 12.00",
   "linuxmint >= 21.00",
   "ubuntu >= 22.04",
   "zorin >= 16.00"
  ],
- "total_sha256": "72cb46d54b8367989eadbbbc7f3885f39a453b42ebfc5d3384c0ce0c2685ffe8",
- "version": "0.9.14"
+ "total_sha256": "43a715559e38064825266c8074f34a15bc7cfe8deb28a6ce908e0264f51e608e",
+ "version": "0.9.17"
 }
