@@ -14,7 +14,7 @@ Stand: 24.12.2026, nach der abschließenden Stabilisierung. **Testversion, nur T
 | **Inhaltscommit A** | `e3f84b68f102233df5e58b8fb56ad221cf52ab34` |
 | Tree von A | `cddca6de2bbbec02bd2267c59aa2ba9ee36d7a85` |
 | Dateiliste von A (`git ls-tree -r A \| shasum -a 256`, 365 Einträge) | `a2fd4e1b5d36f9a424fe8926dee1f4e2a2608c98264fb5274f7f874ac49760d8` |
-| **Übergabecommit B** | Kopf des Branches, Elternteil A, ändert nur diese Datei. SHA in der Übergabemeldung und in `git log`. |
+| **Kopf des Branches** | enthält nach A ausschließlich Dokumente (Übergabe und Nachträge). SHA in der Übergabemeldung und in `git log`. |
 
 Der letzte Commit mit Änderungen am Produktcode ist `87fdf40`. Danach folgen Dokumente und in A eine Testkorrektur (`tests/test_transfers.py`, R17-001). Der frühere Kandidat `4859807`/`e161ed2` ist damit ersetzt.
 
@@ -52,9 +52,9 @@ Signatur: Entwicklungsschlüssel `5ea374e86d65911c`. `client/` ist seit `e5267ff
 
 Ohne Push oder Netzwerk, entweder im gemeinsamen Repository (`git worktree add --detach <Pfad> release/v0.17.0-rc`) oder aus dem Bundle (`git bundle verify <Datei>`, `git clone <Datei> -b release/v0.17.0-rc <Ziel>`).
 
-1. `git rev-parse HEAD^` ergibt A; `git rev-parse 'HEAD^^{tree}'` ergibt den Tree von A.
-2. `git diff --name-only HEAD^ HEAD` nennt nur `docs/UEBERGABE_CODEX_0.17.0.md`.
-3. `git ls-tree -r HEAD^ | shasum -a 256` ergibt die Dateilisten-Prüfsumme.
+1. `git rev-parse 'e3f84b6^{tree}'` ergibt den Tree von A; `git merge-base --is-ancestor e3f84b6 HEAD` gelingt.
+2. `git diff --name-only e3f84b6 HEAD` nennt nur Dateien unter `docs/`.
+3. `git ls-tree -r e3f84b6 | shasum -a 256` ergibt die Dateilisten-Prüfsumme.
 4. Prüfsummen aus Abschnitt 2 vergleichen; `python3 tools/agentpkg.py check` und `debcheck` ohne Fehler.
 5. `bash scripts/test.sh`.
 
@@ -72,7 +72,9 @@ Bundle, Binärpatch (`git diff --binary e5267ff HEAD`) und `SHA256SUMS` liegen m
 | `testprotokoll-python313.log` | `tests.test_lock_diagnostics` unter Python 3.13 | Exit 0 |
 | `engines-run1.json`, `engines-run2.json`, `engines-channel.json` | Lasttest Thread/Async | 0 Fehler nach Korrektur des Lastwerkzeugs |
 
-**Nicht ausgeführt:** echte Geräte, Testserver, ext4/Zielhardware, `nginx -t` (Nginx nicht installiert), Safari/iPad/Firefox mit dem neuen Menü, `publish.yml` auf GitHub, Signieren mit echten Schlüsseln, die neue Anleitung zur Rücksicherung in `deployment/README.md`.
+**Nachtrag Testserver (nach der Prüfung durch Codex):** Update auf A und Stoßtest C17-037 ausgeführt, siehe `PRAXISABNAHME_0.17.0.md`, letzter Nachtrag. Kein `database is locked`; C17-037 bleibt für die Zielhardware offen.
+
+**Nicht ausgeführt:** Funktionen an echten Geräten, Zielhardware, `nginx -t` in der Vollsuite (Nginx lokal nicht installiert; am Testserver ok), Safari/iPad/Firefox mit dem neuen Menü, `publish.yml` auf GitHub, Signieren mit echten Schlüsseln, die neue Anleitung zur Rücksicherung in `deployment/README.md`.
 
 ## 6. Befunde
 
@@ -84,6 +86,8 @@ Bundle, Binärpatch (`git diff --binary e5267ff HEAD`) und `SHA256SUMS` liegen m
 | C17-045 | P1, nur Release | Release-Signierung vorbereitet, nicht durchgeführt; Entwicklungsschlüssel noch Vertrauensanker |
 | C17-054 | P1 | Prüfungsende und nicht gesperrte Geräte: behoben, praktisch offen |
 | C17-037 | P2 | behoben in der Reproduktion, auf ext4/Zielhardware offen |
+| C17-061 | P3, Betrieb | Eingesammelte Abgaben (3,0 GB) gehen in jede Update-Sicherung ein; am Testserver wird der Platz knapp |
+| ohne ID | niedrig | `ResourceWarning`: Prüfungs- und Aufbewahrungstests schließen `.transfer.lock` nicht; `transfers.wait_idle` kann vor dem letzten `pump()` zurückkehren |
 | C17-059 (Sicherheit S4) | P3 | Wartezeit auf die Schreibsperre im Grenzfall 30 s statt 15 s |
 | C17-060 | P3 | `GET /api/exams` nimmt die Schreibsperre, solange Prüfungsaufträge offen oder `unknown` sind |
 | C17-016 | P3 | Menü bei 390 px neu, am Gerät offen |

@@ -1447,3 +1447,22 @@ In den Server-Logs nach Freigabe des Speichers belegt (Safari, Mac): Bibliotheks
 4. Wake-on-LAN mit vorhandener `veyon.json`.
 5. Menü auf Safari (Mac, iPad) und Firefox.
 6. Stoßtest für C17-037 mit `iostat -xt 1` und Zählung von `database is locked` im Journal (Soll 0).
+
+## Nachtrag: Testserver mit dem Kandidaten `e3f84b6` (24.12.2026, durch Claude auf Freigabe von Andreas)
+
+**Gesamturteil unverändert: BLOCKIERT.** Ausgeführt von der Entwicklung, keine unabhängige Abnahme. Aufbau: Debian-VM `10.1.1.26`, zwei echte Agenten 0.9.15, Async-Agentenserver. Protokolle außerhalb des Repositories im Übergabeverzeichnis (`testserver-update-e3f84b6*.log`, `testserver-stosstest-C17-037.log`).
+
+| Nr | Prüfung | Beobachtet | Ergebnis |
+| --- | --- | --- | --- |
+| P17-UPDATE-02 | Update des installierten 0.17.0-Zwischenstands auf `e3f84b6` mit `scripts/update.sh` | Erster Lauf ohne Änderung abgebrochen (4870 MB frei, 5094 MB nötig). Nach Löschen der Sicherung `schullinux-TmnyjH3k` (Freigabe Andreas) und mit `SCHULLINUX_BACKUP_KEEP=100`: Update erfolgreich, Sicherung `schullinux-VqUTtyzV`; Health 0.17.0, `integrity_check` ok, `nginx -t` ok, Prüfsumme von `app.py` wie im Kandidaten, `presentation.js` entfernt, Bestandszahlen unverändert, beide Agenten verbunden | BESTANDEN |
+| P17-STOSS-037-01 | 486 s Stoßtest: 23 simulierte Geräte (WebSocket-Kanal, mTLS), 3 Test-Lehrkräfte, 22 Runden mit je 8 gleichzeitigen Uploads zu 40 MiB, Nachrichten an alle simulierten Geräte etwa alle 5 s, laufende Statusabfragen; `per_address` vorübergehend 64 | 176/176 Uploads; 295 Sammelnachrichten, 3209 Zustellungen, 0 Agentenfehler; `database is locked` 0, „Datenbanksperre gescheitert“ 0, Tracebacks 0, HTTP 5xx 0; 239 Wartezeiten über 1 s, längste 5,2 s (Grenze 15 s); `POST /api/action` p95 2,26 s (Schwelle 2 s **nicht erreicht**); Abfragen p95 höchstens 1,21 s; Platte höchstens 16 % ausgelastet, Schreiblatenz höchstens 1,65 ms | BESTANDEN nur für „keine Sperrfehler in diesem Aufbau“ |
+| P17-RUECKBAU-02 | Entfernen der Testdaten, `agent.json` wiederherstellen | Simulierte Geräte, Testkonten und Testdateien entfernt, `agent.json` bytegleich, beide Agenten verbunden, `integrity_check` ok | BESTANDEN mit Abweichung (unten) |
+
+**Grenzen zu C17-037 (bleibt offen).** Die Platte war nie nahe an der Grenze, die vermutete Ursache (langsames `fsync`) trat also nicht auf. Der alte Stand wurde nicht mit derselben Last gemessen. Prüfungsabschluss, Verteilen und Einsammeln fehlten; der Lastgenerator lief auf dem Server selbst. Gemessen mit `/proc/diskstats` statt `iostat`. Vor dem Update standen in 7 Tagen 95 Meldungen `database is locked` im Journal, unter nicht vergleichbarer Last.
+
+**Abweichung beim Rückbau.** Reste früherer Testläufe trugen dieselben Kontonamen `lasttest1` bis `lasttest3` bzw. dieselbe Konto-ID. Das Aufräumen entfernte deshalb zusätzlich 326 alte Zeilen in `upload_sessions`, 531 in `sessions` und 1 in `device_selection`. Echte Konten (ID 1, 2) waren nicht betroffen, Dateien aus früheren Läufen blieben liegen. Stand vorher: `/var/backups/last-c17037-20261224-104117/db.sqlite` auf dem Testserver. Drei beendete Prüfungen erhielten außerdem das nachgetragene Sperrergebnis (`results.end`), wie im neuen Stand vorgesehen.
+
+**Betriebshinweis (C17-061, P3).** `/var/lib/schullinux/collections` belegt 3,0 GB und wird bei jedem Update mitgesichert. Auf dieser VM (19 GB) sind danach 4,8 GB frei; das nächste Update bricht voraussichtlich wieder wegen Platzmangels ab.
+
+**Nicht geprüft:** Funktionen am Gerät (Sperren, Nachrichten, Bildschirm, Prüfungsende), neues Menü, praktische Rücksicherung, Zielhardware.
+
