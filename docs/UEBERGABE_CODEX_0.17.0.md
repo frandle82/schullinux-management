@@ -11,12 +11,12 @@ Stand: 24.12.2026, nach der abschließenden Stabilisierung. **Testversion, nur T
 | Repository | `frandle82/schullinux-management` (nur lokal) |
 | Branch | `release/v0.17.0-rc` |
 | Basis der Stabilisierung | `e5267ff` |
-| **Inhaltscommit A** | `48598078d674776038ea4865d32b161dea26dd06` |
-| Tree von A | `1e21a877a29ff9303e278cd1bdf6290b3c6ae41f` |
-| Dateiliste von A (`git ls-tree -r A \| shasum -a 256`, 365 Einträge) | `500c164bd24676e00630395b37e52b67762acd27b393b0dd97f9483e01af1de5` |
+| **Inhaltscommit A** | `e3f84b68f102233df5e58b8fb56ad221cf52ab34` |
+| Tree von A | `cddca6de2bbbec02bd2267c59aa2ba9ee36d7a85` |
+| Dateiliste von A (`git ls-tree -r A \| shasum -a 256`, 365 Einträge) | `a2fd4e1b5d36f9a424fe8926dee1f4e2a2608c98264fb5274f7f874ac49760d8` |
 | **Übergabecommit B** | Kopf des Branches, Elternteil A, ändert nur diese Datei. SHA in der Übergabemeldung und in `git log`. |
 
-Der letzte Commit mit Codeänderungen ist `87fdf40`. Danach folgen nur Dokumente (`5fe582d`, A, B).
+Der letzte Commit mit Änderungen am Produktcode ist `87fdf40`. Danach folgen Dokumente und in A eine Testkorrektur (`tests/test_transfers.py`, R17-001). Der frühere Kandidat `4859807`/`e161ed2` ist damit ersetzt.
 
 ## 2. Prüfsummen (SHA-256, Stand A)
 
@@ -65,15 +65,19 @@ Bundle, Binärpatch (`git diff --binary e5267ff HEAD`) und `SHA256SUMS` liegen m
 | Datei | Inhalt | Ergebnis |
 | --- | --- | --- |
 | `testprotokoll-ausgangsstand-e5267ff.log` | Vollsuite auf der Basis | 1335 Tests, 236 übersprungen, Exit 0 |
-| `testprotokoll-vollsuite.log` | Vollsuite, frischer Klon von `5fe582d` | Exit 0, 236 übersprungen |
-| `testprotokoll-vollsuite-A.log` | Vollsuite, frischer Klon von A | 1353 Tests, 236 übersprungen, Exit 0, Arbeitsbaum danach sauber |
+| `testprotokoll-vollsuite.log` | Vollsuite, frischer Klon von `5fe582d` | Exit 0, 236 übersprungen; **enthält die Fadenausnahme aus R17-001** |
+| `testprotokoll-vollsuite-A.log` | Vollsuite, frischer Klon von `4859807` | 1353 Tests, Exit 0 (ersetzter Kandidat) |
+| `testprotokoll-vollsuite-A2.log` | Vollsuite, frischer Klon von A | 1353 Tests, 236 übersprungen, Exit 0, keine Ausnahme in Hintergrundfäden, Arbeitsbaum danach sauber |
 | `testprotokoll-pakete.log` | `check`, `debcheck` (Exit 0); `--release` (Exit 1, erwartet) | wie erwartet |
 | `testprotokoll-python313.log` | `tests.test_lock_diagnostics` unter Python 3.13 | Exit 0 |
 | `engines-run1.json`, `engines-run2.json`, `engines-channel.json` | Lasttest Thread/Async | 0 Fehler nach Korrektur des Lastwerkzeugs |
 
 **Nicht ausgeführt:** echte Geräte, Testserver, ext4/Zielhardware, `nginx -t` (Nginx nicht installiert), Safari/iPad/Firefox mit dem neuen Menü, `publish.yml` auf GitHub, Signieren mit echten Schlüsseln, die neue Anleitung zur Rücksicherung in `deployment/README.md`.
 
-## 6. Offene Befunde
+## 6. Befunde
+
+**R17-001 (P2, Prüfung von `e161ed2` durch Codex): behoben in A.** Die Vollsuite schlug dort fehl (1 Fehler), weil `QueueTest` vor dem Freigeben der Ausführer wartete und dann deren Verzeichnis löschte. Jetzt wird erst freigegeben, dann auf alle Ausführerfäden gewartet; eine Ausnahme darin lässt den Test scheitern. Gegenprobe ohne Freigabe: 2 Tests schlagen fehl. Kein Produktcode geändert. Nebenbefund, offen: `transfers.wait_idle` (nur Tests) kann zurückkehren, bevor der letzte `pump()` eines Fadens beendet ist; `test_exams_close` und `test_retention` nutzen es weiter.
+
 
 | ID | Einstufung | Stand |
 | --- | --- | --- |
@@ -91,6 +95,8 @@ Bundle, Binärpatch (`git diff --binary e5267ff HEAD`) und `SHA256SUMS` liegen m
 Weitere niedrige Restrisiken und fehlende Tests: `SICHERHEITSPRUEFUNG_0.17.0.md`. Praktische Pflichtnachweise einschließlich C17-002, C17-003 und der sechs Zusatzprüfungen: `PRAXISABNAHME_0.17.0.md`.
 
 ## 7. Auftrag an die Prüfung
+
+Die erste Prüfung (`e161ed2`) hat Identität, Prüfsummen, S1–S3 auf Code- und Testebene und die Rücksicherung in einem temporären Verzeichnis bestätigt. Nachzuprüfen sind die Unterschiede `e161ed2..HEAD` und die Vollsuite.
 
 1. Identität nach Abschnitt 4 bestätigen.
 2. Änderungen `e5267ff..HEAD` unabhängig prüfen, vor allem die Korrekturen der Sicherheitsbefunde S1–S3 (`87fdf40`, noch ohne zweite Prüfung), `WriteQueue`, die Schlüsselrotation und die Rücksicherungsanleitung.
