@@ -17,7 +17,7 @@ Stand: 24.12.2026, nach Schlüsselwechsel und Release-Signatur. **Nur Testserver
 | Dateiliste von B (`git ls-tree -r B \| shasum -a 256`, 309 Einträge) | `f2755638e2a7baabf7eb6cb2839a5fdb4cc00ce4d2160ecfb29b4087f924f809` |
 | **Kopf des Branches** | enthält nach B ausschließlich Dokumente. SHA in der Übergabemeldung und in `git log`. |
 
-`origin` steht auf `a99a0be`; alles danach ist nur lokal.
+Der Branch ist mit Freigabe von Andreas nach `origin` gepusht (24.12.2026).
 
 ## 2. Prüfsummen (SHA-256, Stand B)
 
