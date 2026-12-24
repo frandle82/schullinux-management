@@ -17,7 +17,17 @@ Reihenfolge ist Planung, keine Freigabe einzelner Features oder Releases. Aufgab
 
 0.17.0 Advanced File Management, Zertifikatslebenszyklus und abschließende Stabilisierung (Abnahmekandidat auf `release/v0.17.0-rc`, nicht veröffentlicht, kein Tag; Übergabe: UEBERGABE_CODEX_0.17.0.md).
 
+## Zurückgestellt bis zum Ende von 0.20 (Entscheidung Andreas, 24.12.2026)
+Die Entwicklung von 0.18 beginnt ohne diese Punkte. Sie bleiben offen, nicht bestanden und Voraussetzung für eine Produktivfreigabe; das Urteil zu 0.17.0 bleibt BLOCKIERT (PRAXISABNAHME_0.17.0.md).
+
+- Lasttest und C17-037 (`database is locked`) auf Zielhardware.
+- C17-002: restliche praktische Pflichtnachweise, darunter Update eines Bestands mit `control_mode=legacy` oder ohne wirksame `agent.json` mit Rückstufung, Anmeldebildschirm, Wake-on-LAN, Menü bei 390 px (C17-016), praktische Rücksicherung, Installation des release-signierten `.deb`.
+- Wechsel auf den Reserve-Release-Schlüssel erproben.
+- Offene Punkte aus 0.16.0 (unten).
+- P3 und niedrig: C17-012, C17-013, C17-059, C17-060, C17-061, Warnungen in den Tests (UEBERGABE_CODEX_0.17.0.md, Abschnitt 6).
+
 ## Geplant
+- **0.18:** Entwicklung beginnt (Branch `feat/v0.18.0`); Umfang noch festzulegen.
 - **Zurückgestellt (Entscheidung Andreas, 18.12.2026, wird vorerst nicht benötigt):** Eigener Präsentationsmodus ohne Veyon (ein Encode, Weiterverteilung, Anzeige-Client). In `agent-only` meldet die API dafür eine deutsche Fehlermeldung.
 - **0.16 (umgesetzt, nicht veröffentlicht):** persistente mTLS-Agentenverbindung mit neuem signiertem Agentenpaket. **Nicht umgesetzt, begründet:** ASGI und Server-Sent Events (kein Nutzen nachgewiesen). **Nach Praxisabnahme:** asynchroner Agentenserver mit Kanal als Standard, Senkung der Hardware-Mindestanforderungen nur nach Messung auf Zielhardware.
 - **0.17 (umgesetzt als Entwicklungsstand, Abnahme offen; Konzept: KONZEPT_0.17.0_ADVANCED_FILE_MANAGEMENT.md):** Advanced File Management mit asynchronen Übertragungsaufträgen, Fortschrittsanzeige, Wiederaufnahme unterbrochener Uploads, Integritätsprüfung, Materialbibliothek und Oberfläche für die Aufbewahrungsfristen; Anzeige der Kanäle und des Prüfungsergebnisses je Gerät im Dashboard (REA).
@@ -25,6 +35,6 @@ Reihenfolge ist Planung, keine Freigabe einzelner Features oder Releases. Aufgab
 - **Entscheidungen (18.12.2026):** 0.15.1 und 0.16.0 getrennt vorbereiten; Aufbewahrung 30 Tage (Uploads, Abgaben, ZIP) und 90 Tage (Prüfungsabgaben), konfigurierbar; bearbeitete Schülerdateien nie überschreiben; Entwicklungsschlüssel kein produktiver Vertrauensschlüssel; Nginx-Ergänzung automatisiert; Browsertest ohne Browser = nicht bestanden; Async-Agentenserver erst nach Praxisabnahme Standard, ASGI/SSE zurückgestellt, kein Veyon-Fallback; Hardware-Mindestanforderungen unverändert bis zu erfolgreichen praktischen Lasttests.
 - Messungen auf echter Hardware; Abgleich der Update-Schlüssel der Schulkonfiguration mit den installierten Schlüsseln am Client (Härtung, docs/ONBOARDING.md).
 - **Erledigt (24.12.2026):** Veyon-Anbindung entfernt (VEYON_DEPENDENCIES.md).
-- **Vor einem Release, in dieser Reihenfolge:** Codex-Prüfung des Kandidaten; Abnahme am Testserver; Lasttest und C17-037 auf Zielhardware; Freigabe durch Andreas. Der Schlüsselwechsel (C17-045) ist auf der Teststellung erfolgt (24.12.2026).
+- **Vor einem Release, in dieser Reihenfolge:** Codex-Prüfung des Kandidaten; Abnahme am Testserver; Lasttest und C17-037 auf Zielhardware (beides zurückgestellt bis Ende 0.20, siehe oben); Freigabe durch Andreas. Der Schlüsselwechsel (C17-045) ist auf der Teststellung erfolgt (24.12.2026).
 - 1.0.0 Praktische Abnahme, Last- und Sicherheitstests an echter Hardware.
 - **Offen aus 0.16.0 (nicht durch die neue Versionsnummer erledigt):** Serverneustart und Prozessabbruch mit laufendem Auftrag, Stromunterbrechung, Zertifikatswiderruf bei offenem Kanal, Klonverhalten, Zustellverzug 107 s (P0), praktische Lasttests auf Zielhardware, Entscheidung über den Async-Server als Standard (Entscheidung nach Abnahme durch Codex; Thread-Server bleibt Standard).
