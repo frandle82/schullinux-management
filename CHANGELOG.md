@@ -1,6 +1,10 @@
 # Änderungsprotokoll
 
-## v0.17.0 (Abnahmekandidat, nicht veröffentlicht, kein Tag; `VERSION` 0.17.0)
+## v0.17.0
+
+**Testversion, keine Produktivfreigabe.** Die praktische Abnahme ist nicht vollständig (Urteil BLOCKIERT, `docs/PRAXISABNAHME_0.17.0.md`). Offen und bis zum Ende von 0.20 zurückgestellt: Lasttest und Datenbanksperren (C17-037) auf Zielhardware, weitere praktische Pflichtnachweise (`docs/ROADMAP.md`).
+
+**Achtung, neuer Signaturschlüssel:** Geräte, die nur dem Entwicklungsschlüssel früherer Versionen vertrauen (bis 0.16.0), lehnen die Agent-Pakete dieser Version ab. Sie brauchen am Gerät das neue `.deb` und `sudo schullinux-client-setup --migrate` (`docs/UPDATE_SECURITY.md`).
 
 ### Stabilisierung (24.12.2026, Zweig `release/v0.17.0-rc`)
 **Achtung beim Update:** Geräte ohne registrierten Agenten sind danach nicht mehr steuerbar; ohne wirksame `/etc/schullinux/agent.json` gibt es keine Gerätesteuerung.
