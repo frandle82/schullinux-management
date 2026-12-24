@@ -51,6 +51,12 @@ jobs:
           if git rev-parse -q --verify "refs/tags/v$VERSION_IN" >/dev/null || git ls-remote --exit-code --tags origin "refs/tags/v$VERSION_IN" >/dev/null 2>&1; then
             echo "::error::Tag v$VERSION_IN existiert bereits und wird nicht überschrieben"; exit 1
           fi
+      # Nur mit dem Release-Schlüssel signierte Pakete werden veröffentlicht (docs/RELEASING.md). Die Prüfung braucht nur öffentliche Schlüssel.
+      - name: Release-Signaturen prüfen
+        run: |
+          set -Eeuo pipefail
+          python3 tools/agentpkg.py check --release
+          python3 tools/agentpkg.py debcheck --release
       - uses: actions/setup-node@v4
         with:
           node-version: "22"

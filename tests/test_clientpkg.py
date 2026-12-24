@@ -82,9 +82,9 @@ class DamagedPackageTest(unittest.TestCase):
 class OldPackageHintTest(unittest.TestCase):
     def test_release_check_names_the_way_out_for_an_old_unverifiable_package(self):
         """C17-047."""
-        source = ROOT / 'agent-packages' / '0.9.7'
+        source = sorted((ROOT / 'agent-packages').glob('*.*.*'))[0]  # irgendein Paket; nach einem Schlüsselwechsel fehlen die alten
         with tempfile.TemporaryDirectory() as directory:
-            target = Path(directory) / source.name
+            target = Path(directory) / '0.0.1'  # ein „altes“ Paket: nicht die aktuelle Agent-Version
             target.mkdir()
             for part in source.iterdir():
                 (target / part.name).write_bytes(part.read_bytes())

@@ -45,6 +45,35 @@ def refuse_dev_key_for_release(identifier, release):
         sys.exit(f"Der Schlüssel {identifier} ist ein Entwicklungsschlüssel (deployment/dev-keys.txt) und signiert kein Release. Release-Schlüssel erzeugen: agentpkg.py keygen --role release")
     if identifier not in key_list(RELEASE_KEYS, required=True):
         sys.exit(f"Der Schlüssel {identifier} steht nicht in deployment/release-keys.txt (Erlaubnisliste für Release-Schlüssel, Freigabe durch Andreas).")
+
+
+def release_ids():
+    """Kennungen, die ein Release signieren und auf Geräten Vertrauensanker sein dürfen. Die Entwicklungsliste (zugleich Sperrliste) hat Vorrang."""
+    return key_list(RELEASE_KEYS, required=True) - dev_key_ids()
+
+
+def foreign_anchors():
+    """(Datei, Kennung) aller Schlüssel in deployment/trust/, die ein Release nicht ausliefern darf. Gezählt wird der Inhalt, nicht der Dateiname."""
+    allowed, bad = release_ids(), []
+    for pub in sorted(TRUST.glob("*.pub")):
+        try:
+            identifier = updater.key_id(pub.read_bytes())
+        except (updater.UpdateError, OSError):
+            identifier = None
+        if identifier not in allowed or pub.stem != identifier:
+            bad.append((pub.name, identifier))
+    return bad
+
+
+def anchor_problem(name, identifier):
+    if identifier in dev_key_ids():
+        return f"deployment/trust/{name}: Entwicklungsschlüssel darf in einem Release kein Vertrauensanker sein (widerrufen und entfernen, siehe docs/UPDATE_SECURITY.md)"
+    return f"deployment/trust/{name}: kein freigegebener Release-Schlüssel (deployment/release-keys.txt; Dateiname = Kennung)"
+
+
+def refuse_foreign_anchors_for_release(release):
+    if release and foreign_anchors():
+        sys.exit("; ".join(anchor_problem(*item) for item in foreign_anchors()))
 loader = importlib.machinery.SourceFileLoader("schullinux_updater", str(ROOT / "client" / "schullinux-updater"))
 spec = importlib.util.spec_from_loader("schullinux_updater", loader)
 updater = importlib.util.module_from_spec(spec)
@@ -134,15 +163,18 @@ def cmd_build(args):
     refuse_key_in_repository(key)
     public = subprocess.run(["openssl", "ec", "-in", str(key), "-pubout"], check=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL).stdout
     identifier = updater.key_id(public)
-    refuse_dev_key_for_release(identifier, getattr(args, "release", False) is True)
+    release = getattr(args, "release", False) is True
+    refuse_dev_key_for_release(identifier, release)
     if not (TRUST / f"{identifier}.pub").is_file():
         sys.exit("Der öffentliche Schlüssel dieses Signaturschlüssels fehlt in deployment/trust/.")
-    revoke = sorted(set(args.revoke or []))
+    # Jedes Release widerruft alle Entwicklungsschlüssel: Ein Gerät, das eine Version überspringt, erhält den Widerruf sonst nie.
+    revoke = sorted(set(args.revoke or []) | (dev_key_ids() if release else set()))
     for item in revoke:
         if not re.fullmatch(r"[0-9a-f]{16}", item) or item == identifier:
             sys.exit(f"--revoke {item}: keine gültige Schlüsselkennung (16 Hexzeichen) oder der eigene Signaturschlüssel.")
         if (TRUST / f"{item}.pub").exists():
             sys.exit(f"Der widerrufene Schlüssel {item} liegt noch in deployment/trust/: zuerst entfernen (sonst vertrauen ihm neue Clients wieder).")
+    refuse_foreign_anchors_for_release(release)
     names, _ = build_files()
     files = {n: source_of(n).read_bytes() for n in names}
     for pub in sorted(TRUST.glob("*.pub")):  # alle vertrauten Schlüssel gehen mit, damit neue Clients dieselbe Vertrauensbasis haben
@@ -246,6 +278,7 @@ def cmd_deb(args):
     refuse_dev_key_for_release(updater.key_id(public), getattr(args, "release", False) is True)
     if not (TRUST / f"{updater.key_id(public)}.pub").is_file():
         sys.exit("Der öffentliche Schlüssel dieses Signaturschlüssels fehlt in deployment/trust/.")
+    refuse_foreign_anchors_for_release(getattr(args, "release", False) is True)
     version = client_version()
     out = Path(args.out) / "client"
     out.mkdir(parents=True, exist_ok=True)
@@ -270,17 +303,22 @@ def cmd_debcheck(args):
     if not debs:
         print("Kein Installationspaket vorhanden")
         return 1
+    release = getattr(args, "release", False) is True
     problems = 0
+    if release and not any(deb.name.split("_")[1] == client_version() for deb in debs):
+        problems += 1
+        print(f"FEHLER Für die Version {client_version()} liegt kein Installationspaket vor")
     for deb in debs:
         sig = Path(str(deb) + ".sig")
         identifier = verify_detached(deb, sig) if sig.is_file() else None
         stale = deb.read_bytes() != build_deb(deb.name.split("_")[1]) if deb.name.split("_")[1] == client_version() else False
-        dev = bool(getattr(args, "release", False) is True and identifier in dev_key_ids() and deb.name.split("_")[1] == client_version())
-        if not identifier or stale or dev:
+        foreign = bool(release and identifier and identifier not in release_ids())
+        if foreign:
+            kind = "Entwicklungsschlüssel" if identifier in dev_key_ids() else "nicht freigegebenem Schlüssel"
+            print(f"FEHLER {deb.name}: mit {kind} {identifier} signiert; für ein Release mit dem Release-Schlüssel neu bauen oder entfernen")
+        if not identifier or stale or foreign:
             problems += 1
-            if dev:
-                print(f"FEHLER {deb.name}: mit Entwicklungsschlüssel {identifier} signiert; für ein Release mit dem Release-Schlüssel neu bauen")
-        print(("OK  " if identifier and not stale else "FEHLER ") + deb.name + (f" (Schlüssel {identifier})" if identifier else " Signatur ungültig") + (" weicht von client/ ab: neu bauen" if stale else ""))
+        print(("OK  " if identifier and not stale and not foreign else "FEHLER ") + deb.name + (f" (Schlüssel {identifier})" if identifier else " Signatur ungültig") + (" weicht von client/ ab: neu bauen" if stale else ""))
     return 1 if problems else 0
 
 
@@ -290,11 +328,14 @@ def package_dirs(out):
 
 def cmd_check(args):
     problems = 0
-    if getattr(args, "release", False) is True:
-        for pub in sorted(TRUST.glob("*.pub")):
-            if pub.stem in dev_key_ids():
-                problems += 1
-                print(f"FEHLER deployment/trust/{pub.name}: Entwicklungsschlüssel darf in einem Release kein Vertrauensanker sein (widerrufen und entfernen, siehe docs/UPDATE_SECURITY.md)")
+    release = getattr(args, "release", False) is True
+    if release:
+        for item in foreign_anchors():
+            problems += 1
+            print("FEHLER " + anchor_problem(*item))
+        if not (Path(args.out) / agent_version()).is_dir():
+            problems += 1
+            print(f"FEHLER Für die Agent-Version {agent_version()} liegt kein Paket vor")
     for directory in package_dirs(args.out):
         try:
             manifest, identifier = updater.verify_package((directory / "manifest.json").read_bytes(), (directory / "manifest.sig").read_bytes(), [TRUST])
@@ -306,8 +347,15 @@ def cmd_check(args):
                             continue
                         if (Path(work) / entry["path"]).read_bytes() != source_of(entry["path"]).read_bytes():
                             raise updater.UpdateError("stale", f"{entry['path']} weicht von client/ ab: Paket neu bauen")
-            if getattr(args, "release", False) is True and directory.name == agent_version() and identifier in dev_key_ids():
-                raise updater.UpdateError("dev_key", f"mit Entwicklungsschlüssel {identifier} signiert; für ein Release neu mit dem Release-Schlüssel bauen")
+                if release and identifier not in release_ids():
+                    kind = "Entwicklungsschlüssel" if identifier in dev_key_ids() else "nicht freigegebenem Schlüssel"
+                    raise updater.UpdateError("dev_key", f"mit {kind} {identifier} signiert; für ein Release neu mit dem Release-Schlüssel bauen")
+                if release and manifest["version"] == agent_version():  # ausgelieferte Vertrauensbasis und Widerrufe des aktuellen Pakets
+                    shipped = {x["path"]: (Path(work) / x["path"]).read_bytes() for x in manifest["files"] if x["path"].startswith("trust-")}
+                    if shipped != {"trust-" + pub.name: pub.read_bytes() for pub in TRUST.glob("*.pub")}:
+                        raise updater.UpdateError("trust", "Vertrauensschlüssel im Paket weichen von deployment/trust/ ab: Paket neu bauen")
+                    if dev_key_ids() - set(manifest.get("revoke_keys", [])):
+                        raise updater.UpdateError("revoke", "Das Paket widerruft die Entwicklungsschlüssel nicht (deployment/dev-keys.txt): mit --release neu bauen")
             print(f"OK  {directory.name} (Schlüssel {identifier})")
         except (updater.UpdateError, OSError) as error:
             problems += 1

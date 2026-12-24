@@ -57,19 +57,16 @@ class ReleaseKeyTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 agentpkg.refuse_key_in_repository(Path(directory) / "unter" / "x.key")
 
-    def test_release_check_rejects_a_development_key_in_the_trust_directory(self):
+    def test_release_check_of_this_repository_matches_its_trust_directory(self):
+        """Gilt vor und nach dem Schlüsselwechsel: Solange ein Entwicklungsschlüssel vertraut wird, scheitert die Release-Prüfung. Die Fälle selbst
+        (ohne den Stand dieses Repositories) stehen in tests/test_release_rotation.py."""
+        dev = [p.stem for p in (ROOT / "deployment" / "trust").glob("*.pub") if p.stem in agentpkg.dev_key_ids()]
         result = run("check", "--release")
-        self.assertEqual(result.returncode, 1, result.stdout)
-        self.assertIn("deployment/trust/", result.stdout)
-
-    def test_release_check_flags_the_current_package_signed_with_the_dev_key(self):
-        plain, release = run("check"), run("check", "--release")
-        self.assertEqual(plain.returncode, 0, plain.stdout + plain.stderr)
-        current = (ROOT / "client" / "schullinux-agent").read_text()
-        version = next(l for l in current.splitlines() if l.startswith("VERSION")).split('"')[1]
-        if (ROOT / "agent-packages" / version).is_dir():
-            self.assertEqual(release.returncode, 1, release.stdout)
-            self.assertIn("Entwicklungsschlüssel", release.stdout)
+        if dev:
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn("deployment/trust/" + dev[0], result.stdout)
+        else:
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_no_private_key_is_tracked_or_present_in_the_repository(self):
         listed = subprocess.run(["git", "ls-files", "--cached", "--others", "--exclude-standard"], capture_output=True, text=True, cwd=ROOT)

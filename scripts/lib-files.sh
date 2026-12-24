@@ -58,6 +58,12 @@ sl_install_release() {
  install -m 644 "$src"/client/desktop/* "$dest/client/desktop/"
  install -m 644 "$src"/client/units/* "$dest/client/units/"
  install -m 644 "$src"/deployment/trust/*.pub "$dest/deployment/trust/"
+ # Die Prüfschlüssel unter APP sind Teil des Releases: Ein entfernter (widerrufener) Schlüssel darf nicht liegen bleiben, sonst vertraut ihm der Server weiter
+ # und nennt ihn in der Schulkonfiguration. Eigene Schlüssel gehören nach /etc/schullinux/update-trust.
+ for f in "$dest"/deployment/trust/*.pub; do
+  [[ -e $f || -L $f ]] || continue
+  [[ -f $src/deployment/trust/${f##*/} ]] || { rm -f -- "$f"; echo "Prüfschlüssel ist nicht mehr Teil des Releases und wurde entfernt: ${f##*/}"; }
+ done
  install -m 755 "$src"/deployment/server/*.sh "$dest/deployment/server/"
  [[ ! -d $src/agent-packages ]] || cp -a "$src/agent-packages/." "$dest/agent-packages/"
  # Der Dienst läuft als eigener Benutzer und muss alles lesen, aber nichts ändern können (auch bei restriktiver umask des Aufrufers).
