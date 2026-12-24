@@ -15,7 +15,7 @@ Reihenfolge ist Planung, keine Freigabe einzelner Features oder Releases. Aufgab
 
 0.15.1 / 0.16.0 Stabilisierung und persistenter mTLS-Kanal (WebSocket), Agent 0.8.0, Generationszähler, Zurücklegen von Aufträgen, Range-Download (Testversion, in Vorbereitung, nicht veröffentlicht, nur simuliert gemessen; docs/LASTTEST_0.16.0.md).
 
-0.17.0 Advanced File Management und Zertifikatslebenszyklus (Abnahmekandidat auf `t3/finalize-0-17-0-candidate`, `VERSION` 0.17.0, nicht veröffentlicht, kein Tag, simuliert gemessen; Abnahme durch Codex: UEBERGABE_CODEX_0.17.0.md).
+0.17.0 Advanced File Management, Zertifikatslebenszyklus und abschließende Stabilisierung (Abnahmekandidat auf `release/v0.17.0-rc`, nicht veröffentlicht, kein Tag; Übergabe: UEBERGABE_CODEX_0.17.0.md).
 
 ## Geplant
 - **Zurückgestellt (Entscheidung Andreas, 18.12.2026, wird vorerst nicht benötigt):** Eigener Präsentationsmodus ohne Veyon (ein Encode, Weiterverteilung, Anzeige-Client). In `agent-only` meldet die API dafür eine deutsche Fehlermeldung.
@@ -24,6 +24,7 @@ Reihenfolge ist Planung, keine Freigabe einzelner Features oder Releases. Aufgab
 - **Blocker für die Produktivfreigabe (Entscheidung Andreas, 18.12.2026):** automatische Zertifikatserneuerung der Clients (zweiphasig, Entwurf SICHERHEITSPRUEFUNG_0.16.0.md Abschnitt E; Ziel 0.17.0), Release-Schlüssel statt Entwicklungsschlüssel, erfolgreiche praktische Abnahme.
 - **Entscheidungen (18.12.2026):** 0.15.1 und 0.16.0 getrennt vorbereiten; Aufbewahrung 30 Tage (Uploads, Abgaben, ZIP) und 90 Tage (Prüfungsabgaben), konfigurierbar; bearbeitete Schülerdateien nie überschreiben; Entwicklungsschlüssel kein produktiver Vertrauensschlüssel; Nginx-Ergänzung automatisiert; Browsertest ohne Browser = nicht bestanden; Async-Agentenserver erst nach Praxisabnahme Standard, ASGI/SSE zurückgestellt, kein Veyon-Fallback; Hardware-Mindestanforderungen unverändert bis zu erfolgreichen praktischen Lasttests.
 - Messungen auf echter Hardware; Abgleich der Update-Schlüssel der Schulkonfiguration mit den installierten Schlüsseln am Client (Härtung, docs/ONBOARDING.md).
-- Danach: Entfernen der übrigen Veyon-Abhängigkeiten (Livebild-Rückfall, Prüfungs- und Präsentationsmodus).
+- **Erledigt (24.12.2026):** Veyon-Anbindung entfernt (VEYON_DEPENDENCIES.md).
+- **Vor einem Release, in dieser Reihenfolge:** Codex-Prüfung des Kandidaten; Abnahme am Testserver; Lasttest und C17-037 auf Zielhardware; Schlüsselwechsel nach RELEASING.md (C17-045); Freigabe durch Andreas.
 - 1.0.0 Praktische Abnahme, Last- und Sicherheitstests an echter Hardware.
 - **Offen aus 0.16.0 (nicht durch die neue Versionsnummer erledigt):** Serverneustart und Prozessabbruch mit laufendem Auftrag, Stromunterbrechung, Zertifikatswiderruf bei offenem Kanal, Klonverhalten, Zustellverzug 107 s (P0), praktische Lasttests auf Zielhardware, Entscheidung über den Async-Server als Standard (Entscheidung nach Abnahme durch Codex; Thread-Server bleibt Standard).

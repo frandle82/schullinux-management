@@ -1,5 +1,7 @@
 # Übergabe
 
+**Stand 24.12.2026 (maßgeblich):** abschließende Stabilisierung auf `release/v0.17.0-rc` (lokal, nicht gepusht), Übergabe an Codex in `docs/UEBERGABE_CODEX_0.17.0.md`. Urteil weiterhin **BLOCKIERT**. Nächste Schritte: Codex-Prüfung, Abnahme am Testserver (Update eines Bestands ohne Veyon, Prüfungsende mit getrenntem Agenten, neues Menü), Zielhardware, Schlüsselwechsel (RELEASING.md). Kein Push, Tag, Release oder Installation ohne Freigabe. Die Abschnitte darunter sind Verlauf.
+
 **Stand 23.12.2026:** Entwicklungszweig, Prüfbericht und `main` zusammengeführt; Arbeit geht von `main` aus, frühere Zweignamen unten sind historisch. Gesamturteil weiterhin **BLOCKIERT** (`docs/PRAXISABNAHME_0.17.0.md`): Release-Schlüssel `ab3e0e03b98a5a20` freigeschaltet, aber noch nichts damit signiert (C17-045); die aus `main` übernommenen Härtungen sind am Testserver und an den Testgeräten nachgeprüft (C17-049 dabei gefunden und behoben). Kein Tag, kein Release.
 
 ## Verbindlicher Sitzungsstart

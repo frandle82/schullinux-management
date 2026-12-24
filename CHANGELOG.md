@@ -2,6 +2,20 @@
 
 ## v0.17.0 (Abnahmekandidat, nicht veröffentlicht, kein Tag; `VERSION` 0.17.0)
 
+### Stabilisierung (24.12.2026, Zweig `release/v0.17.0-rc`)
+**Achtung beim Update:** Geräte ohne registrierten Agenten sind danach nicht mehr steuerbar; ohne wirksame `/etc/schullinux/agent.json` gibt es keine Gerätesteuerung.
+
+- **Entfernt:** Veyon-Anbindung (WebAPI, Betriebsarten `agent-first`/`legacy`, „Mit Veyon wiederholen“, Standbild-Rückfall), Präsentationsmodus (ohne Ersatz) und freier Programmaufruf (nur noch Katalog). Vorhandene Veyon-Installationen und Daten bleiben unangetastet.
+- **Menü:** Gruppen Unterricht, Verwaltung, System; auf schmalen Fenstern Menüknopf (C17-016). „Steuerung“ heißt „Programme“.
+- **Datenbanksperren (C17-037):** Schreibvorgänge des Dienstes kommen der Reihe nach an die Sperre; `synchronous=FULL` und alle `fsync` unverändert. Nachweis nur mit künstlich verzögertem Commit, Zielhardware offen.
+- **Datensicherheit (C17-057):** Der Ein-Anfrage-Upload wird vor der Buchung auf den Datenträger geschrieben.
+- **Prüfungsende (C17-054):** Nicht gesperrte und noch nicht bestätigte Geräte werden genannt; das Protokoll zählt Sperrfehler.
+- **Verbindungen (C17-055)** werden ab Python 3.13 wieder zuverlässig geschlossen; die Update-Warnung erkennt auch eine unwirksame `agent.json` (C17-056).
+- **Release-Signierung vorbereitet (C17-045):** `tools/release_rotation.py` für Brücken- und Release-Pakete; `check|debcheck --release` und `publish.yml` lassen nur freigegebene Release-Schlüssel zu; das Server-Update entfernt nicht mehr ausgelieferte Prüfschlüssel. Noch nichts mit dem Release-Schlüssel signiert.
+- **Messwerkzeug:** simulierter Kanal-Client beantwortet das PING; Thread-/Async-Vergleich in `docs/ASYNC_SERVER.md`.
+
+### Funktionsstand
+
 **Advanced File Management und Lebenszyklus der Client-Zertifikate.** Entwicklung auf `feat/v0.17.0-dateiverwaltung` (Basis `049512f`); praktische Abnahme durch Codex (docs/UEBERGABE_CODEX_0.17.0.md). Der Thread-Server bleibt Standard (docs/ASYNC_SERVER.md).
 
 - **Update-Sicherungen (C17-053):** `update.sh` behält nach erfolgreichem Update nur die zwei neuesten eigenen Sicherungen, prüft vor dem Kopieren den freien Platz und entfernt unvollständige Sicherungen.

@@ -69,3 +69,12 @@ Datenträger: Die Datenbank im WAL-Modus erzeugt neben `db.sqlite` die Dateien `
 ## 0.16.0 – Zielwert 50 Clients, drei Lehrkräfte auf 4 Kernen und 4 GB RAM (Stand: simuliert)
 **Die Mindestanforderungen oben bleiben unverändert**; sie werden erst nach den Messungen der Praxisabnahme (PRAXISABNAHME_0.16.0.md, Szenarien 15–18) auf x86-64 mit 4 Kernen/4 GB und auf dem Raspberry Pi 5 geändert. Simulierte Werte (LASTTEST_0.16.0.md, Mac, Loopback): mit dem persistenten Kanal 1,6 % (Leerlauf) und 8,6 % (Betrieb) eines Kerns bei 50 Clients, 5,0 % und 12,1 % bei 200; Dienst-RSS 62 MB bzw. 118 MB; 16 Threads. Das spricht dafür, dass Dienst und Agentenverkehr für 50 Clients nicht der Engpass sind; nicht gemessen sind Nginx, SFTP, ZIP-Erstellung, Betriebssystem, Seitencache, Dateiübertragungen und echte Netze.
 Zusatz bei `engine: async`: je Agent eine dauerhafte Verbindung; Standard `max_connections` 600 (200 Geräte plus Neuverbindungen), `LimitNOFILE` des Dienstes mindestens 4096. Hinter NAT `per_address` anheben. Raspberry Pi 5: SSD statt SD-Karte für den Server; keine Senkung ohne Messung.
+
+## Stabilisierung 0.17.0 – Bewertung anhand der Simulation (24.12.2026)
+**Keine Anforderung wird gesenkt.** Belege der Simulation (LASTTEST_0.17.0.md, ASYNC_SERVER.md; Apple M4, Loopback):
+- 50 Clients: Serverprozess 30 % (async) bzw. 46 % (threads) eines M4-Kerns unter Sammelaktionen, unter 100 MB RSS. 200 Clients: bis 93 % eines Kerns, bis 195 MB RSS.
+- Ein M4-Kern ist deutlich schneller als ein Kern üblicher Serverhardware der Zielklasse; der Faktor ist nicht gemessen, eine Hochrechnung deshalb nicht zulässig.
+- Nicht enthalten: Nginx, TLS der Weboberfläche, SFTP, ZIP, Seitencache, echte Platte. Der bisher einzige Engpass unter Last (C17-037) war der Datenträger, nicht CPU oder RAM.
+- Praktisch liegen nur VM-Läufe vor (PRAXISABNAHME_0.17.0.md), keine Messung auf Zielhardware.
+
+Empfehlung für die Beschaffung unverändert: SSD (keine HDD, keine SD-Karte) für Datenbank und Uploads. Eine Änderung erst nach den Messungen nach „Abnahme je Kapazitätsstufe“, zusätzlich mit `iostat` wegen C17-037.

@@ -1422,3 +1422,28 @@ Zwischenbefunde im Verlauf:
 In den Server-Logs nach Freigabe des Speichers belegt (Safari, Mac): Bibliotheks-Upload (10 kB), Prüfen und Verteilen, Liveansichten, Prüfungsstart, Einsammeln, Prüfungsende; keine Tracebacks. Einzelne Fehlantworten bei Liveansichten (`504` zweimal, `400` einmal) und Bildschirmabrufen (`502` zweimal); nicht untersucht.
 
 **Nicht in den Logs belegt:** großer Upload, WLAN-Ausfall während des Uploads, Fortsetzen nach Schließen des Browsers, ZIP-Download, Archiv-Bestätigung, Abmelden; vom iPad kein schreibender Aufruf nach Freigabe des Speichers.
+
+## Nachtrag: Abschließende Stabilisierung (24.12.2026, nur automatisch geprüft)
+
+**Urteil unverändert: BLOCKIERT.** Auf keinem Gerät ausgeführt. Die Änderungen nach `e5267ff` (Veyon entfernt, Menü, Datenbank-Schreibreihenfolge, Prüfungsende) entwerten die früheren praktischen Nachweise für die betroffenen Bereiche.
+
+| ID | Einstufung | Gegenstand | Stand |
+| --- | --- | --- | --- |
+| C17-016 | P3 | Navigation auf 390 px | behoben (Menü neu), Gerät offen |
+| C17-037 | P2 | `database is locked` | Ursache ergänzt (busy-handler lässt Wartende verhungern), faire Schreibreihenfolge; ext4/Zielhardware **offen** |
+| C17-045 | P1 (nur Release) | Release-Signatur | vorbereitet; Signieren **offen** |
+| C17-054 | P1 | Prüfungsende meldet Erfolg trotz nicht gesperrter Geräte | behoben, praktisch offen |
+| C17-055 | P2 | Verbindungen ab Python 3.13 nicht geschlossen (im Zweig eingeführt und behoben) | behoben |
+| C17-056 | P3 | Update-Warnung prüft nur Vorhandensein der `agent.json` | behoben |
+| C17-057 | P2 | Ein-Anfrage-Upload ohne `fsync` vor der Buchung | behoben |
+| C17-058 | P2 (nur Release) | Server behielt entfernte Prüfschlüssel; Release-Bau lieferte Entwicklungsschlüssel mit aus | behoben |
+| C17-059 | P3 | Wartezeit auf die Schreibsperre im Grenzfall 30 s statt 15 s | **offen** |
+| C17-060 | P3 | `GET /api/exams` nimmt die Schreibsperre, solange Prüfungsaufträge offen oder `unknown` sind | **offen** |
+
+**Zusätzlich praktisch zu prüfen**
+1. Update eines Bestands mit gespeichertem `control_mode=legacy` und eines ohne wirksame `agent.json`; danach Rückstufung auf v0.16.0.
+2. Prüfungsende mit Sperre bei einem getrennten Gerät: Meldung und Karte nennen es; automatisches Ende ebenso.
+3. Alle Unterrichtsaktionen mit angemeldetem Schüler, am Anmeldebildschirm und bei getrenntem Agenten.
+4. Wake-on-LAN mit vorhandener `veyon.json`.
+5. Menü auf Safari (Mac, iPad) und Firefox.
+6. Stoßtest für C17-037 mit `iostat -xt 1` und Zählung von `database is locked` im Journal (Soll 0).

@@ -121,11 +121,23 @@ Vertrag: [KONZEPT_0.17.0_ADVANCED_FILE_MANAGEMENT.md](KONZEPT_0.17.0_ADVANCED_FI
 | --- | --- | --- | --- |
 | 0 | Branch, Worktrees, Baseline | Koordinator | erledigt |
 | 1 | Architekturvertrag, Ursachenanalyse Zustellverzug (P0) | architecture-reviewer | erledigt (Konzept 8/9) |
-| 2a | `storage.py`, `certlife.py`, zentrale Auth, Erneuerungsendpunkte | backend-engineer | in Arbeit |
-| 2b | Agent 0.9.0 (Erneuerung, Zustellverzug), Abschluss-ID am Client | deployment-engineer | in Arbeit |
-| 3 | `transfers.py`, `uploads.py`, `library.py`, `exams_close.py`, Aufbewahrung | backend-engineer | offen |
-| 4 | Nginx-Route Chunk-Upload, Installer, Updater, Paketierung, Migration/Rollback | deployment-engineer | offen |
-| 5 | Oberfläche (REA) | frontend-engineer | offen |
-| 6 | Sicherheitsprüfung, Korrekturen, Nachprüfung | security-reviewer | offen |
-| 7 | Lasttest 10/25/50/100/200 (Simulation), Release-/Rollback-Prüfung | qa-engineer, release-reviewer | offen |
-| 8 | Dokumentation, Übergabe Codex, Abnahmekandidat (lokaler Commit, Patch, Archiv, SHA-256) | Koordinator | offen |
+| 2a | `storage.py`, `certlife.py`, zentrale Auth, Erneuerungsendpunkte | backend-engineer | erledigt |
+| 2b | Agent 0.9.0 (Erneuerung, Zustellverzug), Abschluss-ID am Client | deployment-engineer | erledigt |
+| 3 | `transfers.py`, `uploads.py`, `library.py`, `exams_close.py`, Aufbewahrung | backend-engineer | erledigt |
+| 4 | Nginx-Route Chunk-Upload, Installer, Updater, Paketierung, Migration/Rollback | deployment-engineer | erledigt |
+| 5 | Oberfläche (REA) | frontend-engineer | erledigt |
+| 6 | Sicherheitsprüfung, Korrekturen, Nachprüfung | security-reviewer | erledigt |
+| 7 | Lasttest 10/25/50/100/200 (Simulation), Release-/Rollback-Prüfung | qa-engineer, release-reviewer | erledigt |
+| 8 | Dokumentation, Übergabe Codex, Abnahmekandidat (lokaler Commit, Patch, Archiv, SHA-256) | Koordinator | erledigt |
+
+## 0.17.0 – Abschließende Stabilisierung (24.12.2026, `release/v0.17.0-rc`, Basis `e5267ff`)
+`[x]` = umgesetzt und automatisch geprüft, nicht praktisch abgenommen.
+- [x] C17-037: faire Schreibreihenfolge, fsync beim Ein-Anfrage-Upload. [ ] Nachweis auf ext4/Zielhardware.
+- [x] C17-045: Werkzeug, Sperren, Workflow-Gate, Anleitung. [ ] Signieren und Schlüsselwechsel durch Andreas.
+- [x] Release-Kandidat mit Übergabe. [ ] Unabhängige Prüfung durch Codex.
+- [x] Vergleich Thread-/Async-Server (simuliert, ASYNC_SERVER.md). Standard unverändert.
+- [x] Menü neu gruppiert (REA). [ ] Safari, iPad, Firefox mit neuem Menü.
+- [x] Veyon-Altcode entfernt. [ ] Praxisprüfung Update eines Bestands; Entscheidung zu Agentenanweisungen.
+- [x] Roadmap, Plan, Sicherheitsbericht, Zustandsmatrix konsolidiert.
+- [x] Hardwareanforderungen bewertet: unverändert.
+- [x] Vollständige automatisierte Regression.

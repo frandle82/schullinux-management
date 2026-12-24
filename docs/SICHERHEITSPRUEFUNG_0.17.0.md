@@ -27,3 +27,20 @@ Prüfer: security-reviewer (unabhängig vom Implementierer), reine Quellcodeanal
 
 ## Einschätzung
 Kein bekannter kritischer oder hoher Befund. Keine Produktivfreigabe durch Claude.
+
+## Stabilisierung (24.12.2026, `e5267ff..`)
+Unabhängiger Subagent `security-reviewer`, reine Quellcodeanalyse, ohne Graphify. Kein kritischer Befund.
+
+| Nr | Schwere | Befund | Behandlung |
+|---|---|---|---|
+| S1 (C17-054) | hoch | Prüfungsende meldet Erfolg, auch wenn kein Gerät gesperrt wurde (`end.lock_results` nirgends angezeigt; durch den entfallenen Veyon-Rückfall häufiger) | behoben: Meldung und Prüfungskarte nennen nicht gesperrte und unbestätigte Geräte, Ergebnisse werden nachgelesen, Audit `lock_errors`. Tests in `test_app`, `test_exams_close`, Browsertest |
+| S2 (C17-055) | mittel | `Connection.__del__` verhinderte ab Python 3.13 das Schließen vergessener Verbindungen | behoben; Test schlägt unter 3.13 ohne Korrektur fehl |
+| S3 (C17-056) | mittel | Update-Warnung erkannte nur eine fehlende, keine unwirksame `agent.json` | behoben (`agent_server.config()`); `test_install.sh` |
+| S4 | niedrig | Wartezeit auf die Schreibsperre im ungünstigsten Fall 15 s Warteschlange + 15 s SQLite | **offen**, unter den Zeitlimits von Agent (40 s) und Nginx |
+| S5 | niedrig | `release_rotation.py --commit` führt Code des Commits mit Schlüsselzugriff aus | dokumentiert (RELEASING.md): nur geprüfte Commits |
+
+**Nicht geprüft:** echte Geräte, Signaturen und private Schlüssel, `publish.yml` auf GitHub, Client-Updater/`transfers.py`/`certlife.py` nur an Berührungspunkten. Die Korrekturen zu S1–S3 sind nicht erneut unabhängig geprüft (Teil der Codex-Prüfung).
+
+## Verbleibende offene Punkte dieses Berichts
+Nachprüfung Befund 2 (Aufbewahrungssperre gegen Prüfungsabholung), `transfer_jobs.boot_id` bei NULL, `agent_server.recover` ohne `boot_id`, fehlende Tests (Symlink-Installer, P0 bei Aufbewahrungssperre, Race `put_chunk`), S4.
+

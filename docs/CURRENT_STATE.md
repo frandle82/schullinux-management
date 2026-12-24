@@ -9,7 +9,7 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 | --- | --- | --- | --- | --- |
 | Anmeldung, Rollen, CSRF, Fehlversuch-Sperre (0.11.1) | ja | ja | nein | 0.11.1 |
 | Geräte-, Raum-, Benutzerverwaltung, Protokoll | ja | ja | teilweise (0.6.1) | ja |
-| Veyon: Livebild, Sperren, Nachricht, Programm, Webseite, Abmelden, Neustart, Herunterfahren | ja | nur Attrappen | nein | ja |
+| Veyon-Anbindung | entfernt (Stabilisierung 0.17.0) | ja (Negativtests) | nein | in Testversionen bis 0.16.0 enthalten |
 | Wartungskanal (Status, Updates, Neustart) | ja | ja | ja (Testclient, 2026-12-15) | ja |
 | SFTP-Verteilung und Einsammeln | ja | ja | frühere Version | ja |
 | Profilreset, Abgabensicherung (0.9.2) | ja | ja | nein | 0.11.0 |
@@ -53,16 +53,24 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 - Niedrige Restrisiken aus der Sicherheitsprüfung 0.9.2/0.11.0: zurückgeholte Abgaben erscheinen beim aktuellen Gerät (Präfix `frueher-`); polkit-Sperre gegen linger erst ab polkit 0.106; Sub-UID-Prozesse nur über das Beenden der Benutzer-Slice erfasst; Tastaturbelegung bei mehreren Layout-Gruppen; ein hängender Start blockiert die Meldeschleife des Agenten bis 15 s.
 
 ## Offen
-- Praxisabnahme 0.13.0 (PRAXISABNAHME_0.13.0.md): Serverupdate, Übernahme eines Testclients, zentrales Update, Erstregistrierung, Betrieb ohne Veyon, iPad. Eigener Präsentationsmodus ohne Veyon fehlt (VEYON_MIGRATION.md).
-- Praxisabnahme 0.11.1 (TESTPROZEDUR.md, Update über v0.12.0, da es keinen Tag v0.11.1 gibt) auf dem Testserver, anschließend Entscheidung über die Produktivfreigabe.
-- Praxisabnahme 0.12.0 mit einem Testclient ohne Veyon (PRAXISABNAHME_0.12.0.md), Last auf echter Hardware (LASTTEST_0.12.0.md).
-- Verbleibende Veyon-Abhängigkeiten: VEYON_DEPENDENCIES.md.
-- Praxisabnahme 0.15.0 (PRAXISABNAHME_0.15.0.md): Zielhardware (x86-64 mit 4 Kernen/4 GB, Raspberry Pi 5), 25–200 Clients, iPad/Safari, Agent-Update/Restore, Transfer unter Last, Nginx-Weiterleitung sowie Stromtrennung mit zugestelltem Auftrag. Hardware-Mindestanforderungen bleiben unverändert.
-- Offen aus der Prüfung 0.16.0 (SICHERHEITSPRUEFUNG_0.16.0.md, Abschnitte C–F): Oberfläche (REA) für Aufbewahrungsfristen, Prüfungsergebnis je Gerät und Kanalanzeige; Besitzer von Uploads; `.part`-Reste im Chroot; Zertifikatserneuerung (Blocker Produktivfreigabe); Release-Schlüssel statt Entwicklungsschlüssel (Blocker Produktivfreigabe); Uhrabhängigkeit des Manifests; Praxisprüfung von Verzeichniskonzept, Path-Unit, `rename` im Chroot, Nginx-Skript; Praxisabnahme und Entscheidung über Standard und Hardware-Mindestanforderungen (**unverändert, bis erfolgreiche praktische Lasttests vorliegen**). Die unabhängige Nachprüfung der behobenen hohen und mittleren Befunde ist erfolgt (Abschnitt F, alle bestätigt; neue Befunde behoben oder dokumentiert).
-- Gelöst in 0.15.1/0.16.0 (nicht praktisch bestätigt): Generationszähler bei doppelten offenen Abfragen, Lesewarteschlange des asynchronen Servers (getrennte Pools), fälschbare `pgrep`-Diagnose, nicht verglichene `update_keys`.
-- Offen aus der Prüfung 0.15.0 (Rest): Generationszähler bei doppelten offenen Abfragen desselben Geräts, Lesewarteschlange des asynchronen Servers hinter langen Schreibvorgängen, Entscheidung zu Nginx `X-Accel` (`www-data` kann `/var/lib/schullinux` nicht lesen). Aus 0.14.0: fälschbare `pgrep`-Diagnose, nicht verglichene `update_keys`.
+Maßgeblich: die Befundtabelle und das Urteil in [PRAXISABNAHME_0.17.0.md](PRAXISABNAHME_0.17.0.md). Kurz:
+- Freigabeblocker: Schlüsselwechsel und Release-Signatur (C17-045), C17-037 auf Zielhardware, Lasttest auf Zielhardware, unabhängige Prüfung des Kandidaten.
+- Entscheidungen Andreas: Reserveschlüssel, Versionen 0.9.16/0.9.17, Verschlüsselung des Release-Schlüssels; Anpassung von `AGENTS.md`/`CLAUDE.md`/Veyon-Skill; Async-Server als Standard (vorerst nein).
+- Nach dem Menü- und Veyon-Umbau erneut praktisch zu prüfen: Unterrichtsaktionen, Prüfungsstart/-ende, Browser (Safari, iPad, Firefox), Update eines Bestands.
+- Ältere Praxisabnahmen (0.11.1 bis 0.15.0) sind durch 0.17.0 überholt und bleiben als Protokoll erhalten.
 
-## Stand 0.17.0 (Abnahmekandidat, Branch `t3/finalize-0-17-0-candidate`, nicht veröffentlicht, kein Tag, `VERSION` 0.17.0)
+## Stand 0.17.0 (Abnahmekandidat, Zweig `release/v0.17.0-rc`, nicht veröffentlicht, kein Tag)
+Stabilisierung vom 24.12.2026: **implementiert** und **automatisch getestet**, **praktisch nicht getestet**. Die früheren praktischen Nachweise (PRAXISABNAHME_0.17.0.md) gelten für den Stand `e5267ff` und decken die Änderungen danach nicht ab.
+
+| Bereich (Stabilisierung) | implementiert | automatisch | praktisch | veröffentlicht |
+| --- | --- | --- | --- | --- |
+| Faire Schreibreihenfolge SQLite (C17-037) | ja | ja (verzögerter Commit, macOS) | nein | nein |
+| Release-Signierung, Schlüsselwechsel (C17-045) | vorbereitet | ja (Wegwerfschlüssel) | nein | nein |
+| Betrieb nur mit Agent, Veyon entfernt | ja | ja | nein | nein |
+| Gruppiertes Menü | ja | ja (Chrome 1280/390 px) | nein | nein |
+| Anzeige nicht gesperrter Geräte am Prüfungsende | ja | ja | nein | nein |
+
+### Funktionsstand 0.17.0 (früher)
 Alle Bereiche **implementiert** und **automatisch getestet** (`bash scripts/test.sh`, Ergebnisse in UEBERGABE_CODEX_0.17.0.md); **praktisch nicht getestet**, nicht veröffentlicht, nicht produktiv freigegeben. Simulierte Lasttests: LASTTEST_0.17.0.md (keine Hardwareabnahme). Identität, Prüfsummen und Übergabeweg des Kandidaten: UEBERGABE_CODEX_0.17.0.md. Befunde der unabhängigen Prüfung: C17-001, C17-003 und C17-004 behoben (simuliert/automatisch), **C17-002 (praktische Pflichtnachweise) offen**.
 
 | Bereich | implementiert | automatisch | praktisch | veröffentlicht |
