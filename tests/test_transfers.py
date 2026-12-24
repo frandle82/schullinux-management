@@ -22,6 +22,10 @@ def until(cond, timeout=5.0):
 
 class QueueTest(unittest.TestCase):
     def setUp(self):
+        # Ausnahmen in Hintergrundfäden lassen einen Test sonst nicht scheitern (R17-001)
+        self.thread_errors = []
+        self.addCleanup(setattr, threading, "excepthook", threading.excepthook)
+        threading.excepthook = self.thread_errors.append
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.db = Path(self.tmp.name) / "q.sqlite"
@@ -41,8 +45,7 @@ class QueueTest(unittest.TestCase):
         c.close()
         self.gate = threading.Event()
         self.started = []
-        self.addCleanup(self.gate.set)
-        self.addCleanup(lambda: transfers.wait_idle(5))
+        self.addCleanup(self.stop_workers)  # läuft vor dem Löschen des Verzeichnisses
         for k in ("normal", "exam"):
             transfers._USED[k] = 0
         transfers._JOBS_RUNNING[0] = 0
@@ -50,6 +53,18 @@ class QueueTest(unittest.TestCase):
         transfers.configure(con=con, data=self.tmp.name, executors={k: self.blocking for k in ("distribute", "collect", "exam_collect", "zip")},
                             queue_max=20, per_user_max=5)
         self.alice, self.bob = {"id": 1, "username": "alice"}, {"id": 2, "username": "bob"}
+
+    def stop_workers(self):
+        """Erst freigeben, dann alle Ausführer abwarten. Nicht wait_idle: Ein Faden trägt sich vor seinem letzten pump() aus."""
+        self.gate.set()
+        end = time.monotonic() + 10
+        while time.monotonic() < end:
+            workers = [t for t in threading.enumerate() if t.name == "sl-uebertragung"]
+            if not workers:
+                break
+            workers[0].join(0.05)
+        self.assertEqual(workers, [], "Ausführer läuft noch")
+        self.assertEqual([f"{e.exc_type.__name__}: {e.exc_value}" for e in self.thread_errors], [], "Ausnahme im Ausführer")
 
     def blocking(self, job, items, ctl):
         self.started.append(job["id"])
