@@ -40,6 +40,14 @@ class StartMessageTest(ApiCase):
             row = c.execute("SELECT results FROM exams WHERE id=?", (self.exam,)).fetchone()
         return [e['ok'] for e in json.loads(row[0])['start']['message_results']]
 
+    def test_resolves_lock_jobs_from_exam_end(self):
+        self.add(['failed', 'success'])
+        with app.con() as c:
+            entries = json.loads(c.execute("SELECT results FROM exams WHERE id=?", (self.exam,)).fetchone()[0])['start']['message_results']
+            c.execute("UPDATE exams SET status='ended',results=? WHERE id=?", (json.dumps({'end': {'lock_results': entries}}), self.exam))
+            rows = c.execute("SELECT * FROM exams WHERE id=?", (self.exam,)).fetchall()
+        self.assertEqual([e['ok'] for e in json.loads(app.exam_resolve_messages(rows)[0]['results'])['end']['lock_results']], [False, True])
+
     def test_resolves_from_job_state(self):
         self.add(['success', 'failed', 'expired', 'pending', 'unknown'])
         self.assertEqual(self.shown(), [True, False, False, None, False])

@@ -207,6 +207,9 @@ class WriteOrder(unittest.TestCase):
         del c
         gc.collect()
         self.assert_queue_free()
+        with app.con() as other:  # auch die SQLite-Sperre ist frei, nicht nur der Platz in der Warteschlange
+            other.execute("PRAGMA busy_timeout=50")
+            self.insert(other, 4)
 
     def test_nested_writer_of_the_same_thread_does_not_wait_for_itself(self):
         with app.con() as outer:

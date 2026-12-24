@@ -415,6 +415,16 @@ class AppTest(unittest.TestCase):
     self.assertEqual(self.call(f"/api/exams/{exam['id']}/end",'POST',{},thead)[0],'400 Bad Request')
     self.assertEqual(self.call('/api/exams','POST',{**good,'device_ids':[301],'file_ids':[]},thead)[0],'201 Created')
   finally: app.transfer_to_device,app.sftp=orig
+ def test_exam_end_reports_devices_that_were_not_locked(self):
+  head=self.admin_session()
+  with app.con() as c:
+   c.execute("UPDATE exams SET status='ended' WHERE status='running'")
+   c.execute("INSERT OR IGNORE INTO devices(id,name,host,enabled) VALUES(671,'Ns-1','ns1.local',1)")
+  status,_,r=self.call('/api/exams','POST',{'title':'Ohne Agent','duration_minutes':45,'device_ids':[671]},head);self.assertEqual(status,'201 Created')
+  status,_,r=self.call(f"/api/exams/{r['exam']['id']}/end",'POST',{'collect':False,'lock':True},head);self.assertEqual(status,'200 OK')
+  self.assertEqual([(x['id'],x['ok']) for x in r['exam']['results']['end']['lock_results']],[(671,False)])
+  with app.con() as c:detail=c.execute("SELECT * FROM audit WHERE action='pruefung_ende' ORDER BY rowid DESC LIMIT 1").fetchone()
+  self.assertIn('"lock_errors": 1',' '.join(str(v) for v in dict(detail).values()))
  def test_exam_automatic_end(self):
   head=self.admin_session()
   with app.con() as c:

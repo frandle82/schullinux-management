@@ -166,7 +166,10 @@ PY
 printf '0.0.1\n' > "$APP/VERSION"
 run update.sh "$repo" SCHULLINUX_ETC_DIR="$ETC" > "$root/u.out" 2>&1 || fail 'Update über Neuinstallation fehlgeschlagen'
 grep -q 'agent.json fehlt' "$root/u.out" || fail 'Warnung zu fehlender agent.json fehlt'
-printf '{}\n' > "$ETC/agent.json"; printf 'alt\n' > "$APP/static/presentation.js"
+printf '{}\n' > "$ETC/agent.json"
+run update.sh "$repo" > "$root/u.out" 2>&1 || fail 'Update mit leerer agent.json fehlgeschlagen'
+grep -q 'agent.json fehlt' "$root/u.out" || fail 'Warnung zu unwirksamer agent.json fehlt'
+printf '{"enabled":true,"server_names":["127.0.0.1"]}\n' > "$ETC/agent.json"; printf 'alt\n' > "$APP/static/presentation.js"
 run update.sh "$repo" > "$root/u.out" 2>&1 || fail 'Update mit agent.json fehlgeschlagen'
 ! grep -q 'agent.json fehlt' "$root/u.out" || fail 'Warnung trotz agent.json'
 if [[ ! -e "$repo/static/presentation.js" ]]; then [[ ! -e "$APP/static/presentation.js" ]] || fail 'Altdatei presentation.js blieb liegen'; else cp "$repo/static/presentation.js" "$APP/static/presentation.js"; fi

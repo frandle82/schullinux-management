@@ -40,3 +40,5 @@ git commit -m "build: Release-Signatur, Entwicklungsschlüssel widerrufen"
 ```
 
 Mit Reserveschlüssel dasselbe zweite `--release-pub` angeben. Danach Server-Update, „Pakete prüfen“ (merkt den Widerruf), 0.9.17 freigeben; anschließend Phase 1 und 2 wie oben. Spätere Releases: Agent-Version erhöhen, Phase `release` erneut (keine Brücke mehr nötig).
+
+`release_rotation.py` führt `tools/agentpkg.py` **aus dem gewählten Commit** mit Zugriff auf den privaten Schlüssel aus: nur geprüfte Commits verwenden (vorher `git log` und `git diff <zuletzt geprüft> <Commit> -- tools client/schullinux-updater`).

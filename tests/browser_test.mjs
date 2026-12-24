@@ -161,7 +161,9 @@ try {
   const card=examCard({id:'e',title:'T',username:'admin',status:'ended',started_at:0,ends_at:1,device_ids:[],results:{end:{collection:{download:'#',results}}}});q('#exam-ended').replaceChildren(card);
   const exam=card.textContent.includes('1 von 4 Geräten vollständig eingesammelt')&&card.querySelectorAll('.transfer-result p').length===3&&card.textContent.includes('2 Dateien nicht eingesammelt')&&!card.querySelector('img');
   const examFits=document.documentElement.scrollWidth<=window.innerWidth+1;
-  api=realApi;return {full,skipped,partial,fits,capped,others,exam,examFits};})()`);
+  const locked=examCard({id:'l',title:'T',username:'admin',status:'ended',started_at:0,ends_at:1,device_ids:[1,2],results:{end:{lock_results:[{id:1,ok:false},{id:2,ok:null}]}}});
+  const lockNote=locked.textContent.includes('Am Ende nicht gesperrt: ')&&locked.textContent.includes('Sperre noch nicht bestätigt: ')&&!!locked.querySelector('[role=alert]');
+  api=realApi;return {full,skipped,partial,fits,capped,others,exam,examFits,lockNote};})()`);
  const co=collected.result?.result?.value;if(!co||Object.values(co).some(v=>v!==true))throw Error("Einsammel-Anzeige fehlgeschlagen: "+JSON.stringify(co??collected));
  // 0.17: Dateiverwaltung, Bibliothek, Prüfungsübersicht, Systemzustand, Speicher. Serverrouten, die es im Testserver nicht gibt, werden im Browser durch Attrappen ersetzt (fetch); der Upload läuft gegen den echten Server.
  const chk=(name,r)=>{const v=r.result?.result?.value;if(r.result?.exceptionDetails||!v||!Object.keys(v).length||Object.values(v).some(x=>x!==true))throw Error(name+" fehlgeschlagen: "+JSON.stringify(r.result?.exceptionDetails?.exception?.description??v??r));};

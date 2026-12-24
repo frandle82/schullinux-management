@@ -128,7 +128,10 @@ class Connection(sqlite3.Connection):
  def close(self):
   try:super().close()
   finally:self._leave()
- def __del__(self):self._leave()  # nie geschlossene Verbindung: den Platz nicht behalten
+ def __del__(self):  # nie geschlossene Verbindung: den Platz nicht behalten und die Datei wie ohne diese Methode schließen (ab Python 3.13 tut das der Finalizer)
+  self._leave()
+  finalize=getattr(super(),"__del__",None)
+  if finalize:finalize()
  @staticmethod
  def _where(sql,skip=2):
   return "\"%s\" (%s)"%(" ".join(sql.split())[:50]," < ".join(f"{os.path.basename(f.filename)}:{f.lineno}:{f.name}" for f in reversed(traceback.extract_stack(limit=9)[:-skip])))
@@ -951,8 +954,9 @@ def _distribute_files(devices,files):
    except Exception as e:results.append({"id":x["id"],"ok":False,"error":str(e)})
  return results
 def exam_resolve_messages(rows):
- """Beim Start offene Nachrichtenaufträge nachlesen und endgültige Ergebnisse festhalten (C17-028). ok bleibt None, solange der Auftrag offen ist."""
- opened=lambda results:[e for e in results.get("start",{}).get("message_results",[]) if e.get("ok") is None and e.get("job")]
+ """Offene Nachrichten- und Sperraufträge aus Prüfungsstart und -ende nachlesen und endgültige Ergebnisse festhalten (C17-028). ok bleibt None, solange der Auftrag offen ist."""
+ parts=(("start","message_results"),("end","message_results"),("end","lock_results"))
+ opened=lambda results:[e for part,key in parts for e in results.get(part,{}).get(key,[]) if e.get("ok") is None and e.get("job")]
  rows=[dict(r) for r in rows]
  if not any(opened(json.loads(r["results"])) for r in rows):return rows
  with con() as c:
@@ -1180,7 +1184,7 @@ def download(start,path,filename,env=None,ctype="application/zip"):
   start("206 Partial Content",headers+[("Content-Range",f"bytes {first}-{last}/{size}"),("Content-Length",str(last-first+1))]);return part()
  start("200 OK",headers+[("Content-Length",str(size))]); return FileWrapper(path.open("rb"),65536)
 def mark_exam(exam_id,v):
-  """Ergebnis des Abschlusses in exams.results['end'] übernehmen; die Prüfung wird 'ended', sobald Nachricht und Sperre ausgeführt sind und ein Archiv entstand."""
+  """Ergebnis des Abschlusses in exams.results['end'] übernehmen; die Prüfung wird 'ended', sobald der Abschluss durchlaufen ist oder ein Archiv entstand. Ob die Sperre ankam, steht je Gerät in end.lock_results."""
   with con() as c:
    r=c.execute("SELECT * FROM exams WHERE id=?",(exam_id,)).fetchone()
    if not r or not v:return
@@ -1202,8 +1206,9 @@ def finish_exam(u,d,row,auto=False):
  if auto:
   with con() as c:
    r=c.execute("SELECT results FROM exams WHERE id=?",(row["id"],)).fetchone();res=json.loads(r["results"]);res.setdefault("end",{})["auto"]=True;c.execute("UPDATE exams SET results=? WHERE id=?",(json.dumps(res),row["id"]))
- collection=json.loads(con().execute("SELECT results FROM exams WHERE id=?",(row["id"],)).fetchone()["results"]).get("end",{}).get("collection",{})
- audit(u,"pruefung_ende",ids,{"exam":row["id"],"auto":auto,"collect":bool(d.get("collect")),"lock":bool(d.get("lock")),"collection_errors":sum(1 for x in collection.get("results",[]) if not x["ok"] or x.get("skipped")),"collection_status":collection.get("status"),"collection_counts":collection.get("counts")})
+ with con() as c:end=json.loads(c.execute("SELECT results FROM exams WHERE id=?",(row["id"],)).fetchone()["results"]).get("end",{})
+ collection=end.get("collection",{})
+ audit(u,"pruefung_ende",ids,{"exam":row["id"],"auto":auto,"collect":bool(d.get("collect")),"lock":bool(d.get("lock")),"lock_errors":sum(1 for x in end.get("lock_results",[]) if x.get("ok") is False),"collection_errors":sum(1 for x in collection.get("results",[]) if not x["ok"] or x.get("skipped")),"collection_status":collection.get("status"),"collection_counts":collection.get("counts")})
  with con() as c:return c.execute("SELECT * FROM exams WHERE id=?",(row["id"],)).fetchone()
 def claim_exam(exam_id):
  """Vorabprüfung für das Beenden; die verbindliche Serialisierung (auch zwischen Prozessen) leistet der eindeutige Teilindex von exam_closures."""

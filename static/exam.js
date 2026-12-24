@@ -20,11 +20,16 @@ function renderExamForm() {
 }
 // Nachrichtenaufträge, auf deren Ergebnis noch gewartet wird (ok ist null, C17-028).
 function waitingIds(x) { return ((x.results.start && x.results.start.message_results) || []).filter(r => r.ok == null).map(r => r.id); }
+// Sperre am Prüfungsende: nicht erreichte und noch nicht bestätigte Geräte gehören sichtbar an die Prüfung.
+function lockState(x) { const locks = (x.results.end && x.results.end.lock_results) || []; return { failed: failedNames(locks), pending: locks.filter(r => r.ok == null).map(r => r.id) }; }
 function startNotes(x) {
   const start = x.results.start || {}, notes = [];
   const warn = [...failedNames(start.file_results), ...failedNames(start.message_results)];
   if (warn.length) notes.push(el("p", { className: "state error", role: "alert" }, "Beim Start nicht erreicht: " + [...new Set(warn)].join(", ")));
   if (x.status === "running" && waitingIds(x).length) notes.push(el("p", { className: "hint", role: "status" }, "Rückmeldung zur Startnachricht steht noch aus: " + examNames(waitingIds(x))));
+  const lock = lockState(x);
+  if (lock.failed.length) notes.push(el("p", { className: "state error", role: "alert" }, "Am Ende nicht gesperrt: " + lock.failed.join(", ")));
+  if (lock.pending.length) notes.push(el("p", { className: "hint", role: "status" }, "Sperre noch nicht bestätigt: " + examNames(lock.pending)));
   return notes;
 }
 // Nur die Hinweiszeilen nachladen, damit Fokus und geöffnete Bereiche der Karten erhalten bleiben.
@@ -32,7 +37,7 @@ let startTimer, startRun = 0;
 function stopStartWatch() { startRun++; clearTimeout(startTimer); }
 function watchStart() {
   stopStartWatch();
-  if (!exams.some(x => x.status === "running" && waitingIds(x).length)) return;
+  if (!exams.some(x => (x.status === "running" && waitingIds(x).length) || lockState(x).pending.length)) return;
   const run = startRun;
   startTimer = setTimeout(async () => {
     let fresh = [];
@@ -42,6 +47,7 @@ function watchStart() {
       const n = fresh.find(v => v.id === x.id), box = document.querySelector('[data-start="' + x.id + '"]');
       if (!n || !box) continue;
       x.results.start = n.results.start;
+      x.results.end = n.results.end;
       const notes = startNotes(x);
       if (box.textContent !== notes.map(p => p.textContent).join("")) box.replaceChildren(...notes);
     }
@@ -149,7 +155,8 @@ $("#exam-end-form").addEventListener("submit", async e => {
     $("#exam-end-dialog").close(); if (superviseId === examEnding.id) superviseId = null;
     const col = r.exam.results.end && r.exam.results.end.collection;
     const problems = col ? col.results.filter(incomplete).length : 0;
-    await loadExams(); message("Prüfung beendet" + (col ? ": " + (col.results.length - problems) + " von " + col.results.length + " Abgaben vollständig eingesammelt" : ""), problems > 0);
+    const lock = lockState(r.exam);
+    await loadExams(); message("Prüfung beendet" + (col ? ": " + (col.results.length - problems) + " von " + col.results.length + " Abgaben vollständig eingesammelt" : "") + (lock.failed.length ? ". Nicht gesperrt: " + lock.failed.join(", ") : "") + (lock.pending.length ? ". Sperre noch nicht bestätigt: " + examNames(lock.pending) : ""), problems > 0 || lock.failed.length > 0);
   } catch (err) { $("#exam-end-error").textContent = err.message + (err.status === 502 ? " Häufige Ursache: Das Gerät ist unter der eingetragenen Adresse nicht erreichbar (Adresse geändert oder Gerät aus). Eintrag unter Verwaltung, Geräte prüfen und die Prüfung danach erneut beenden." : ""); } finally { b.disabled = false; }
 });
 

@@ -130,6 +130,6 @@ while IFS= read -r old; do
  if rm -rf -- "$old"; then echo "Alte Sicherung entfernt: $old"; else echo "Hinweis: Alte Sicherung konnte nicht entfernt werden: $old" >&2; fi
 done < <(list_backups)
 echo "Update ${old_version:-unbekannt} → $new_version erfolgreich. Sicherung: $backup"
-if [[ ! -f "$ETC_DIR/agent.json" ]]; then
- echo "WARNUNG: $ETC_DIR/agent.json fehlt. Ohne diese Datei ist KEINE Gerätesteuerung möglich (Status, Bildschirm, Sperren, Nachrichten, Prüfungen). Einrichten nach deployment/README.md, Abschnitt \"SchulLinux-Agent\", danach: systemctl restart schullinux" >&2
+if ! (cd "$APP_DIR" && SCHULLINUX_AGENT_CONFIG="$ETC_DIR/agent.json" python3 -B -c 'import sys,agent_server; sys.exit(0 if agent_server.config() else 1)') >/dev/null 2>&1; then
+ echo "WARNUNG: $ETC_DIR/agent.json fehlt, ist ungültig oder nicht aktiviert. Ohne diese Datei ist KEINE Gerätesteuerung möglich (Status, Bildschirm, Sperren, Nachrichten, Prüfungen). Einrichten nach deployment/README.md, Abschnitt \"SchulLinux-Agent\", danach: systemctl restart schullinux" >&2
 fi
