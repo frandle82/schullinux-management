@@ -12,6 +12,7 @@
 - **Prüfungsende (C17-054):** Nicht gesperrte und noch nicht bestätigte Geräte werden genannt; das Protokoll zählt Sperrfehler.
 - **Verbindungen (C17-055)** werden ab Python 3.13 wieder zuverlässig geschlossen; die Update-Warnung erkennt auch eine unwirksame `agent.json` (C17-056).
 - **Release-Signierung vorbereitet (C17-045):** `tools/release_rotation.py` für Brücken- und Release-Pakete; `check|debcheck --release` und `publish.yml` lassen nur freigegebene Release-Schlüssel zu; das Server-Update entfernt nicht mehr ausgelieferte Prüfschlüssel. Noch nichts mit dem Release-Schlüssel signiert.
+- **Agent 0.9.16 (Brückenversion, C17-045):** Nur die Versionsnummer; das Paket verteilt den öffentlichen Release-Schlüssel an Testgeräte. Noch nicht gebaut.
 - **Messwerkzeug:** simulierter Kanal-Client beantwortet das PING; Thread-/Async-Vergleich in `docs/ASYNC_SERVER.md`.
 
 ### Funktionsstand
