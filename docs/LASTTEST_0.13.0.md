@@ -1,6 +1,6 @@
 # Lasttest 0.13.0
 
-**Alles hier ist SIMULIERT.** Python-Threads statt Clients, derselbe Prozess, kein TLS, kein Netz, kein Veyon, Entwicklungsrechner (macOS, Apple-Prozessor), nicht Raspberry Pi 5. Die CPU-Werte enthalten die simulierten Agenten selbst und sind keine Serverlast; sie belegen Skalierungsverhalten und Fehlerfreiheit, nicht Leistung der Zielhardware. Echte Messung: offen (PRAXISABNAHME_0.13.0.md).
+**Alles hier ist SIMULIERT.** Python-Threads statt Clients, derselbe Prozess, kein TLS, kein Netz, kein Veyon, Entwicklungsrechner (macOS, Apple-Prozessor), nicht Raspberry Pi 5. Die CPU-Werte enthalten die simulierten Agenten selbst und sind keine Serverlast; sie belegen Skalierungsverhalten und Fehlerfreiheit, nicht Leistung der Zielhardware. Echte Messung: offen (archiv/PRAXISABNAHME_0.13.0.md).
 
 ## Agent-Aufträge (tools/loadtest.py, je 10 s) – Rohdaten: lasttest-0.13.0-simuliert.json
 | Szenario | Geräte | Lehrkräfte | Aktion p95 | Sammelaktion bis vollständig (max) | Heartbeat p95 | Fehler |

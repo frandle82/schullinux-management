@@ -1,6 +1,6 @@
 # Live-Ansicht (Phase 3): Entwurf
 
-Status: Einzelansicht am Gerät bestätigt (0.9.0/0.9.1); Kartenströme und adaptive Stufen (0.10.0) nur automatisch getestet. Lasttest: [LASTTEST.md](LASTTEST.md). Der Machbarkeitstest (`tools/live-spike.py`) lief am 16. Dezember 2026 an einem Xubuntu-Client mit Safari auf dem iPad.
+Status: Einzelansicht am Gerät bestätigt (0.9.0/0.9.1); Kartenströme und adaptive Stufen (0.10.0) nur automatisch getestet. Lasttest: [LASTTEST.md](LASTTEST.md). Der Machbarkeitstest (`tools/live-spike.py`, inzwischen entfernt) lief am 16. Dezember 2026 an einem Xubuntu-Client mit Safari auf dem iPad.
 
 ## Aufbau
 - Sitzungs-Agent in der X11-Schülersitzung: `ximagesrc` → H.264 → `webrtcbin` (GStreamer). Er spricht nur lokal mit `slmc-agent`.

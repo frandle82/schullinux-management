@@ -37,7 +37,7 @@ Nur an Testgeräten ohne echte Schülerdaten. Vorher je Client: `setup.sh profil
 
 ## P2. Live-Dashboard (0.10.0)
 
-Vorher Agent-Installer erneut ausführen und Schüler neu anmelden (Agent 0.4.0). Last und Dauer: [LASTTEST.md](LASTTEST.md).
+Vorher Agent-Installer erneut ausführen und Schüler neu anmelden (Agent 0.4.0). Last und Dauer: [LASTTEST.md](../LASTTEST.md).
 
 | Nr | Schritt | Erwartet | Ergebnis |
 | --- | --- | --- | --- |
@@ -51,7 +51,7 @@ Vorher Agent-Installer erneut ausführen und Schüler neu anmelden (Agent 0.4.0)
 
 ## P3. Fernsteuerung (0.11.0)
 
-Nur an Testgeräten. Vorher je Client `FERNSTEUERUNG=1` mit dem Agent-Installer, danach Schüler neu anmelden (Agent 0.5.0). Vertrag: [REMOTE_CONTROL.md](REMOTE_CONTROL.md).
+Nur an Testgeräten. Vorher je Client `FERNSTEUERUNG=1` mit dem Agent-Installer, danach Schüler neu anmelden (Agent 0.5.0). Vertrag: [REMOTE_CONTROL.md](../REMOTE_CONTROL.md).
 
 | Nr | Schritt | Erwartet | Ergebnis |
 | --- | --- | --- | --- |

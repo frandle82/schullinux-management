@@ -14,11 +14,11 @@ Python-Suite, Update- und Rollback-Test (alle Updatepfade), Profilreset-Test und
 
 ## Änderungen in 0.10.0 (nur Testserver)
 
-140 Python-Tests, Update/Rollback, Profilreset- und Browsertest erfolgreich (16. Dezember 2026, macOS). Vorschauen nur mit Attrappen geprüft; Abnahme: docs/PRAXISABNAHME.md P2, docs/LASTTEST.md.
+140 Python-Tests, Update/Rollback, Profilreset- und Browsertest erfolgreich (16. Dezember 2026, macOS). Vorschauen nur mit Attrappen geprüft; Abnahme: docs/archiv/PRAXISABNAHME.md P2, docs/LASTTEST.md.
 
 ## Änderungen in 0.9.2 (nur Testserver)
 
-118 Python-Tests, Update/Rollback, Profilreset- und Browsertest erfolgreich (16. Dezember 2026, macOS). Profilreset, Abgabensicherung, Einsammeln und Wiederverbindung der Live-Ansicht sind nur mit Attrappen geprüft. Praktische Schritte: docs/PRAXISABNAHME.md, Abschnitt P1.
+118 Python-Tests, Update/Rollback, Profilreset- und Browsertest erfolgreich (16. Dezember 2026, macOS). Profilreset, Abgabensicherung, Einsammeln und Wiederverbindung der Live-Ansicht sind nur mit Attrappen geprüft. Praktische Schritte: docs/archiv/PRAXISABNAHME.md, Abschnitt P1.
 
 ## Änderungen in 0.9.1 (nur Testserver)
 
@@ -30,13 +30,13 @@ Python-Suite, Update- und Rollback-Test (alle Updatepfade), Profilreset-Test und
 
 ## Änderungen in 0.8.0 (nur Testserver)
 
-95 Python-Tests, Update/Rollback und Browsertest erfolgreich (16. Dezember 2026, macOS). Praktisch bestanden: A.7–A.10 (docs/PRAXISABNAHME.md). Die Schulnetz-Einstellung ist nicht praktisch geprüft.
+95 Python-Tests, Update/Rollback und Browsertest erfolgreich (16. Dezember 2026, macOS). Praktisch bestanden: A.7–A.10 (docs/archiv/PRAXISABNAHME.md). Die Schulnetz-Einstellung ist nicht praktisch geprüft.
 
 ## Änderungen in 0.7.0 (nicht praktisch abgenommen)
 
 0.7.0 wird auf Entscheidung von Andreas vor der Praxisabnahme veröffentlicht, um sie auf einem Testserver durchzuführen. Stand der automatischen Tests: 92 Python-Tests, Update/Rollback und Browsertest.
 
-`bash scripts/test.sh` erfolgreich am 16. Dezember 2026 (macOS, lokales Chrome): 42 Backend-/Release-Tests, Update/Rollback, Hilfsskript, Browsertest. Neu abgedeckt, nur gegen Attrappen: Wiederverwendung und Neuaufbau der WebAPI-Leseverbindungen (401, 429, 503, Leerlauf, volle Grenze, abschaltbar), getrennte Kontingente, Anmeldung gegen gleichzeitiges Zurücksetzen/Löschen, doppeltes Prüfungsende, parallele Aktionen, gleichzeitige Anfragen am echten Server-Socket, Geräte-Reservierung beim Prüfungsstart, Zeitstempel im Screenshot-ZIP, Vorschauen nur im Sichtbereich, Fehlerabstand und Vorrang der Einzelansicht. Nicht geprüft: echtes Veyon, Last, Debian 13 / Python 3.13. Praxisabnahme: [docs/PRAXISABNAHME.md](docs/PRAXISABNAHME.md).
+`bash scripts/test.sh` erfolgreich am 16. Dezember 2026 (macOS, lokales Chrome): 42 Backend-/Release-Tests, Update/Rollback, Hilfsskript, Browsertest. Neu abgedeckt, nur gegen Attrappen: Wiederverwendung und Neuaufbau der WebAPI-Leseverbindungen (401, 429, 503, Leerlauf, volle Grenze, abschaltbar), getrennte Kontingente, Anmeldung gegen gleichzeitiges Zurücksetzen/Löschen, doppeltes Prüfungsende, parallele Aktionen, gleichzeitige Anfragen am echten Server-Socket, Geräte-Reservierung beim Prüfungsstart, Zeitstempel im Screenshot-ZIP, Vorschauen nur im Sichtbereich, Fehlerabstand und Vorrang der Einzelansicht. Nicht geprüft: echtes Veyon, Last, Debian 13 / Python 3.13. Praxisabnahme: [docs/archiv/PRAXISABNAHME.md](docs/archiv/PRAXISABNAHME.md).
 
 ## Automatisiert erfolgreich
 

@@ -1,8 +1,8 @@
 # SchulLinux Management Center
 
-Version **0.17.0** (Abnahmekandidat, Testversion, noch nicht praktisch abgenommen, nur Testserver; siehe CHANGELOG.md und docs/UEBERGABE_CODEX_0.17.0.md): Dateiverwaltung mit Übertragungswarteschlange, Upload in Stücken, Materialbibliothek und Zertifikatserneuerung; Einrichtung neuer Schülercomputer über das Dashboard (Geräteeinrichtung) und das Programm „SchulLinux Einrichtung“ ohne Fingerabdruck-Eingabe, zentrale signierte Agent-Updates, Benutzeranzeige und Screenshots ohne Veyon, Betriebsart `agent-only`. Abnahme: [docs/PRAXISABNAHME_0.14.0.md](docs/PRAXISABNAHME_0.14.0.md).
+Version **0.17.0** (Abnahmekandidat, Testversion, noch nicht praktisch abgenommen, nur Testserver; siehe CHANGELOG.md und docs/UEBERGABE_CODEX_0.17.0.md): Dateiverwaltung mit Übertragungswarteschlange, Upload in Stücken, Materialbibliothek und Zertifikatserneuerung; Einrichtung neuer Schülercomputer über das Dashboard (Geräteeinrichtung) und das Programm „SchulLinux Einrichtung“ ohne Fingerabdruck-Eingabe, zentrale signierte Agent-Updates, Benutzeranzeige und Screenshots ohne Veyon, Betriebsart `agent-only`. Abnahme: [docs/archiv/PRAXISABNAHME_0.14.0.md](docs/archiv/PRAXISABNAHME_0.14.0.md).
 
-## Entwicklung mit Claude Code und Antigravity
+## Entwicklung mit Claude Code
 
 ```bash
 git clone https://github.com/frandle82/schullinux-management.git
@@ -10,12 +10,12 @@ cd schullinux-management
 git status --short --branch
 ```
 
-Privates Repository: GitHub-Anmeldung mit Entwicklungsberechtigung erforderlich. Produktions-Deploy-Key nicht verwenden. Ordner in Antigravity öffnen oder im Terminal `claude` starten. Einstieg: [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [GEMINI.md](GEMINI.md), [Übergabe](docs/HANDOVER.md). Graphify optional separat einrichten. Stabilisierung-Zweig vor Weiterarbeit mit main abgleichen. Keine Produktionsinstallation aus dem Entwicklungscheckout.
+Privates Repository: GitHub-Anmeldung mit Entwicklungsberechtigung erforderlich. Produktions-Deploy-Key nicht verwenden. Im Terminal `claude` starten. Einstieg: [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [Übergabe](docs/HANDOVER.md). Graphify optional separat einrichten. Stabilisierung-Zweig vor Weiterarbeit mit main abgleichen. Keine Produktionsinstallation aus dem Entwicklungscheckout.
 
 **Sicherheitshinweis:** Neuinstaller und SFTP-Synchronisation haben offene Risiken (siehe deployment/README.md und docs/CURRENT_STATE.md). Keine Produktionsfreigabe. Eine kryptografische Signaturprüfung des Release-Launchers ist nicht bestätigt.
 
 ## Neu in 0.14.0: Computer einrichten, ohne Anleitung außerhalb des Dashboards
-- Dashboard → **Geräteeinrichtung** → Neues Gerät einrichten (vier Schritte); am Computer mit dem Code auf `/setup` das Setup-Paket laden; ganze Räume unter „Mehrere Geräte einrichten“. Vertrauensmodell: [docs/ONBOARDING.md](docs/ONBOARDING.md), Anleitungen: [docs/ANLEITUNGEN_0.14.0.md](docs/ANLEITUNGEN_0.14.0.md), Abnahme: [docs/PRAXISABNAHME_0.14.0.md](docs/PRAXISABNAHME_0.14.0.md).
+- Dashboard → **Geräteeinrichtung** → Neues Gerät einrichten (vier Schritte); am Computer mit dem Code auf `/setup` das Setup-Paket laden; ganze Räume unter „Mehrere Geräte einrichten“. Vertrauensmodell: [docs/ONBOARDING.md](docs/ONBOARDING.md), Anleitungen: [docs/ANLEITUNGEN_0.14.0.md](docs/ANLEITUNGEN_0.14.0.md), Abnahme: [docs/archiv/PRAXISABNAHME_0.14.0.md](docs/archiv/PRAXISABNAHME_0.14.0.md).
 
 ## Seit 0.13.0: Agenten zentral verwalten
 - Server (Terminal am Managementserver): `sudo schullinux-update v0.14.0`. Danach im Dashboard: **Geräteeinrichtung → Agenten und Updates**, Pakete prüfen und freigeben, „Veraltete auswählen“ → Aktualisieren ([docs/AGENT_MANAGEMENT.md](docs/AGENT_MANAGEMENT.md)).
@@ -108,4 +108,4 @@ Schülerordner werden nicht gelöscht.
 
 ## Erforderliche Praxistests
 
-Vor dem Einsatz müssen ein echtes Schülergerät mit Agent und die Schul-PKI geprüft werden: Registrierung, TLS-Zertifikatskette, Bildschirmbild, Sperren/Entsperren, Nachricht, Start von erlaubtem Programm/HTTPS-URL sowie Neustart/Herunterfahren. Ablauf: [docs/PRAXISABNAHME.md](docs/PRAXISABNAHME.md). Die Dateiverwaltung muss zusätzlich mit mehreren Geräten, großen Dateien und einem automatischen Schülerprofil-Reset abgenommen werden. Diese Funktionen lassen sich ohne reale Endgeräte nicht aussagekräftig automatisiert bestätigen.
+Vor dem Einsatz müssen ein echtes Schülergerät mit Agent und die Schul-PKI geprüft werden: Registrierung, TLS-Zertifikatskette, Bildschirmbild, Sperren/Entsperren, Nachricht, Start von erlaubtem Programm/HTTPS-URL sowie Neustart/Herunterfahren. Ablauf: [docs/archiv/PRAXISABNAHME.md](docs/archiv/PRAXISABNAHME.md). Die Dateiverwaltung muss zusätzlich mit mehreren Geräten, großen Dateien und einem automatischen Schülerprofil-Reset abgenommen werden. Diese Funktionen lassen sich ohne reale Endgeräte nicht aussagekräftig automatisiert bestätigen.

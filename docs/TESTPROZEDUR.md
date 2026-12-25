@@ -1,6 +1,6 @@
 # Testprozedur: praktische Abnahme 0.9.2 bis 0.11.0
 
-Diese Prozedur führt die Praxisabnahme in einer festen Reihenfolge durch. Die Einzelschritte mit Erwartung stehen in [PRAXISABNAHME.md](PRAXISABNAHME.md) (P1 bis P3), die Lastszenarien in [LASTTEST.md](LASTTEST.md), der Vertrag der Fernsteuerung in [REMOTE_CONTROL.md](REMOTE_CONTROL.md). Hier stehen Reihenfolge, Vorbereitung, Prüfbefehle, Abbruchregeln und die Freigabeentscheidung.
+Diese Prozedur führt die Praxisabnahme in einer festen Reihenfolge durch. Die Einzelschritte mit Erwartung stehen in [archiv/PRAXISABNAHME.md](archiv/PRAXISABNAHME.md) (P1 bis P3), die Lastszenarien in [LASTTEST.md](LASTTEST.md), der Vertrag der Fernsteuerung in [REMOTE_CONTROL.md](REMOTE_CONTROL.md). Hier stehen Reihenfolge, Vorbereitung, Prüfbefehle, Abbruchregeln und die Freigabeentscheidung.
 
 Die automatischen Tests (`scripts/test.sh`) laufen nur gegen Attrappen. **Ein bestandener Lauf ersetzt keinen Schritt dieser Prozedur.** Ergebnisse werden von einem Menschen eingetragen; ein Schritt ohne Eintrag gilt als nicht geprüft.
 
@@ -21,9 +21,9 @@ Die automatischen Tests (`scripts/test.sh`) laufen nur gegen Attrappen. **Ein be
 ## 1. Vorbereitung Server
 
 1. Stand auf dem Testserver prüfen: `git -C CHECKOUT rev-parse HEAD`, `cat CHECKOUT/VERSION` (erwartet `0.11.0`).
-2. Eigene Testinstanz neben der laufenden Installation starten (siehe PRAXISABNAHME.md, „Testinstanz“), danach `ssh -L 8001:127.0.0.1:8001 ADMIN@SERVER`. Alternativ den Testserver direkt aktualisieren (`sudo schullinux-update v0.11.0` nur auf dem Testserver und nur nach Freigabe; Sicherung wird automatisch angelegt).
+2. Eigene Testinstanz neben der laufenden Installation starten (siehe archiv/PRAXISABNAHME.md, „Testinstanz“), danach `ssh -L 8001:127.0.0.1:8001 ADMIN@SERVER`. Alternativ den Testserver direkt aktualisieren (`sudo schullinux-update v0.11.0` nur auf dem Testserver und nur nach Freigabe; Sicherung wird automatisch angelegt).
 3. `systemctl status schullinux` ist aktiv; `journalctl -u schullinux -n 50` ohne Tracebacks; `/etc/schullinux/agent.json` vorhanden, TCP 8444 aus dem Schulnetz erreichbar.
-4. Dashboard-Anmeldung als Admin und als Lehrkraft funktioniert (Schritt 1.1 in PRAXISABNAHME.md).
+4. Dashboard-Anmeldung als Admin und als Lehrkraft funktioniert (Schritt 1.1 in archiv/PRAXISABNAHME.md).
 
 ## 2. Vorbereitung Clients
 
@@ -51,7 +51,7 @@ Der Schüler meldet sich neu an (Sitzungs-Agent 0.11.0). Im Dashboard ist der Cl
 
 ## 3. Regression: bisherige Funktionen (Rauchtest)
 
-Zuerst, damit Fehler nicht neuen Funktionen angelastet werden. Reihenfolge laut PRAXISABNAHME.md, Abschnitte 1 bis 4a, mindestens:
+Zuerst, damit Fehler nicht neuen Funktionen angelastet werden. Reihenfolge laut archiv/PRAXISABNAHME.md, Abschnitte 1 bis 4a, mindestens:
 
 1. Anmeldung, Geräteliste, Vorschaubild (1.1, 1.2).
 2. Unterrichtsaktionen je ein Mal: Sperren/Entsperren, Nachricht, Webseite, Programm (2.x). Herunterfahren und Neustart zuletzt.
@@ -62,7 +62,7 @@ Erwartung: kein Unterschied zu 0.9.1. Jede Abweichung ist ein Fehler, auch wenn 
 
 ## 4. Phase 1: Datensicherheit (P1)
 
-Nur an Testgeräten. Tabelle P1.1 bis P1.11 in PRAXISABNAHME.md. Konkrete Hilfen:
+Nur an Testgeräten. Tabelle P1.1 bis P1.11 in archiv/PRAXISABNAHME.md. Konkrete Hilfen:
 
 ```bash
 # P1.1  als schueler (Konsole oder ssh), danach neu starten

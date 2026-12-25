@@ -1,6 +1,6 @@
 ---
 name: architecture-reviewer
-description: Review complex architecture, migrations, Veyon and SFTP security risks.
+description: Review complex architecture, migrations and SFTP security risks.
 tools: Read, Glob, Grep, Bash, Skill
 model: opus
 effort: high

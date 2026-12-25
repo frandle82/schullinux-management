@@ -48,7 +48,7 @@ Der SPKI-Fingerabdruck (öffentlicher Schlüssel statt ganzes Zertifikat) bleibt
 ## Zertifikatswechsel
 
 - Erneuerung mit demselben Schlüssel: nichts zu tun (SPKI-Pin).
-- Neuer Schlüssel: neue Schulkonfiguration exportieren und für neue Einrichtungen verwenden. Registrierte Agenten sprechen über den eigenen Agentenkanal mit der Agenten-Zertifizierungsstelle; das Verhalten bei einem Wechsel des Webzertifikats auf echten Geräten ist nicht praktisch geprüft (docs/PRAXISABNAHME_0.14.0.md).
+- Neuer Schlüssel: neue Schulkonfiguration exportieren und für neue Einrichtungen verwenden. Registrierte Agenten sprechen über den eigenen Agentenkanal mit der Agenten-Zertifizierungsstelle; das Verhalten bei einem Wechsel des Webzertifikats auf echten Geräten ist nicht praktisch geprüft (docs/archiv/PRAXISABNAHME_0.14.0.md).
 - Meldet die Einrichtung „Serveridentität nicht bestätigt“, wird der Code **nicht** gesendet.
 
 ## Schutzmaßnahmen
@@ -73,4 +73,4 @@ Der SPKI-Fingerabdruck (öffentlicher Schlüssel statt ganzes Zertifikat) bleibt
 - Die Reparatur nimmt Agentenadresse und Zertifizierungsstelle nur aus der root-eigenen `/etc/schullinux/school.json`, nie aus dem Agentenverzeichnis.
 - Eine Schulkonfiguration aus einer Datei beweist ihre Herkunft nicht selbst: Der Administrator bestätigt den Fingerabdruck aus dem Dashboard (GUI-Eingabefeld, CLI `--config-fingerprint`). Erst danach wird gesendet und gespeichert.
 
-Details: SICHERHEITSPRUEFUNG_0.14.0.md.
+Details: archiv/SICHERHEITSPRUEFUNG_0.14.0.md.

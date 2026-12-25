@@ -35,4 +35,4 @@ Die Kopfzeile fasst zusammen und nennt den Grund. Schwellen (Konstanten oben in 
 - CPU-Prozent gilt für den ganzen Rechner, nicht nur für SchulLinux. Auf einem dedizierten Server ist das gewollt.
 - Netzraten summieren alle Schnittstellen außer `lo`; auf einem Rechner mit mehreren Schnittstellen zählt Durchgangsverkehr doppelt.
 - Kein Verlauf über den Seitenaufruf hinaus (nur ein kurzer Verlauf im Browser). Langzeitwerte liefern `journalctl`, `sar` oder ein vorhandenes Monitoring der Schule.
-- Prüfung am echten Debian 13 und am iPad steht aus (PRAXISABNAHME_0.15.0.md). Getestet ist die Auswertung gegen ein nachgebautes `/proc`.
+- Prüfung am echten Debian 13 und am iPad steht aus (archiv/PRAXISABNAHME_0.15.0.md). Getestet ist die Auswertung gegen ein nachgebautes `/proc`.

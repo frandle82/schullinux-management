@@ -17,6 +17,6 @@
 - Der Präsentationsmodus entfällt ersatzlos; Programme starten nur aus dem Katalog.
 
 ## Offen für Andreas
-`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.claude/`, `.agent/` nennen noch Veyon-WebAPI, Skill und Subagent `veyon`. Agentenanweisungen wurden nicht ohne Freigabe geändert.
+Die Agentenanweisungen wurden mit Freigabe von Andreas bereinigt: Skill und Subagent `veyon`, `.agent/` und `GEMINI.md` sind entfernt. Offen: `client/schullinux-maint` fragt noch die installierte Veyon-Version ab; die Änderung folgt mit dem nächsten Agentenpaket (0.18).
 
-Frühere Stände: [VEYON_MIGRATION.md](VEYON_MIGRATION.md) (historisch).
+Frühere Stände: [archiv/VEYON_MIGRATION.md](archiv/VEYON_MIGRATION.md) (historisch).

@@ -39,7 +39,7 @@ Danach aktualisiert Geräteeinrichtung → Agenten und Updates zentral. Ein bere
 - Dateiübertragung und Wartung erscheinen im Assistenten nur dann als wählbar, wenn der Server den jeweiligen Schlüssel hat (Voraussetzungen, Schritt 1).
 
 ## Voraussetzungen und Grenzen
-Xubuntu/Ubuntu ab 22.04 (Debian ab 12), X11. Das .deb wurde unter macOS gebaut und strukturell geprüft, **nicht** mit `dpkg` installiert; das GTK-Einrichtungsprogramm wurde nie auf einem echten Desktop ausgeführt (PRAXISABNAHME_0.14.0.md).
+Xubuntu/Ubuntu ab 22.04 (Debian ab 12), X11. Das .deb wurde unter macOS gebaut und strukturell geprüft, **nicht** mit `dpkg` installiert; das GTK-Einrichtungsprogramm wurde nie auf einem echten Desktop ausgeführt (archiv/PRAXISABNAHME_0.14.0.md).
 
 ## Zurück
 `sudo apt remove schullinux-client` entfernt nur die Installationsdateien; der Agent bleibt. Agent wiederherstellen: Agenten und Updates → Vorherige Version wiederherstellen. Außerbetriebnahme: Hilfe „Gerät sicher außer Betrieb nehmen“ in Diagnose und Reparatur.

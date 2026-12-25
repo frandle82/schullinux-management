@@ -1,6 +1,6 @@
 # Implementierungsplan
 
-Verbindliche Übersicht über offene und erledigte Aufgaben ab v0.9.1. Status: `[ ]` offen, `[x]` umgesetzt und **automatisch** geprüft, `[P]` praktisch am Gerät bestätigt (nur durch einen Menschen, Protokoll in [PRAXISABNAHME.md](PRAXISABNAHME.md)). Ein `[x]` ist keine Abnahme.
+Verbindliche Übersicht über offene und erledigte Aufgaben ab v0.9.1. Status: `[ ]` offen, `[x]` umgesetzt und **automatisch** geprüft, `[P]` praktisch am Gerät bestätigt (nur durch einen Menschen, Protokoll in [archiv/PRAXISABNAHME.md](archiv/PRAXISABNAHME.md)). Ein `[x]` ist keine Abnahme.
 
 Je Phase ein lokaler Branch. Push, Tag, Release und Installation nur nach ausdrücklicher Freigabe.
 
@@ -30,7 +30,7 @@ Branch `feat/v0.9.2-stabilisierung`, Ausgang `5dec567` (0.9.1).
 - [x] **P1.7** Abnahmekriterien, Status, Roadmap, Handover, Änderungsprotokoll, Version 0.9.2.
 
 ### Prüfergebnis
-Unabhängige Sicherheits- und QA-Prüfung: kein kritischer oder hoher Befund; die mittleren (volle Platte, hängender Boot-Reset, hängendes Einsammeln, Dateisystemprüfung, Upgrade-Anleitung) sind behoben. Offene niedrige Punkte in CURRENT_STATE.md. Ablauf der Abnahme: PRAXISABNAHME.md, Abschnitt P1 (noch offen).
+Unabhängige Sicherheits- und QA-Prüfung: kein kritischer oder hoher Befund; die mittleren (volle Platte, hängender Boot-Reset, hängendes Einsammeln, Dateisystemprüfung, Upgrade-Anleitung) sind behoben. Offene niedrige Punkte in CURRENT_STATE.md. Ablauf der Abnahme: archiv/PRAXISABNAHME.md, Abschnitt P1 (noch offen).
 
 ### Abnahmekriterien (praktisch)
 - Schüler mit `crontab` (@reboot), `at`-Auftrag und linger: Neustart → LightDM erscheint, kein Schülerprozess, Profil zurückgesetzt.
@@ -46,7 +46,7 @@ Unabhängige Sicherheits- und QA-Prüfung: kein kritischer oder hoher Befund; di
 - [x] P2.5 Automatische Tests und Lasttest-Szenarien.
 - [x] P2.6 Sicherheits- und QA-Prüfung, Dokumentation.
 
-Prüfung: Sicherheit und QA ohne kritische oder hohe Befunde; Befunde (Gerät deaktivieren, Startplätze, Ende der Verbindungsschleife, 403, 10-Minuten-Abbruch, Protokollflut) behoben. Offen (niedrig): Ein hängender Start blockiert die Meldeschleife des Agenten bis 15 s. Abnahme: PRAXISABNAHME.md P2 und LASTTEST.md.
+Prüfung: Sicherheit und QA ohne kritische oder hohe Befunde; Befunde (Gerät deaktivieren, Startplätze, Ende der Verbindungsschleife, 403, 10-Minuten-Abbruch, Protokollflut) behoben. Offen (niedrig): Ein hängender Start blockiert die Meldeschleife des Agenten bis 15 s. Abnahme: archiv/PRAXISABNAHME.md P2 und LASTTEST.md.
 
 ## Phase 3 – Fernsteuerung (0.11.0)
 - [x] P3.1 Bedrohungsmodell und Vertrag (Modus `steuern`, DataChannel, Zeit- und Gerätebindung).
@@ -55,7 +55,7 @@ Prüfung: Sicherheit und QA ohne kritische oder hohe Befunde; Befunde (Gerät de
 - [x] P3.4 Dashboard (REA): Maus, Tastatur, Touch-Bedienung iPad.
 - [x] P3.5 Tests, unabhängige Sicherheitsprüfung, Abnahmekriterien.
 
-Prüfung: Sicherheit ohne kritische oder hohe Befunde. Behoben: hängende Tasten nach Absturz, durch Text blockierte Wächter, ersetzbarer X-Fehlerbehandler, Strg+Alt+Entf. Offen (niedrig): Tastaturbelegung bei mehreren Layout-Gruppen, kein `XInitThreads`, ein Textstück mit sehr neuen Unicode-Zeichen kann ganz verworfen werden. Abnahme: PRAXISABNAHME.md P3 (offen).
+Prüfung: Sicherheit ohne kritische oder hohe Befunde. Behoben: hängende Tasten nach Absturz, durch Text blockierte Wächter, ersetzbarer X-Fehlerbehandler, Strg+Alt+Entf. Offen (niedrig): Tastaturbelegung bei mehreren Layout-Gruppen, kein `XInitThreads`, ein Textstück mit sehr neuen Unicode-Zeichen kann ganz verworfen werden. Abnahme: archiv/PRAXISABNAHME.md P3 (offen).
 
 ## Phase 4 – Stabilisierung und Qualitätssicherung (0.11.1)
 Branch `fix/v0.11.1-stabilisierung`, Ausgang `da95e92` (0.11.0 plus Dokumentation).
@@ -63,7 +63,7 @@ Branch `fix/v0.11.1-stabilisierung`, Ausgang `da95e92` (0.11.0 plus Dokumentatio
 - [x] P4.2 Fehlversuch-Sperre für Anmeldung und Passwortänderung; Tests für Sitzungsablauf und veraltetes CSRF-Token.
 - [x] P4.3 Gerätekarte mit einheitlichen Angaben; Vollbild-Ersatz; Wiederaufnahme der Live-Ansicht.
 - [x] P4.4 Updatepfade 0.11.0 → 0.11.1 samt Rollback und Rückstufungsschutz automatisch geprüft.
-- [x] P4.5 Dokumentation bereinigt (Zustandsmatrix), Praxisabnahme: [PRAXISABNAHME_0.11.1.md](PRAXISABNAHME_0.11.1.md) (nicht ausgefüllt).
+- [x] P4.5 Dokumentation bereinigt (Zustandsmatrix), Praxisabnahme: [archiv/PRAXISABNAHME_0.11.1.md](archiv/PRAXISABNAHME_0.11.1.md) (nicht ausgefüllt).
 
 ## Phase 5 – Agent-Aufträge statt Veyon (0.12.0)
 Branch `feat/v0.12.0-agent-steuerung`, Ausgang 0.11.1.
@@ -72,7 +72,7 @@ Branch `feat/v0.12.0-agent-steuerung`, Ausgang 0.11.1.
 - [x] P5.3 Client: Agent 0.6.0, Systemhelfer, Sitzungs-Agent (Sperren, Nachricht, Programm, URL), Installer mit Rückfall, Notfallfreigabe (deployment-engineer).
 - [x] P5.4 Dashboard (REA): Ergebnisansicht, Bestätigungen, Katalog, Administration (frontend-engineer).
 - [x] P5.5 Simulierter Lasttest, Sicherheitsprüfung, Dokumentation, Updatepfade.
-- [ ] P5.6 Praxisabnahme mit Testclient ohne Veyon (PRAXISABNAHME_0.12.0.md), Last auf echter Hardware.
+- [ ] P5.6 Praxisabnahme mit Testclient ohne Veyon (archiv/PRAXISABNAHME_0.12.0.md), Last auf echter Hardware.
 
 ## Phase 6 – Server-Performance und Skalierung (0.15.0)
 Ziel: 50 Clients und drei Lehrkräfte auf 4 Kernen und 4 GB RAM, ohne Funktions-, Sicherheits- oder Qualitätsverlust. Einzelheiten: PERFORMANCE_OPTIMIZATION.md.
@@ -82,7 +82,7 @@ Ziel: 50 Clients und drei Lehrkräfte auf 4 Kernen und 4 GB RAM, ohne Funktions-
 - [x] P6.4 Bereich „Systemzustand“ (`/api/system`, REA), Dokument SERVER_MONITORING.md.
 - [x] P6.5 Installer-Dateiliste, Neuinstallation/Update/Rollback im Testmodus.
 - [x] P6.6 Architektur- und Sicherheitsprüfung, Regressionstests (661 OK), simulierte Lasttests 10–200 Clients (LASTTEST_0.15.0.md).
-- [ ] P6.7 Praxisabnahme auf echter Hardware, danach Entscheidung über Hardware-Mindestanforderungen und async als Standard (PRAXISABNAHME_0.15.0.md).
+- [ ] P6.7 Praxisabnahme auf echter Hardware, danach Entscheidung über Hardware-Mindestanforderungen und async als Standard (archiv/PRAXISABNAHME_0.15.0.md).
 - [ ] P6.8 Zurückgestellt auf 0.16: persistente Agentenverbindung, ASGI, SSE.
 
 ## Phase 7 – Stabilisierung und persistenter Agentenkanal (0.15.1 / 0.16.0)

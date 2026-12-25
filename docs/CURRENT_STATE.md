@@ -1,6 +1,6 @@
 # Aktueller Stand
 
-Maßgeblich sind Quellcode, Tests und veröffentlichte Tags. Änderungen je Version: [CHANGELOG.md](../CHANGELOG.md). Ablauf der Abnahme: [TESTPROZEDUR.md](TESTPROZEDUR.md), Protokoll: [PRAXISABNAHME.md](PRAXISABNAHME.md). Aufgaben: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
+Maßgeblich sind Quellcode, Tests und veröffentlichte Tags. Änderungen je Version: [CHANGELOG.md](../CHANGELOG.md). Ablauf der Abnahme: [TESTPROZEDUR.md](TESTPROZEDUR.md), Protokoll: [archiv/PRAXISABNAHME.md](archiv/PRAXISABNAHME.md). Aufgaben: [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
 ## Zustandsmatrix
 Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scripts/test.sh`, Attrappen für Veyon, X11, GStreamer, WebRTC), **praktisch getestet** (durch einen Menschen an echten Geräten), **veröffentlicht** (GitHub-Tag), **produktiv freigegeben** (Entscheidung Andreas nach Praxisabnahme). Bisher ist keine Version produktiv freigegeben; alle Tags sind Testversionen für den Testserver.
@@ -31,12 +31,12 @@ Begriffe: **implementiert** (im Quellcode), **automatisch getestet** (`bash scri
 - Abnahme 0.6.1 (TESTING.md): Wartung samt Anzeige „Neustart läuft“.
 - Live-Ansicht (0.9.0-Testfassung, 2026-12-16): bewegtes Bild an Mac und iPad, sichtbarer Hinweis, Betrieb mit Internetsperre.
 - SFTP-Verteilung und Abgabeabruf mit einem Xubuntu-Testclient (frühere Version).
-- 0.15.0 (18.12.2026, Testserver): WAL und Systemzustand gegen Betriebssystemwerte, Async-Agentenserver mit zwei echten Clients, Nachricht, Sperren/Entsperren, Screenshot, Dienstneustart, 60-s-Agentenausfall, Zertifikatswiderruf mit Wiederregistrierung sowie Rückstufung auf 0.14.1 und Wiederherstellung auf 0.15.0. Grenzen und offene Szenarien: `PRAXISABNAHME_0.15.0.md`.
+- 0.15.0 (18.12.2026, Testserver): WAL und Systemzustand gegen Betriebssystemwerte, Async-Agentenserver mit zwei echten Clients, Nachricht, Sperren/Entsperren, Screenshot, Dienstneustart, 60-s-Agentenausfall, Zertifikatswiderruf mit Wiederregistrierung sowie Rückstufung auf 0.14.1 und Wiederherstellung auf 0.15.0. Grenzen und offene Szenarien: `archiv/PRAXISABNAHME_0.15.0.md`.
 - 0.16.0 (18.12.2026, Testserver): Update von 0.15.0, zwei 0.7.2-Agenten per Langabfrage, Pilot-Update auf 0.8.0 mit persistentem Kanal, Kanalaktionen und zentraler Paket-Restore. Ein Auftrag nach Agentendienst-Ausfall wurde genau einmal, aber erst nach 107 s zugestellt. Grenzen und offene Szenarien: `PRAXISABNAHME_0.16.0.md`.
 
 ## Nicht praktisch bestätigt
 - 0.16.0: Zielhardware x86-64 (4 Kerne/4 GB) und Raspberry Pi 5, 25–200 Clients, iPad/Safari, Roaming, Zertifikatswiderruf über offenen Kanal, Server-/Client-Absturz mit zugestelltem Auftrag und Datei-/Prüfungsabschluss-Lasttests (PRAXISABNAHME_0.16.0.md). Simulierte Werte: LASTTEST_0.16.0.md.
-- Alles aus 0.14.0 (Geräteeinrichtung): echtes Xubuntu, .deb mit `dpkg`, GTK-Programm, Polkit, Firefox, Safari am iPad, QR mit Kamera, Raspberry Pi (PRAXISABNAHME_0.14.0.md).
+- Alles aus 0.14.0 (Geräteeinrichtung): echtes Xubuntu, .deb mit `dpkg`, GTK-Programm, Polkit, Firefox, Safari am iPad, QR mit Kamera, Raspberry Pi (archiv/PRAXISABNAHME_0.14.0.md).
 - Alle Veyon-Aktionen (die WebAPI liefert für Befehle kein Ergebnis; „erfolgreich“ heißt nur „angenommen“), Präsentations- und Prüfungsmodus, Wake-on-LAN im Schulnetz.
 - Profilreset, Abgabensicherung, bewegte Vorschauen, Fernsteuerung, Internetsperre am echten Client, Safari am iPad für alles ab 0.10.0.
 - Last mit 20–50 Geräten auf Raspberry Pi 5 (LASTTEST.md).

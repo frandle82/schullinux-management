@@ -20,7 +20,7 @@ Vorbereitung: Sicherung prüfen, `sqlite3 /var/lib/schullinux/db.sqlite ".backup
 2. Serverupdate 0.15.0 → 0.16.0 mit `sudo schullinux-update vX.Y.Z`: Daten, Zertifikate, Geräte unverändert; Agenten 0.7.2 bleiben online (Langabfrage).
 3. Rückkehr auf 0.15.0: Dienst startet, Agenten 0.8.0 fallen ohne Eingriff auf die Langabfrage zurück (Journal: kein Kanal, Gerät bleibt „verbunden“).
 4. Agent-Update 0.7.2 → 0.8.0 über die zentrale Verteilung an einen Testclient; Gerät zeigt danach `channel: true` (`GET /api/agents`, Administrator) bzw. `agenten.kanaele` in `/api/system`; Rollback des Agent-Pakets auf 0.7.2 über „Wiederherstellen“.
-5. `.deb` (Client-Paket, entsteht erst bei `/prepare-release`): Neuinstallation und Diagnose „Sitzungs-Agent“ und „update_keys“ (PRAXISABNAHME_0.14.0.md, Szenarien zur Diagnose).
+5. `.deb` (Client-Paket, entsteht erst bei `/prepare-release`): Neuinstallation und Diagnose „Sitzungs-Agent“ und „update_keys“ (archiv/PRAXISABNAHME_0.14.0.md, Szenarien zur Diagnose).
 
 **Kanal und Zustellung**
 6. Auftragszustellung: Nachricht, Sperren/Entsperren, Screenshot an einen Client mit Kanal: Zustellzeit unter 1 s ohne Abfragetakt; Ergebnis im Dashboard.

@@ -47,7 +47,7 @@ Zwei Commits/Pull Requests nacheinander: zuerst 0.15.1 (`fix:`), danach 0.16.0 (
 - neu: deployment/dev-keys.txt
 - neu: deployment/release-keys.txt
 - neu: deployment/server/nginx-real-ip.sh
-- neu: docs/SICHERHEITSPRUEFUNG_0.15.1.md
+- neu: docs/archiv/SICHERHEITSPRUEFUNG_0.15.1.md
 - neu: tests/test_nginx_real_ip.sh
 - neu: tests/test_release_keys.py
 

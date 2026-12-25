@@ -55,7 +55,7 @@ Keine Hardwareänderung nötig. Der Updater braucht kurzzeitig rund das Dreifach
 
 ## 0.15.0 – Zielwert 50 Clients, drei Lehrkräfte auf 4 Kernen und 4 GB RAM
 
-**Die Mindestanforderungen oben bleiben unverändert** (26–50 Clients: 4 Kerne, 8 GiB RAM). Sie werden erst nach erfolgreichen Messungen auf der Zielhardware gesenkt (Regel dieses Dokuments und Auftrag 0.15.0); die Praxisabnahme 0.15.0 enthält die dafür nötigen Messungen (PRAXISABNAHME_0.15.0.md, Szenarien 7, 8, 13).
+**Die Mindestanforderungen oben bleiben unverändert** (26–50 Clients: 4 Kerne, 8 GiB RAM). Sie werden erst nach erfolgreichen Messungen auf der Zielhardware gesenkt (Regel dieses Dokuments und Auftrag 0.15.0); die Praxisabnahme 0.15.0 enthält die dafür nötigen Messungen (archiv/PRAXISABNAHME_0.15.0.md, Szenarien 7, 8, 13).
 
 Was bisher gemessen ist (Simulation auf einem Entwicklungsrechner, **kein** Beleg für die Zielhardware; Einzelheiten LASTTEST_0.15.0.md):
 - Arbeitsspeicher des Serverprozesses mit 50 simulierten Clients und drei Lehrkräften: Spitzenwert siehe LASTTEST_0.15.0.md (Größenordnung 50–90 MB RSS im Dienst selbst). Das spricht dafür, dass der Dienst in 4 GB passt; Nginx, Betriebssystem, SFTP-Prozesse, ZIP-Erstellung und Seitencache der Datenbank kommen hinzu und sind nicht gemessen.

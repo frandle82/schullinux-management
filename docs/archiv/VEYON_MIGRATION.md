@@ -1,4 +1,4 @@
-> **Historisch (0.13.0).** Seit der Stabilisierung von 0.17.0 sind Betriebsarten und Veyon-Anbindung entfernt; maßgeblich ist [VEYON_DEPENDENCIES.md](VEYON_DEPENDENCIES.md).
+> **Historisch (0.13.0).** Seit der Stabilisierung von 0.17.0 sind Betriebsarten und Veyon-Anbindung entfernt; maßgeblich ist [VEYON_DEPENDENCIES.md](../VEYON_DEPENDENCIES.md).
 
 # Betrieb ohne Veyon (0.13.0)
 

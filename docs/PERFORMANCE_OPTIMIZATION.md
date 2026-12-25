@@ -19,7 +19,7 @@ Quellcodeanalyse (Graphify-Graph in `graphify-out/` und direkte Prüfung der Que
 | P9 | `max_connections` und `per_address` nicht konfigurierbar; hinter NAT dürfen nur 4 Clients je Adresse verbinden | `agent_server.PER_ADDRESS` | Ein Raum hinter einem Router bekäme nur 4 Verbindungen |
 | P10 | `scripts/install.sh` war hinter `update.sh` zurückgeblieben: `onboarding.py` und `client/` fehlten | `scripts/install.sh` (Neuinstallation startete nicht: `ModuleNotFoundError`) | Neuer Server nicht ohne Handarbeit lauffähig, Client-Pakete nicht bereitgestellt |
 
-Sicherheitsbefunde aus 0.14.0 (SICHERHEITSPRUEFUNG_0.14.0.md, Abschnitt „Offen“): (a) Die Diagnose `pgrep -f schullinux-session-agent` ist durch einen Schülerprozess täuschbar, sie dient nur der Anzeige; (b) die `update_keys` der Schulkonfiguration werden am Client nicht verglichen. **Beide bestehen unverändert fort**: Beide Punkte liegen im Client (`schullinux-client-setup`), dessen Änderung ein neues, signiertes Client-Paket erfordert und nicht Teil der Serveroptimierung ist. Die weiteren bekannten Grenzen in CURRENT_STATE.md (Sperre je Benutzername, Nginx ohne Client-Adresse) sind unverändert.
+Sicherheitsbefunde aus 0.14.0 (archiv/SICHERHEITSPRUEFUNG_0.14.0.md, Abschnitt „Offen“): (a) Die Diagnose `pgrep -f schullinux-session-agent` ist durch einen Schülerprozess täuschbar, sie dient nur der Anzeige; (b) die `update_keys` der Schulkonfiguration werden am Client nicht verglichen. **Beide bestehen unverändert fort**: Beide Punkte liegen im Client (`schullinux-client-setup`), dessen Änderung ein neues, signiertes Client-Paket erfordert und nicht Teil der Serveroptimierung ist. Die weiteren bekannten Grenzen in CURRENT_STATE.md (Sperre je Benutzername, Nginx ohne Client-Adresse) sind unverändert.
 
 ## 2. Messmethode
 
@@ -51,7 +51,7 @@ Ergebnisse: siehe LASTTEST_0.15.0.md und `docs/lasttest-0.15.0-*.json`.
 - Die Verbindungsgrenzen greifen **vor** dem TLS-Handschlag (`accept_loop`); Handschlag und Anfrage teilen sich eine gemeinsame Frist von 15 s (`DEADLINE`) wie beim Thread-Server. `max_connections` (8–4000) und `per_address` (1–1000) sind in `agent.json` einstellbar (Standard 256 und 4, unverändert). Hohe Werte brauchen im Thread-Modus entsprechend viele Threads und sind dort auf 4-GB-Servern nicht zu empfehlen; hinter NAT (alle Clients eine Adresse) ist `per_address` mit `engine: async` unproblematisch, mit `threads` höchstens im Bereich der Raumgröße.
 - Gehärtet gegenüber dem ersten Entwurf (unabhängige Prüfung): doppelte `Content-Length` und Längenangaben wie `+5` werden mit 400 abgewiesen, abgebrochene Bodies erzeugen keine Tracebacks im Journal, ein beim Herunterfahren geschlossenes Schleifenobjekt lässt den aufrufenden Webthread nicht scheitern.
 - Prüfung: alle zehn mTLS-Tests des Thread-Servers laufen unverändert gegen den asynchronen Server (`tests/test_agent_async.py`), dazu ein Test mit 40 gleichzeitig wartenden Meldungen (Thread-Zahl bleibt gleich, Zustellung genau einmal und sofort).
-- **Entscheidung:** Der asynchrone Server wird in 0.15.0 **nicht zum Standard**. Begründung: Er ist nur gegen Simulationen und Attrappen geprüft, nie gegen echte Clients im Schulnetz. Empfehlung: nach der Praxisabnahme (PRAXISABNAHME_0.15.0.md) in 0.15.x oder 0.16 zum Standard machen, wenn die Messungen auf Zielhardware den Vorteil bestätigen.
+- **Entscheidung:** Der asynchrone Server wird in 0.15.0 **nicht zum Standard**. Begründung: Er ist nur gegen Simulationen und Attrappen geprüft, nie gegen echte Clients im Schulnetz. Empfehlung: nach der Praxisabnahme (archiv/PRAXISABNAHME_0.15.0.md) in 0.15.x oder 0.16 zum Standard machen, wenn die Messungen auf Zielhardware den Vorteil bestätigen.
 
 ### 3.4 Gegenüberstellung der geprüften Architekturvarianten
 | Variante | Ergebnis | Entscheidung |
@@ -84,7 +84,7 @@ Neuer Bereich „Systemzustand“ mit `GET /api/system` (SERVER_MONITORING.md). 
 - **Rückkehr zum Thread-Server:** `"engine"` aus `agent.json` entfernen, `systemctl restart schullinux`.
 
 ## 5. Offene Punkte
-Messung auf Zielhardware (x86-64 mit 4 Kernen/4 GB und Raspberry Pi 5), Praxisabnahme des asynchronen Servers, Entscheidung zur Nginx-Weiterleitung, persistente Agentenverbindung (Clientänderung), Prüfung von 100 und 200 echten Clients. Siehe PRAXISABNAHME_0.15.0.md und ROADMAP.md.
+Messung auf Zielhardware (x86-64 mit 4 Kernen/4 GB und Raspberry Pi 5), Praxisabnahme des asynchronen Servers, Entscheidung zur Nginx-Weiterleitung, persistente Agentenverbindung (Clientänderung), Prüfung von 100 und 200 echten Clients. Siehe archiv/PRAXISABNAHME_0.15.0.md und ROADMAP.md.
 
 ## 0.16.0 – Nachtrag: persistenter Kanal, ASGI, Server-Sent Events
 **Messung (simuliert, Loopback, LASTTEST_0.16.0.md):** Die Langabfrage kostet im Leerlauf weniger durch den TLS-Handschlag (alle 25 s und Gerät) als durch die Rückfrage alle 5 s je offener Meldung (`POLL_FALLBACK`); HTTP-Keep-Alive spart nur den Handschlag und ändert daran wenig, der WebSocket-Kanal entfällt beides. Entscheidung: **WebSocket** (nur `engine: async`); HTTP-Keep-Alive bleibt als nicht empfohlene Messoption (`"keepalive": true`) erhalten.

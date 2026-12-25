@@ -1,6 +1,6 @@
 # Anleitungen zu 0.14.0
 
-Jeder Befehl nennt Ausführungsort, Benutzer und Berechtigung. Stand: automatisch getestet, **noch nicht praktisch abgenommen** (PRAXISABNAHME_0.14.0.md).
+Jeder Befehl nennt Ausführungsort, Benutzer und Berechtigung. Stand: automatisch getestet, **noch nicht praktisch abgenommen** (archiv/PRAXISABNAHME_0.14.0.md).
 
 ## 1. Serverupdate von 0.13.2 auf 0.14.0
 

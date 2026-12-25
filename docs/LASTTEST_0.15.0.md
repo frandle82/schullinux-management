@@ -27,7 +27,7 @@ Leerlauf (CPU %): 10: 2,7 → 0,6; 25: 4,3 → 2,6; 50: 12,7 → 6,2; 100: 22,3 
 | 100 | 37,4 / 104 / 104 / 0,69 s | 10,7 / 157 / 12 / 0,24 s |
 | 200 | 62,9 / 156 / 204 / 0,97 s | 17,8 / 188 / 12 / 0,23 s |
 
-Leerlauf: threads und async liegen bei 50 Clients bei 4,6 % und 6,3 %, bei 200 bei 18,6 % und 17,4 %; async braucht etwas mehr Speicher. Fehler: 0 in allen Läufen. Vorteil von async: weniger CPU und Fäden im Betrieb, gleichmäßige Zustellung. Async ist deshalb **nicht Standard**, bis eine Praxisabnahme mit echten Clients vorliegt (PRAXISABNAHME_0.15.0.md).
+Leerlauf: threads und async liegen bei 50 Clients bei 4,6 % und 6,3 %, bei 200 bei 18,6 % und 17,4 %; async braucht etwas mehr Speicher. Fehler: 0 in allen Läufen. Vorteil von async: weniger CPU und Fäden im Betrieb, gleichmäßige Zustellung. Async ist deshalb **nicht Standard**, bis eine Praxisabnahme mit echten Clients vorliegt (archiv/PRAXISABNAHME_0.15.0.md).
 
 ## Nicht gemessen
 Raspberry Pi 5 / ARM64, echte x86-64-Serverhardware, SD-Karte/SSD, Livebild (läuft direkt zwischen Client und Browser), große Dateiübertragungen unter Last, echte Clients, iPad/Safari.

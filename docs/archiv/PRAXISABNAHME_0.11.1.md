@@ -1,6 +1,6 @@
 # Praxisabnahme 0.11.1
 
-Checkliste für den Testserver. Für 0.11.1 wurde kein eigenes Release veröffentlicht; geprüft wird der 0.11.1-Funktionsumfang im Release v0.12.0. Jeder Schritt erhält genau einen Status: **BESTANDEN**, **FEHLGESCHLAGEN**, **NICHT GETESTET** oder **NICHT ANWENDBAR**, mit Datum, Prüfer und Gerät. Alle Einträge sind ausgeliefert als **NICHT GETESTET**; bis ein Mensch sie ausgefüllt hat, gibt es keine praktische Abnahme. Ergänzend gilt [TESTPROZEDUR.md](TESTPROZEDUR.md); das iPad ist verbindlich (Chrome- oder WebKit-Simulation ersetzt es nicht).
+Checkliste für den Testserver. Für 0.11.1 wurde kein eigenes Release veröffentlicht; geprüft wird der 0.11.1-Funktionsumfang im Release v0.12.0. Jeder Schritt erhält genau einen Status: **BESTANDEN**, **FEHLGESCHLAGEN**, **NICHT GETESTET** oder **NICHT ANWENDBAR**, mit Datum, Prüfer und Gerät. Alle Einträge sind ausgeliefert als **NICHT GETESTET**; bis ein Mensch sie ausgefüllt hat, gibt es keine praktische Abnahme. Ergänzend gilt [TESTPROZEDUR.md](../TESTPROZEDUR.md); das iPad ist verbindlich (Chrome- oder WebKit-Simulation ersetzt es nicht).
 
 | Nr | Prüfschritt | Erwartung | Status | Datum / Prüfer / Gerät |
 | --- | --- | --- | --- | --- |
